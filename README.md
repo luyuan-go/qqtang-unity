@@ -27,7 +27,8 @@ qqtang-unity/
 │   ├── build-unity-client.ps1    一键无界面构建独立 Windows 客户端 (local-runtime/build/QqtangDaoistClient.exe)
 │   └── start-local-server.ps1    一键构建并启动本地 Go 服务端（含主游戏端口 18000 与商城端口 18001）
 └── docs/
-    └── ART_FALLBACK_POLICY.md    美术替补盘点与三级回退说明
+    ├── ART_FALLBACK_POLICY.md                美术替补盘点与三级回退说明
+    └── REPLAY_ANTICHEAT_AND_TRANSPORT_NOTES.md 中继、位置权威、回放反作弊与 UDP 选型调研记录
 ```
 
 ## 已实现的全部逻辑与 UI 模块
