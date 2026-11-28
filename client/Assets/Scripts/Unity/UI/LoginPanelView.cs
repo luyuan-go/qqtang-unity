@@ -31,13 +31,17 @@ namespace Qqtang.UnityClient.UI
             Root = UiFactory.CreatePanel(parent, "LoginPanel", UiFactory.BgInkDeep);
             UiFactory.Stretch(Root);
 
-            // Centered Daoist card
-            var card = UiFactory.CreatePanel(Root, "LoginCard", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            // Centered ornate Daoist window-frame card (fits cleanly on 1280x720 desktop & mobile safe areas)
+            var safeWrap = UiFactory.CreateEmpty(Root, "SafeWrap");
+            UiFactory.Stretch(safeWrap);
+            safeWrap.gameObject.AddComponent<SafeAreaFitter>();
+
+            var card = UiFactory.CreateWindowFrame(safeWrap, "LoginCard");
             card.anchorMin = new Vector2(0.5f, 0.5f);
             card.anchorMax = new Vector2(0.5f, 0.5f);
             card.pivot = new Vector2(0.5f, 0.5f);
-            card.sizeDelta = new Vector2(740f, 690f);
-            UiFactory.AddVLayout(card.gameObject, 8f, 24, 14);
+            card.sizeDelta = new Vector2(780f, 680f);
+            UiFactory.AddVLayout(card.gameObject, 7f, 34, 24);
 
             // Header banner (Daoist logo sprite if cached, plus subtitle)
             var logoSprite = _ctx.Art.GetLogoSprite();
@@ -48,15 +52,14 @@ namespace Qqtang.UnityClient.UI
                 var lImg = logoGo.GetComponent<Image>();
                 lImg.sprite = logoSprite;
                 lImg.preserveAspect = true;
-                UiFactory.SetLayout(logoGo, prefH: 64f);
+                UiFactory.SetLayout(logoGo, prefH: 76f);
             }
             else
             {
-                var title = UiFactory.CreateText(card, "灵葫大作战 · QQTang Unity 3D", 28, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
-                UiFactory.SetLayout(title.gameObject, prefH: 40f);
+                UiFactory.CreateTitlePlaque(card, "灵葫大作战 · 2.5D 道风三端版", 22, 46f);
             }
-            var sub = UiFactory.CreateText(card, "原生 QQTAUTH1 + QQ-TEA + QQTPPP UDP 直连 Go 服务端 | 也支持零服务端单机离线演武", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
-            UiFactory.SetLayout(sub.gameObject, prefH: 22f);
+            var sub = UiFactory.CreateText(card, "原版协议直连 Go 服务端 | 高清正交 2.5D 道风重制 · 支持 PC / 移动端触控 / 单机演武", 12, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(sub.gameObject, prefH: 20f);
 
             // Server row
             var srvRow = UiFactory.CreateEmpty(card, "ServerRow");
@@ -162,10 +165,10 @@ namespace Qqtang.UnityClient.UI
             // Offline Full Map Picker Modal (all 330+ maps with decoded thumbnails)
             _offlineMapModal = UiFactory.CreatePanel(Root, "OfflineMapModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(_offlineMapModal);
-            var mCard = UiFactory.CreatePanel(_offlineMapModal, "Card", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            var mCard = UiFactory.CreateWindowFrame(_offlineMapModal, "Card");
             mCard.anchorMin = mCard.anchorMax = mCard.pivot = new Vector2(0.5f, 0.5f);
-            mCard.sizeDelta = new Vector2(540f, 520f);
-            UiFactory.AddVLayout(mCard.gameObject, 8f, 16, 14);
+            mCard.sizeDelta = new Vector2(560f, 540f);
+            UiFactory.AddVLayout(mCard.gameObject, 8f, 28, 24);
             var mTop = UiFactory.CreateEmpty(mCard, "Top");
             UiFactory.AddHLayout(mTop.gameObject, 8f, 0, 0);
             UiFactory.SetLayout(mTop.gameObject, prefH: 34f);
@@ -246,8 +249,8 @@ namespace Qqtang.UnityClient.UI
             {
                 if (_roleBorders[i] != null)
                     _roleBorders[i].color = (i + 1 == roleId)
-                        ? new Color(0.24f, 0.44f, 0.38f, 1f)
-                        : UiFactory.BgSlateLight;
+                        ? new Color(0.84f, 0.96f, 0.87f, 1f)
+                        : Color.white;
             }
         }
 

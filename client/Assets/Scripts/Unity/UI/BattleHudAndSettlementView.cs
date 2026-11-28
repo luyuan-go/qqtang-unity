@@ -8,12 +8,14 @@ using UnityEngine.UI;
 namespace Qqtang.UnityClient.UI
 {
     /// <summary>
-    /// In-battle HUD (timer, map/art badge, participant strip, combat stats + item/emote hotbar), Esc pause menu, and Match Settlement overlay.
+    /// Sleek translucent Daoist Jade-Gold Battle HUD (timer, map badge, participant strip, painted pickup hotbar,
+    /// mobile touch controls), ornate 9-slice Esc Pause Menu, Hidden Treasure Room, and Match Settlement overlay.
     /// </summary>
     public sealed class BattleHudAndSettlementView
     {
         private readonly UiContext _ctx;
         public readonly RectTransform HudRoot;
+        public readonly BattleTouchControlsView TouchControls;
         public readonly RectTransform PauseModal;
         public readonly RectTransform SettlementRoot;
         public readonly RectTransform TreasureModal;
@@ -49,101 +51,112 @@ namespace Qqtang.UnityClient.UI
         {
             _ctx = ctx;
 
-            // --- HUD ROOT (non-blocking transparent overlay) ---
+            // --- HUD ROOT (non-blocking transparent overlay with SafeArea framing) ---
             HudRoot = UiFactory.CreateEmpty(parent, "BattleHud");
             UiFactory.Stretch(HudRoot);
 
-            // Top HUD bar
-            var topBar = UiFactory.CreatePanel(HudRoot, "TopHudBar", new Color(0.08f, 0.13f, 0.17f, 0.84f), UiFactory.BorderGold);
+            var hudSafe = UiFactory.CreateEmpty(HudRoot, "HudSafeArea");
+            UiFactory.Stretch(hudSafe);
+            hudSafe.gameObject.AddComponent<SafeAreaFitter>();
+
+            // Slim translucent jade-gold Top HUD bar
+            var topBar = UiFactory.CreatePanel(hudSafe, "TopHudBar", UiFactory.BgHudDark, UiFactory.BorderGold);
             topBar.anchorMin = new Vector2(0f, 1f);
             topBar.anchorMax = new Vector2(1f, 1f);
             topBar.pivot = new Vector2(0.5f, 1f);
-            topBar.sizeDelta = new Vector2(0f, 52f);
-            UiFactory.AddHLayout(topBar.gameObject, 12f, 16, 6);
+            topBar.sizeDelta = new Vector2(0f, 46f);
+            UiFactory.AddHLayout(topBar.gameObject, 10f, 14, 5);
 
-            _timerText = UiFactory.CreateText(topBar, "04:00", 22, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.SetLayout(_timerText.gameObject, prefW: 86f, prefH: 38f);
+            _timerText = UiFactory.CreateText(topBar, "04:00", 22, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
+            UiFactory.AddTextShadow(_timerText.gameObject, new Color(0f, 0f, 0f, 0.7f));
+            UiFactory.SetLayout(_timerText.gameObject, prefW: 84f, prefH: 34f);
 
-            _mapAndArtText = UiFactory.CreateText(topBar, "地图 | 美术源", 14, UiFactory.TextLight);
-            UiFactory.SetLayout(_mapAndArtText.gameObject, prefW: 280f, prefH: 38f);
+            _mapAndArtText = UiFactory.CreateText(topBar, "地图 | 道风 2.5D", 13, UiFactory.TextOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
+            UiFactory.SetLayout(_mapAndArtText.gameObject, prefW: 250f, prefH: 34f);
 
-            _participantsText = UiFactory.CreateText(topBar, "", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
-            UiFactory.SetLayout(_participantsText.gameObject, flexW: 1f, prefH: 38f);
+            _participantsText = UiFactory.CreateText(topBar, "", 12, new Color(0.84f, 0.92f, 0.88f, 1f), TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(_participantsText.gameObject, flexW: 1f, prefH: 34f);
 
-            UiFactory.CreateButton(topBar, "菜单 (Esc)", TogglePause, UiFactory.AccentMuted, fontSize: 13, width: 98f, height: 32f);
+            UiFactory.CreateButton(topBar, "触控", () => _ctx.App.ToggleTouchControlsPreview(), UiFactory.AccentCeladon, fontSize: 12, width: 60f, height: 30f);
+            UiFactory.CreateButton(topBar, "菜单", TogglePause, UiFactory.AccentVermilion, fontSize: 12, width: 68f, height: 30f);
 
             // Center Ready/Go banner & Boss Speech banner
-            _readyBannerText = UiFactory.CreateText(HudRoot, "", 42, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
+            _readyBannerText = UiFactory.CreateText(hudSafe, "", 48, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.AddTextShadow(_readyBannerText.gameObject, new Color(0.05f, 0.14f, 0.12f, 0.92f));
             _readyBannerText.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
             _readyBannerText.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
-            _readyBannerText.rectTransform.sizeDelta = new Vector2(420f, 70f);
+            _readyBannerText.rectTransform.sizeDelta = new Vector2(460f, 80f);
 
-            _bossTalkBanner = UiFactory.CreateText(HudRoot, "", 16, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
+            _bossTalkBanner = UiFactory.CreateText(hudSafe, "", 16, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.AddTextShadow(_bossTalkBanner.gameObject, new Color(0f, 0f, 0f, 0.85f));
             _bossTalkBanner.rectTransform.anchorMin = new Vector2(0.5f, 1f);
             _bossTalkBanner.rectTransform.anchorMax = new Vector2(0.5f, 1f);
-            _bossTalkBanner.rectTransform.anchoredPosition = new Vector2(0f, -72f);
-            _bossTalkBanner.rectTransform.sizeDelta = new Vector2(540f, 28f);
+            _bossTalkBanner.rectTransform.anchoredPosition = new Vector2(0f, -64f);
+            _bossTalkBanner.rectTransform.sizeDelta = new Vector2(580f, 28f);
             _bossTalkBanner.gameObject.SetActive(false);
 
-            _nextStageBtn = UiFactory.CreateButton(HudRoot, "进入下一关 (探险传送门)", () => _ctx.App.RequestAdventureNextMap(), UiFactory.AccentVermilion, fontSize: 15, width: 210f, height: 40f);
+            _nextStageBtn = UiFactory.CreateButton(hudSafe, "进入下一关 (探险传送门)", () => _ctx.App.RequestAdventureNextMap(), UiFactory.AccentVermilion, fontSize: 15, width: 220f, height: 40f);
             var nsRt = _nextStageBtn.GetComponent<RectTransform>();
             nsRt.anchorMin = nsRt.anchorMax = new Vector2(0.5f, 1f);
-            nsRt.anchoredPosition = new Vector2(0f, -112f);
+            nsRt.anchoredPosition = new Vector2(0f, -104f);
             _nextStageBtn.gameObject.SetActive(false);
 
-            // Bottom HUD bar
-            var botBar = UiFactory.CreatePanel(HudRoot, "BottomHudBar", new Color(0.08f, 0.13f, 0.17f, 0.86f), UiFactory.BorderGold);
+            // Slim translucent jade-gold Bottom HUD bar with painted Daoist item icons
+            var botBar = UiFactory.CreatePanel(hudSafe, "BottomHudBar", UiFactory.BgHudDark, UiFactory.BorderGold);
             botBar.anchorMin = new Vector2(0f, 0f);
             botBar.anchorMax = new Vector2(1f, 0f);
             botBar.pivot = new Vector2(0.5f, 0f);
-            botBar.sizeDelta = new Vector2(0f, 54f);
-            UiFactory.AddHLayout(botBar.gameObject, 6f, 12, 6);
+            botBar.sizeDelta = new Vector2(0f, 50f);
+            UiFactory.AddHLayout(botBar.gameObject, 5f, 10, 5);
 
-            _localStatsText = UiFactory.CreateText(botBar, "泡:2 威:2 速:4", 12, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(_localStatsText.gameObject, prefW: 210f, prefH: 38f);
+            _localStatsText = UiFactory.CreateText(botBar, "泡:2 威:2 速:4", 12, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
+            UiFactory.SetLayout(_localStatsText.gameObject, prefW: 205f, prefH: 36f);
 
-            _hotbarText = UiFactory.CreateText(botBar, "", 12, UiFactory.TextLight);
-            UiFactory.SetLayout(_hotbarText.gameObject, flexW: 1f, prefH: 38f);
+            _hotbarText = UiFactory.CreateText(botBar, "", 12, UiFactory.TextOnDark);
+            UiFactory.SetLayout(_hotbarText.gameObject, flexW: 1f, prefH: 36f);
 
-            UiFactory.CreateButton(botBar, "针(1)", () => _ctx.App.TriggerBattleWorldItem(63), UiFactory.AccentCeladon, fontSize: 11, width: 44f, height: 30f);
-            UiFactory.CreateButton(botBar, "陷(2)", () => _ctx.App.TriggerBattleWorldItem(41), UiFactory.AccentVermilion, fontSize: 11, width: 44f, height: 30f);
-            UiFactory.CreateButton(botBar, "蕉(3)", () => _ctx.App.TriggerBattleWorldItem(42), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 11, width: 44f, height: 30f);
-            UiFactory.CreateButton(botBar, "胶(4)", () => _ctx.App.TriggerBattleWorldItem(43), UiFactory.AccentCeladon, fontSize: 11, width: 44f, height: 30f);
-            UiFactory.CreateButton(botBar, "镖(5)", () => _ctx.App.TriggerBattleProjectileItem(), UiFactory.AccentMuted, fontSize: 11, width: 44f, height: 30f);
-            UiFactory.CreateButton(botBar, "遥(6)", () => _ctx.App.TriggerBattleWorldItem(64), UiFactory.AccentMuted, fontSize: 11, width: 44f, height: 30f);
-            UiFactory.CreateButton(botBar, "绝技(F)", () => _ctx.App.TriggerBattleModeSkill(), UiFactory.AccentVermilion, fontSize: 11, width: 56f, height: 30f);
-            UiFactory.CreateButton(botBar, "表(E)", () => _ctx.App.TriggerBattleEmotion(1), UiFactory.AccentMuted, fontSize: 11, width: 44f, height: 30f);
+            CreateIconHotbarBtn(botBar, "针1", _ctx.Art.GetPickupSprite(63, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(63));
+            CreateIconHotbarBtn(botBar, "陷2", _ctx.Art.GetPickupSprite(41, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(41));
+            CreateIconHotbarBtn(botBar, "蕉3", _ctx.Art.GetPickupSprite(42, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(42));
+            CreateIconHotbarBtn(botBar, "胶4", _ctx.Art.GetPickupSprite(43, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(43));
+            CreateIconHotbarBtn(botBar, "镖5", _ctx.Art.GetPickupSprite(44, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleProjectileItem());
+            CreateIconHotbarBtn(botBar, "遥6", _ctx.Art.GetPickupSprite(64, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(64));
+            UiFactory.CreateButton(botBar, "绝技(F)", () => _ctx.App.TriggerBattleModeSkill(), UiFactory.AccentVermilion, fontSize: 11, width: 62f, height: 32f);
+            UiFactory.CreateButton(botBar, "表(E)", () => _ctx.App.TriggerBattleEmotion(1), UiFactory.AccentCeladon, fontSize: 11, width: 48f, height: 32f);
 
             // In-battle Mini Chat (bottom-left above bottom bar)
-            var miniChatBox = UiFactory.CreateEmpty(HudRoot, "BattleMiniChat");
+            var miniChatBox = UiFactory.CreateEmpty(hudSafe, "BattleMiniChat");
             miniChatBox.anchorMin = new Vector2(0f, 0f);
             miniChatBox.anchorMax = new Vector2(0f, 0f);
             miniChatBox.pivot = new Vector2(0f, 0f);
-            miniChatBox.anchoredPosition = new Vector2(14f, 62f);
-            miniChatBox.sizeDelta = new Vector2(360f, 150f);
+            miniChatBox.anchoredPosition = new Vector2(14f, 58f);
+            miniChatBox.sizeDelta = new Vector2(360f, 146f);
             UiFactory.AddVLayout(miniChatBox.gameObject, 4f, 0, 0);
 
-            _miniChatFeed = UiFactory.CreatePanel(miniChatBox, "Feed", new Color(0.05f, 0.08f, 0.11f, 0.52f));
+            _miniChatFeed = UiFactory.CreatePanel(miniChatBox, "Feed", new Color(0.05f, 0.11f, 0.10f, 0.64f));
             UiFactory.SetLayout(_miniChatFeed.gameObject, flexW: 1f, flexH: 1f);
             UiFactory.AddVLayout(_miniChatFeed.gameObject, 2f, 8, 4);
 
-            _miniChatInputRow = UiFactory.CreatePanel(miniChatBox, "InputRow", new Color(0.08f, 0.13f, 0.17f, 0.92f), UiFactory.BorderGold);
-            UiFactory.SetLayout(_miniChatInputRow.gameObject, flexW: 1f, prefH: 34f);
+            _miniChatInputRow = UiFactory.CreatePanel(miniChatBox, "InputRow", UiFactory.BgSlateCard, UiFactory.BorderGold);
+            UiFactory.SetLayout(_miniChatInputRow.gameObject, flexW: 1f, prefH: 36f);
             UiFactory.AddHLayout(_miniChatInputRow.gameObject, 6f, 6, 3);
-            _miniChatInput = UiFactory.CreateInputField(_miniChatInputRow, "按 Enter 发送局内聊天...", "", height: 26f);
-            UiFactory.CreateButton(_miniChatInputRow, "发", SendMiniChat, UiFactory.AccentCeladon, fontSize: 12, width: 42f, height: 26f);
+            _miniChatInput = UiFactory.CreateInputField(_miniChatInputRow, "按 Enter 发送局内聊天...", "", height: 28f);
+            UiFactory.CreateButton(_miniChatInputRow, "发", SendMiniChat, UiFactory.AccentCeladon, fontSize: 12, width: 46f, height: 28f);
             _miniChatInputRow.gameObject.SetActive(false);
 
-            // --- ESC PAUSE MODAL ---
+            // Three-platform Mobile / Touch D-Pad + Drop-Bomb Overlay
+            TouchControls = new BattleTouchControlsView(HudRoot, ctx);
+
+            // --- ESC PAUSE MODAL (ornate 9-slice Daoist window_frame) ---
             PauseModal = UiFactory.CreatePanel(parent, "BattlePauseModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(PauseModal);
-            var pCard = UiFactory.CreatePanel(PauseModal, "PauseCard", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            var pCard = UiFactory.CreateWindowFrame(PauseModal, "PauseCard");
             pCard.anchorMin = pCard.anchorMax = pCard.pivot = new Vector2(0.5f, 0.5f);
-            pCard.sizeDelta = new Vector2(340f, 210f);
-            UiFactory.AddVLayout(pCard.gameObject, 14f, 22, 20);
-            var pTitle = UiFactory.CreateText(pCard, "对局菜单", 20, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(pTitle.gameObject, prefH: 30f);
+            pCard.sizeDelta = new Vector2(360f, 270f);
+            UiFactory.AddVLayout(pCard.gameObject, 12f, 30, 24);
+            UiFactory.CreateTitlePlaque(pCard, "对 局 菜 单", 18, 40f);
             UiFactory.CreateButton(pCard, "继续对局", () => PauseModal.gameObject.SetActive(false), UiFactory.AccentCeladon, fontSize: 15, height: 42f);
+            UiFactory.CreateButton(pCard, "切换移动端触控摇杆", () => _ctx.App.ToggleTouchControlsPreview(), UiFactory.AccentMuted, fontSize: 13, height: 36f);
             UiFactory.CreateButton(pCard, "放弃本局并返回", () =>
             {
                 PauseModal.gameObject.SetActive(false);
@@ -151,19 +164,19 @@ namespace Qqtang.UnityClient.UI
             }, UiFactory.AccentDanger, fontSize: 14, height: 42f);
             PauseModal.gameObject.SetActive(false);
 
-            // --- SETTLEMENT OVERLAY ---
+            // --- SETTLEMENT OVERLAY (ornate 9-slice Daoist window_frame + crest) ---
             SettlementRoot = UiFactory.CreatePanel(parent, "SettlementOverlay", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(SettlementRoot);
-            var sCard = UiFactory.CreatePanel(SettlementRoot, "SettlementCard", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            var sCard = UiFactory.CreateWindowFrame(SettlementRoot, "SettlementCard");
             sCard.anchorMin = sCard.anchorMax = sCard.pivot = new Vector2(0.5f, 0.5f);
-            sCard.sizeDelta = new Vector2(620f, 430f);
-            UiFactory.AddVLayout(sCard.gameObject, 12f, 24, 20);
+            sCard.sizeDelta = new Vector2(650f, 460f);
+            UiFactory.AddVLayout(sCard.gameObject, 10f, 32, 24);
 
             var crestGo = new GameObject("ResultCrest", typeof(RectTransform), typeof(Image));
             crestGo.transform.SetParent(sCard, false);
             _settlementCrestImage = crestGo.GetComponent<Image>();
             _settlementCrestImage.preserveAspect = true;
-            UiFactory.SetLayout(crestGo, prefH: 76f);
+            UiFactory.SetLayout(crestGo, prefH: 92f);
             crestGo.SetActive(false);
 
             _settlementTitle = UiFactory.CreateText(sCard, "对 局 结 算", 28, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
@@ -178,10 +191,10 @@ namespace Qqtang.UnityClient.UI
             // --- HIDDEN TREASURE ROOM MODAL ---
             TreasureModal = UiFactory.CreatePanel(parent, "TreasureRoomModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(TreasureModal);
-            var tCard = UiFactory.CreatePanel(TreasureModal, "TreasureCard", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            var tCard = UiFactory.CreateWindowFrame(TreasureModal, "TreasureCard");
             tCard.anchorMin = tCard.anchorMax = tCard.pivot = new Vector2(0.5f, 0.5f);
-            tCard.sizeDelta = new Vector2(520f, 420f);
-            UiFactory.AddVLayout(tCard.gameObject, 10f, 20, 18);
+            tCard.sizeDelta = new Vector2(540f, 440f);
+            UiFactory.AddVLayout(tCard.gameObject, 10f, 30, 24);
 
             _treasureTitle = UiFactory.CreateText(tCard, "隐藏藏宝室", 22, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
             UiFactory.SetLayout(_treasureTitle.gameObject, prefH: 34f);
@@ -196,6 +209,35 @@ namespace Qqtang.UnityClient.UI
             SettlementRoot.gameObject.SetActive(false);
         }
 
+        private static void CreateIconHotbarBtn(Transform parent, string label, Sprite icon, Action onClick)
+        {
+            var go = new GameObject("Hotbar_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
+            go.transform.SetParent(parent, false);
+            var img = go.GetComponent<Image>();
+            img.color = new Color(0.14f, 0.34f, 0.29f, 0.92f);
+            var outline = go.AddComponent<Outline>();
+            outline.effectColor = UiFactory.BorderGold;
+            outline.effectDistance = new Vector2(1f, -1f);
+
+            var btn = go.GetComponent<Button>();
+            btn.onClick.AddListener(() => onClick?.Invoke());
+
+            UiFactory.AddHLayout(go, 2f, 4, 2, TextAnchor.MiddleCenter);
+            if (icon != null)
+            {
+                var iGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+                iGo.transform.SetParent(go.transform, false);
+                var iImg = iGo.GetComponent<Image>();
+                iImg.sprite = icon;
+                iImg.preserveAspect = true;
+                iImg.raycastTarget = false;
+                UiFactory.SetLayout(iGo, prefW: 22f, prefH: 22f);
+            }
+            var txt = UiFactory.CreateText(go.transform, label, 11, UiFactory.TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.SetLayout(txt.gameObject, prefW: 24f, prefH: 24f);
+            UiFactory.SetLayout(go, prefW: 54f, prefH: 32f);
+        }
+
         public void SetHudVisible(bool visible)
         {
             HudRoot.gameObject.SetActive(visible);
@@ -203,13 +245,20 @@ namespace Qqtang.UnityClient.UI
             {
                 PauseModal.gameObject.SetActive(false);
                 _miniChatInputRow.gameObject.SetActive(false);
+                TouchControls.ResetInput();
+            }
+            else
+            {
+                TouchControls.RefreshVisibility();
             }
         }
 
         public void TogglePause()
         {
             if (!HudRoot.gameObject.activeSelf) return;
-            PauseModal.gameObject.SetActive(!PauseModal.gameObject.activeSelf);
+            bool next = !PauseModal.gameObject.activeSelf;
+            PauseModal.gameObject.SetActive(next);
+            if (next) TouchControls.ResetInput();
         }
 
         public void ToggleBattleChat()
@@ -252,16 +301,16 @@ namespace Qqtang.UnityClient.UI
             foreach (var it in data.Items)
             {
                 var row = UiFactory.CreatePanel(_treasureContent, $"Tr_{it.ItemId}", UiFactory.BgSlateLight);
-                UiFactory.SetLayout(row.gameObject, prefH: 40f);
+                UiFactory.SetLayout(row.gameObject, prefH: 42f);
                 UiFactory.AddHLayout(row.gameObject, 8f, 10, 4);
                 var iconGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
                 iconGo.transform.SetParent(row, false);
                 var img = iconGo.GetComponent<Image>();
                 img.sprite = _ctx.Art.GetItemIconSprite(it.ItemId);
                 img.preserveAspect = true;
-                UiFactory.SetLayout(iconGo, prefW: 26f, prefH: 26f);
+                UiFactory.SetLayout(iconGo, prefW: 28f, prefH: 28f);
 
-                var lbl = UiFactory.CreateText(row, $"#{it.ItemId} {_ctx.Catalogs.GetItemName(it.ItemId)} ×{it.Quantity}", 13, UiFactory.AccentGold);
+                var lbl = UiFactory.CreateText(row, $"#{it.ItemId} {_ctx.Catalogs.GetItemName(it.ItemId)} ×{it.Quantity}", 13, UiFactory.AccentGold, FontStyle.Bold);
                 UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 28f);
                 uint capturedId = it.ItemId;
                 UiFactory.CreateButton(row, "拾取", () => _ctx.App.RequestGetTreasureItem(capturedId), UiFactory.AccentVermilion, fontSize: 12, width: 64f, height: 28f);
@@ -278,10 +327,10 @@ namespace Qqtang.UnityClient.UI
             _timerText.text = $"{totalSec / 60:00}:{totalSec % 60:00}";
 
             string artTag = _ctx.Art.GetResolvedSource("characters/role_0_S");
-            string artLabel = artTag == "daoist" ? "道风重制" : (artTag == "original" ? "原版兜底" : "程序渲染");
+            string artLabel = artTag == "daoist" ? "道风 2.5D" : (artTag == "original" ? "原版兜底" : "程序渲染");
             string ruleTag = RuleDisplayName(sim.NativeRule);
-            string modePrefix = sim.IsOfflineSoloMode ? "[离线] " : $"[{ruleTag}] ";
-            _mapAndArtText.text = $"{modePrefix}{_ctx.Catalogs.GetMapName(mapId)} ({mapId}) [{artLabel}]";
+            string modePrefix = sim.IsOfflineSoloMode ? "[演武] " : $"[{ruleTag}] ";
+            _mapAndArtText.text = $"{modePrefix}{_ctx.Catalogs.GetMapName(mapId)} ({mapId}) · {artLabel}";
 
             if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs)
             {
@@ -371,7 +420,7 @@ namespace Qqtang.UnityClient.UI
                 for (int i = start; i < chat.Count; i++)
                 {
                     var m = chat[i];
-                    var t = UiFactory.CreateText(_miniChatFeed, $"{m.Sender}: {m.Content}", 12, m.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
+                    var t = UiFactory.CreateText(_miniChatFeed, $"{m.Sender}: {m.Content}", 12, m.Highlight ? UiFactory.GoldOnDark : UiFactory.TextOnDark);
                     UiFactory.SetLayout(t.gameObject, prefH: 18f);
                 }
             }
@@ -393,7 +442,7 @@ namespace Qqtang.UnityClient.UI
                 _settlementTitle.text = myRes.Result == GameResultCode.Win ? "大 获 全 胜"
                     : (myRes.Result == GameResultCode.Draw ? "平 分 秋 色" : "再 接 再 厉");
                 _settlementTitle.color = myRes.Result == GameResultCode.Win ? UiFactory.AccentGold
-                    : (myRes.Result == GameResultCode.Draw ? UiFactory.TextLight : UiFactory.AccentVermilion);
+                    : (myRes.Result == GameResultCode.Draw ? UiFactory.AccentCeladon : UiFactory.AccentVermilion);
                 string crestKey = myRes.Result == GameResultCode.Win ? "victory" : (myRes.Result == GameResultCode.Draw ? "draw" : "defeat");
                 Sprite crest = _ctx.Art.GetResultCrestSprite(crestKey);
                 _settlementCrestImage.sprite = crest;
@@ -434,7 +483,7 @@ namespace Qqtang.UnityClient.UI
                     string detail = $"积分 +{r.Point}  战绩:{r.Remark}";
                     if (r.Fields.Count >= 3)
                         detail = $"积分+{r.Point} | 杀:{r.Fields[0].count} 救:{r.Fields[1].count} 奖:{r.Fields[2].score}";
-                    var pTxt = UiFactory.CreateText(row, detail, 12, UiFactory.AccentCeladon, TextAnchor.MiddleRight);
+                    var pTxt = UiFactory.CreateText(row, detail, 12, UiFactory.AccentCeladon, TextAnchor.MiddleRight, FontStyle.Bold);
                     UiFactory.SetLayout(pTxt.gameObject, prefW: 240f, prefH: 32f);
                 }
             }

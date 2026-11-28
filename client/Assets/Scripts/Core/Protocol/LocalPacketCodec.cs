@@ -168,43 +168,8 @@ namespace Qqtang.Core.Protocol
 
     public static class LegacyTextEncoding
     {
-        private static readonly Encoding GbkOrFallback = ResolveEncoding();
-
-        private static Encoding ResolveEncoding()
-        {
-            try
-            {
-                // Register System.Text.Encoding.CodePages when available (.NET Core / .NET 8+ / Unity with CodePages)
-                var providerType = Type.GetType("System.Text.CodePagesEncodingProvider, System.Text.Encoding.CodePages");
-                var instanceProp = providerType?.GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-                if (instanceProp?.GetValue(null) is EncodingProvider provider)
-                    Encoding.RegisterProvider(provider);
-            }
-            catch
-            {
-                // Ignore if CodePages assembly is not present in the runtime.
-            }
-
-            try
-            {
-                return Encoding.GetEncoding(936);
-            }
-            catch
-            {
-                // shortcut: fallback to UTF-8 when CP936 provider is absent in minimal runtimes, upgrade by bundling I18N.CJK/CodePages for non-ASCII GBK.
-                return Encoding.UTF8;
-            }
-        }
-
-        public static byte[] EncodeSlot(string text, int maxBytes)
-        {
-            if (string.IsNullOrEmpty(text)) return Array.Empty<byte>();
-            byte[] bytes = GbkOrFallback.GetBytes(text);
-            if (bytes.Length <= maxBytes) return bytes;
-            byte[] truncated = new byte[maxBytes];
-            Buffer.BlockCopy(bytes, 0, truncated, 0, maxBytes);
-            return truncated;
-        }
+        public static byte[] EncodeSlot(string text, int maxBytes) =>
+            GbkCodec.EncodeSlot(text, maxBytes);
 
         public static string DecodeBytes(byte[] raw, int offset, int count)
         {
@@ -212,7 +177,7 @@ namespace Qqtang.Core.Protocol
             int len = count;
             while (len > 0 && raw[offset + len - 1] == 0) len--;
             if (len == 0) return string.Empty;
-            return GbkOrFallback.GetString(raw, offset, len);
+            return GbkCodec.GetString(raw, offset, len);
         }
 
         public static string DecodeNullTerminated(byte[] raw)

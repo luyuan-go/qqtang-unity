@@ -30,7 +30,7 @@ namespace Qqtang.UnityClient.UI
         // Top nav controls
         private readonly Text _profileText;
         private readonly Text _moneyText;
-        private readonly Dictionary<MainTab, Image> _tabImages = new Dictionary<MainTab, Image>();
+        private readonly Dictionary<MainTab, Button> _tabButtons = new Dictionary<MainTab, Button>();
 
         // Lobby controls
         private readonly RectTransform _roomListContent;
@@ -67,6 +67,7 @@ namespace Qqtang.UnityClient.UI
         private readonly Slider _sfxSlider;
         private readonly Slider _zoomSlider;
         private readonly Toggle _muteToggle;
+        private readonly Toggle _touchToggle;
         private readonly Text _artStatsText;
 
         public Action<MainTab> OnTabSelected;
@@ -77,40 +78,44 @@ namespace Qqtang.UnityClient.UI
             ShellRoot = UiFactory.CreatePanel(parent, "MainShell", UiFactory.BgInkDeep);
             UiFactory.Stretch(ShellRoot);
 
-            // Top bar (60px height)
-            var topBar = UiFactory.CreatePanel(ShellRoot, "TopNavBar", UiFactory.BgSlateCard, UiFactory.BorderGold);
+            var safeRoot = UiFactory.CreateEmpty(ShellRoot, "SafeRoot");
+            UiFactory.Stretch(safeRoot);
+            safeRoot.gameObject.AddComponent<SafeAreaFitter>();
+
+            // Top bar (64px height, Daoist Xuan-paper & jade navigation strip)
+            var topBar = UiFactory.CreatePanel(safeRoot, "TopNavBar", UiFactory.BgSlateCard, UiFactory.BorderGold);
             topBar.anchorMin = new Vector2(0f, 1f);
             topBar.anchorMax = new Vector2(1f, 1f);
             topBar.pivot = new Vector2(0.5f, 1f);
-            topBar.sizeDelta = new Vector2(0f, 60f);
-            UiFactory.AddHLayout(topBar.gameObject, 8f, 14, 8);
+            topBar.sizeDelta = new Vector2(0f, 64f);
+            UiFactory.AddHLayout(topBar.gameObject, 6f, 16, 8);
 
-            var brand = UiFactory.CreateText(topBar, "灵葫堂", 20, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.SetLayout(brand.gameObject, prefW: 78f, prefH: 42f);
+            var brandPlaque = UiFactory.CreateTitlePlaque(topBar, "灵葫堂", 16, 40f);
+            UiFactory.SetLayout(brandPlaque.gameObject, prefW: 102f, prefH: 40f);
 
-            AddTabButton(topBar, MainTab.Lobby, "大厅");
-            AddTabButton(topBar, MainTab.Inventory, "背包");
-            AddTabButton(topBar, MainTab.Shop, "商城");
-            AddTabButton(topBar, MainTab.ForgeEgg, "锻造/砸蛋");
-            AddTabButton(topBar, MainTab.Pets, "灵宠");
-            AddTabButton(topBar, MainTab.Social, "社交");
+            AddTabButton(topBar, MainTab.Lobby, "大厅", "ui/icons/rooms", 88f);
+            AddTabButton(topBar, MainTab.Inventory, "背包", "ui/semantic/backpack", 88f);
+            AddTabButton(topBar, MainTab.Shop, "商城", "ui/icons/shop", 88f);
+            AddTabButton(topBar, MainTab.ForgeEgg, "锻造", "ui/semantic/forge", 88f);
+            AddTabButton(topBar, MainTab.Pets, "灵宠", "ui/semantic/pet_card", 88f);
+            AddTabButton(topBar, MainTab.Social, "社交", "ui/semantic/friends", 88f);
 
             var spacer = UiFactory.CreateEmpty(topBar, "Spacer");
             UiFactory.SetLayout(spacer.gameObject, flexW: 1f);
 
-            _profileText = UiFactory.CreateText(topBar, "未登录", 13, UiFactory.TextLight, TextAnchor.MiddleRight);
-            UiFactory.SetLayout(_profileText.gameObject, prefW: 230f, prefH: 42f);
+            _profileText = UiFactory.CreateText(topBar, "未登录", 13, UiFactory.TextLight, TextAnchor.MiddleRight, FontStyle.Bold);
+            UiFactory.SetLayout(_profileText.gameObject, prefW: 205f, prefH: 42f);
 
             _moneyText = UiFactory.CreateText(topBar, "糖币: 0", 14, UiFactory.AccentGold, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(_moneyText.gameObject, prefW: 120f, prefH: 42f);
+            UiFactory.SetLayout(_moneyText.gameObject, prefW: 112f, prefH: 42f);
 
-            UiFactory.CreateButton(topBar, "战绩", OpenProfileModal, UiFactory.AccentCeladon, fontSize: 13, width: 58f, height: 34f);
-            UiFactory.CreateButton(topBar, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 13, width: 58f, height: 34f);
-            UiFactory.CreateButton(topBar, "注销", () => _ctx.App.RequestLogout(), UiFactory.AccentDanger, fontSize: 13, width: 58f, height: 34f);
+            UiFactory.CreateButton(topBar, "战绩", OpenProfileModal, UiFactory.AccentCeladon, fontSize: 13, width: 60f, height: 34f);
+            UiFactory.CreateButton(topBar, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 13, width: 60f, height: 34f);
+            UiFactory.CreateButton(topBar, "注销", () => _ctx.App.RequestLogout(), UiFactory.AccentDanger, fontSize: 13, width: 60f, height: 34f);
 
             // Content area below top bar
-            ContentArea = UiFactory.CreateEmpty(ShellRoot, "ContentArea");
-            UiFactory.Stretch(ContentArea, 10f, 10f, 10f, 68f);
+            ContentArea = UiFactory.CreateEmpty(safeRoot, "ContentArea");
+            UiFactory.Stretch(ContentArea, 10f, 10f, 10f, 70f);
 
             // Lobby root inside ContentArea
             _lobbyRoot = UiFactory.CreateEmpty(ContentArea, "LobbyRoot");
@@ -230,22 +235,22 @@ namespace Qqtang.UnityClient.UI
             UiFactory.CreateButton(pmBtns, "进入", ConfirmPasswordEnter, UiFactory.AccentCeladon, width: 120f, height: 34f);
             _pwdModal.gameObject.SetActive(false);
 
-            // Settings / Audio / Camera / Art Stats / Controls Modal
+            // Settings / Audio / Camera / Touch / Art Stats / Controls Modal
             _settingsModal = UiFactory.CreatePanel(ShellRoot, "SettingsModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(_settingsModal);
-            var sCard = UiFactory.CreatePanel(_settingsModal, "Card", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            var sCard = UiFactory.CreateWindowFrame(_settingsModal, "Card");
             sCard.anchorMin = sCard.anchorMax = sCard.pivot = new Vector2(0.5f, 0.5f);
-            sCard.sizeDelta = new Vector2(480f, 380f);
-            UiFactory.AddVLayout(sCard.gameObject, 10f, 22, 18);
+            sCard.sizeDelta = new Vector2(520f, 440f);
+            UiFactory.AddVLayout(sCard.gameObject, 9f, 30, 24);
 
-            var smTitle = UiFactory.CreateText(sCard, "客户端设置 · 音画与操作指南", 18, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(smTitle.gameObject, prefH: 28f);
+            UiFactory.CreateTitlePlaque(sCard, "客户端设置 · 音画与三端操作", 16, 38f);
 
             _masterSlider = UiFactory.CreateSlider(sCard, "主音量", 0f, 1f, 0.85f, _ => PushSettings());
             _bgmSlider = UiFactory.CreateSlider(sCard, "背景音乐", 0f, 1f, 0.38f, _ => PushSettings());
             _sfxSlider = UiFactory.CreateSlider(sCard, "音效音量", 0f, 1f, 0.72f, _ => PushSettings());
             _zoomSlider = UiFactory.CreateSlider(sCard, "镜头缩放", 0.75f, 1.30f, 1.0f, _ => PushSettings());
             _muteToggle = UiFactory.CreateToggle(sCard, "全局静音 (Mute)", false, _ => PushSettings());
+            _touchToggle = UiFactory.CreateToggle(sCard, "始终显示移动端触控摇杆与放泡键（PC 也可预览）", false, _ => PushSettings());
 
             _artStatsText = UiFactory.CreateText(sCard, "美术资源统计: 统计中...", 12, UiFactory.AccentCeladon);
             UiFactory.SetLayout(_artStatsText.gameObject, prefH: 22f);
@@ -330,31 +335,33 @@ namespace Qqtang.UnityClient.UI
             _settingsModal.gameObject.SetActive(true);
         }
 
-        public void ApplySavedSettings(float master, float bgm, float sfx, bool muted, float zoom)
+        public void ApplySavedSettings(float master, float bgm, float sfx, bool muted, float zoom, bool forceTouch = false)
         {
             if (_masterSlider != null) _masterSlider.SetValueWithoutNotify(master);
             if (_bgmSlider != null) _bgmSlider.SetValueWithoutNotify(bgm);
             if (_sfxSlider != null) _sfxSlider.SetValueWithoutNotify(sfx);
             if (_zoomSlider != null) _zoomSlider.SetValueWithoutNotify(zoom);
             if (_muteToggle != null) _muteToggle.SetIsOnWithoutNotify(muted);
+            if (_touchToggle != null) _touchToggle.SetIsOnWithoutNotify(forceTouch);
         }
 
         private void PushSettings()
         {
             if (_masterSlider == null || _bgmSlider == null || _sfxSlider == null || _zoomSlider == null || _muteToggle == null) return;
-            _ctx.App.ApplySettings(_masterSlider.value, _bgmSlider.value, _sfxSlider.value, _muteToggle.isOn, _zoomSlider.value);
+            bool forceTouch = _touchToggle != null && _touchToggle.isOn;
+            _ctx.App.ApplySettings(_masterSlider.value, _bgmSlider.value, _sfxSlider.value, _muteToggle.isOn, _zoomSlider.value, forceTouch);
         }
 
-        private void AddTabButton(Transform parent, MainTab tab, string label)
+        private void AddTabButton(Transform parent, MainTab tab, string label, string iconKey, float width)
         {
-            var btn = UiFactory.CreateButton(parent, label, () => OnTabSelected?.Invoke(tab), UiFactory.AccentMuted, fontSize: 14, width: 86f, height: 36f);
-            _tabImages[tab] = btn.GetComponent<Image>();
+            var btn = UiFactory.CreateTabButton(parent, label, iconKey, () => OnTabSelected?.Invoke(tab), width, 38f);
+            _tabButtons[tab] = btn;
         }
 
         public void SetActiveTabHighlight(MainTab active)
         {
-            foreach (var kv in _tabImages)
-                kv.Value.color = kv.Key == active ? UiFactory.AccentVermilion : UiFactory.AccentMuted;
+            foreach (var kv in _tabButtons)
+                UiFactory.ApplyTabVisual(kv.Value, kv.Key == active);
             _lobbyRoot.gameObject.SetActive(active == MainTab.Lobby);
         }
 

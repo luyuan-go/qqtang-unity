@@ -49,12 +49,16 @@ namespace Qqtang.UnityClient.UI
             _ctx = ctx;
             Root = UiFactory.CreatePanel(parent, "RoomPanel", UiFactory.BgInkDeep);
             UiFactory.Stretch(Root);
-            UiFactory.AddVLayout(Root.gameObject, 10f, 14, 12);
+
+            var safeWrap = UiFactory.CreateEmpty(Root, "SafeWrap");
+            UiFactory.Stretch(safeWrap);
+            safeWrap.gameObject.AddComponent<SafeAreaFitter>();
+            UiFactory.AddVLayout(safeWrap.gameObject, 10f, 14, 12);
 
             // Header bar
-            var header = UiFactory.CreatePanel(Root, "RoomHeader", UiFactory.BgSlateCard, UiFactory.BorderGold);
-            UiFactory.SetLayout(header.gameObject, prefH: 54f);
-            UiFactory.AddHLayout(header.gameObject, 8f, 12, 8);
+            var header = UiFactory.CreatePanel(safeWrap, "RoomHeader", UiFactory.BgSlateCard, UiFactory.BorderGold);
+            UiFactory.SetLayout(header.gameObject, prefH: 56f);
+            UiFactory.AddHLayout(header.gameObject, 8f, 14, 8);
 
             _roomTitleText = UiFactory.CreateText(header, "房间 #0", 18, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.SetLayout(_roomTitleText.gameObject, flexW: 1f, prefH: 36f);
@@ -76,7 +80,7 @@ namespace Qqtang.UnityClient.UI
             UiFactory.CreateButton(header, "离开房间", () => _ctx.App.RequestLeaveRoom(), UiFactory.AccentDanger, fontSize: 13, width: 86f, height: 34f);
 
             // Middle content (Left = 8 seats + team/role/cards, Right = Room Chat)
-            var body = UiFactory.CreateEmpty(Root, "Body");
+            var body = UiFactory.CreateEmpty(safeWrap, "Body");
             UiFactory.SetLayout(body.gameObject, flexW: 1f, flexH: 1f);
             UiFactory.AddHLayout(body.gameObject, 10f, 0, 0);
 
@@ -114,7 +118,7 @@ namespace Qqtang.UnityClient.UI
             // Role selector scroll
             var roleLbl = UiFactory.CreateText(controlsCard, "切换角色:", 13, UiFactory.AccentGold, FontStyle.Bold);
             UiFactory.SetLayout(roleLbl.gameObject, prefH: 20f);
-            var roleScrollRoot = UiFactory.CreatePanel(controlsCard, "RoleScroll", new Color(0.07f, 0.11f, 0.15f, 0.85f));
+            var roleScrollRoot = UiFactory.CreatePanel(controlsCard, "RoleScroll", new Color(0.92f, 0.88f, 0.78f, 0.82f));
             UiFactory.SetLayout(roleScrollRoot.gameObject, flexW: 1f, prefH: 52f);
             var sr = roleScrollRoot.gameObject.AddComponent<ScrollRect>();
             sr.horizontal = true;
@@ -173,10 +177,10 @@ namespace Qqtang.UnityClient.UI
             // Map Picker Modal
             _mapModal = UiFactory.CreatePanel(Root, "MapPickerModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(_mapModal);
-            var mCard = UiFactory.CreatePanel(_mapModal, "Card", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            var mCard = UiFactory.CreateWindowFrame(_mapModal, "Card");
             mCard.anchorMin = mCard.anchorMax = mCard.pivot = new Vector2(0.5f, 0.5f);
-            mCard.sizeDelta = new Vector2(540f, 520f);
-            UiFactory.AddVLayout(mCard.gameObject, 8f, 16, 14);
+            mCard.sizeDelta = new Vector2(560f, 540f);
+            UiFactory.AddVLayout(mCard.gameObject, 8f, 28, 24);
             var mTop = UiFactory.CreateEmpty(mCard, "Top");
             UiFactory.AddHLayout(mTop.gameObject, 8f, 0, 0);
             UiFactory.SetLayout(mTop.gameObject, prefH: 34f);
@@ -193,10 +197,10 @@ namespace Qqtang.UnityClient.UI
             // Settings Modal
             _settingsModal = UiFactory.CreatePanel(Root, "SettingsModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(_settingsModal);
-            var sCard = UiFactory.CreatePanel(_settingsModal, "Card", UiFactory.BgSlateCard, UiFactory.AccentGold);
+            var sCard = UiFactory.CreateWindowFrame(_settingsModal, "Card");
             sCard.anchorMin = sCard.anchorMax = sCard.pivot = new Vector2(0.5f, 0.5f);
-            sCard.sizeDelta = new Vector2(400f, 240f);
-            UiFactory.AddVLayout(sCard.gameObject, 10f, 18, 16);
+            sCard.sizeDelta = new Vector2(430f, 270f);
+            UiFactory.AddVLayout(sCard.gameObject, 10f, 28, 24);
             var sTitle = UiFactory.CreateText(sCard, "修改房间设置", 17, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
             UiFactory.SetLayout(sTitle.gameObject, prefH: 26f);
             _setNameInput = UiFactory.CreateInputField(sCard, "房间名", "");
@@ -255,18 +259,18 @@ namespace Qqtang.UnityClient.UI
             if (s.HasActiveItem(SpecialItemIds.SinglePlayerAdventureCard)) activeCards += "单人探险 ";
             _cardsStatusText.text = string.IsNullOrEmpty(activeCards) ? "功能卡: 未启用" : $"已启: {activeCards.Trim()}";
 
-            // Primary action button
+            // Primary action button (tint cleanly over 9-slice primary jade button)
             if (isOwner)
             {
                 _primaryActionLabel.text = "开始对局";
-                _primaryActionBtn.GetComponent<Image>().color = UiFactory.AccentVermilion;
+                _primaryActionBtn.GetComponent<Image>().color = new Color(1.00f, 0.74f, 0.62f, 1f);
             }
             else
             {
                 var me = s.RoomMembers.Find(m => m.PlayerId == s.PlayerId);
                 bool ready = me != null && me.Status == 1;
                 _primaryActionLabel.text = ready ? "取消准备" : "准备就绪";
-                _primaryActionBtn.GetComponent<Image>().color = ready ? UiFactory.AccentMuted : UiFactory.AccentCeladon;
+                _primaryActionBtn.GetComponent<Image>().color = ready ? new Color(0.76f, 0.78f, 0.74f, 1f) : Color.white;
             }
 
             // 8 Seat Cards
@@ -276,7 +280,7 @@ namespace Qqtang.UnityClient.UI
                 var member = s.RoomMembers.Find(m => m.SeatId == seat);
                 var status = s.SeatStatus[seat - 1];
                 var card = UiFactory.CreatePanel(_seatsGrid, $"Seat_{seat}",
-                    member != null ? UiFactory.BgSlateLight : new Color(0.09f, 0.14f, 0.18f, 0.85f),
+                    member != null ? UiFactory.BgSlateLight : new Color(0.90f, 0.86f, 0.77f, 0.78f),
                     member != null && member.PlayerId == s.PlayerId ? UiFactory.AccentGold : UiFactory.BorderSubtle);
                 UiFactory.AddVLayout(card.gameObject, 4f, 8, 6);
 

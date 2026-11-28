@@ -105,8 +105,9 @@ namespace Qqtang.UnityClient
             float sfx = PlayerPrefs.GetFloat("qqt_sfx", 0.72f);
             bool muted = PlayerPrefs.GetInt("qqt_muted", 0) != 0;
             float zoom = PlayerPrefs.GetFloat("qqt_zoom", 1.0f);
-            _lobbyView.ApplySavedSettings(master, bgm, sfx, muted, zoom);
-            ApplySettings(master, bgm, sfx, muted, zoom);
+            bool forceTouch = PlayerPrefs.GetInt("qqt_force_touch", 0) != 0;
+            _lobbyView.ApplySavedSettings(master, bgm, sfx, muted, zoom, forceTouch);
+            ApplySettings(master, bgm, sfx, muted, zoom, forceTouch);
         }
 
         private void OnDestroy()
@@ -140,6 +141,7 @@ namespace Qqtang.UnityClient
 
         private void BuildUi()
         {
+            UiFactory.Art = _art;
             _canvas = UiFactory.CreateRootCanvas("QqtangDaoistCanvas");
             DontDestroyOnLoad(_canvas.gameObject);
 
@@ -161,15 +163,16 @@ namespace Qqtang.UnityClient
 
             _lobbyView.OnTabSelected = SelectMainTab;
 
-            // Floating Toast Banner (top-center)
-            _toastPanel = UiFactory.CreatePanel(_canvas.transform, "ToastBanner", new Color(0.10f, 0.16f, 0.21f, 0.94f), UiFactory.AccentGold);
+            // Floating Toast Banner (top-center, jade-gold plaque)
+            _toastPanel = UiFactory.CreatePanel(_canvas.transform, "ToastBanner", UiFactory.BgHudDark, UiFactory.BorderGold);
             _toastPanel.anchorMin = new Vector2(0.5f, 1f);
             _toastPanel.anchorMax = new Vector2(0.5f, 1f);
             _toastPanel.pivot = new Vector2(0.5f, 1f);
-            _toastPanel.anchoredPosition = new Vector2(0f, -68f);
-            _toastPanel.sizeDelta = new Vector2(560f, 38f);
-            _toastText = UiFactory.CreateText(_toastPanel, "", 14, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.Stretch(_toastText.rectTransform, 10, 4, 10, 4);
+            _toastPanel.anchoredPosition = new Vector2(0f, -64f);
+            _toastPanel.sizeDelta = new Vector2(580f, 38f);
+            _toastText = UiFactory.CreateText(_toastPanel, "", 14, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.AddTextShadow(_toastText.gameObject, new Color(0f, 0f, 0f, 0.75f));
+            UiFactory.Stretch(_toastText.rectTransform, 12, 4, 12, 4);
             _toastPanel.gameObject.SetActive(false);
         }
 
@@ -357,8 +360,11 @@ namespace Qqtang.UnityClient
                 _battleView.ToggleBattleChat();
 
             bool blockControls = _battleView.IsPauseOpen || _battleView.IsChatInputFocused;
-            BattleDirection moveInput = blockControls ? BattleDirection.None : ReadMoveInput();
-            bool bombPressed = !blockControls && (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.J));
+            BattleDirection kbMove = blockControls ? BattleDirection.None : ReadMoveInput();
+            BattleDirection touchMove = blockControls ? BattleDirection.None : _battleView.TouchControls.ActiveDirection;
+            BattleDirection moveInput = kbMove != BattleDirection.None ? kbMove : touchMove;
+            bool touchBomb = !blockControls && _battleView.TouchControls.ConsumeBombPressed();
+            bool bombPressed = !blockControls && (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.J) || touchBomb);
 
             if (!blockControls)
             {
@@ -415,7 +421,8 @@ namespace Qqtang.UnityClient
             _arenaView.HasActivePet = activePet != null;
             _arenaView.ActivePetTypeId = activePet != null ? activePet.PetTypeId : 0u;
             _arenaView.LocalBubbleStyleId = ResolveEquippedBubbleStyleId();
-            _arenaView.SyncView(_sim);
+            float interpAlpha = Mathf.Clamp01(_simAccumulatorMs / fixedStepMs);
+            _arenaView.SyncView(_sim, interpAlpha);
             _battleView.UpdateHud(_sim, _activeBattleMapId);
         }
 
@@ -564,20 +571,36 @@ namespace Qqtang.UnityClient
             ShowToast($"离线{modeName}开始（地图 {_catalogs.GetMapName(mapId)}），无需启动服务端！");
         }
 
-        public void ApplySettings(float master, float bgm, float sfx, bool muted, float zoom)
+        private bool _forceTouchControls;
+
+        public void ApplySettings(float master, float bgm, float sfx, bool muted, float zoom, bool forceTouch = false)
         {
+            _forceTouchControls = forceTouch;
             _audio.MasterVolume = master;
             _audio.BgmVolume = bgm;
             _audio.SfxVolume = sfx;
             _audio.Muted = muted;
             _audio.ApplyVolumeSettings();
             _arenaView.CameraZoom = zoom;
+            if (_battleView != null)
+                _battleView.TouchControls.SetMode(forceTouch ? 1 : 0);
             PlayerPrefs.SetFloat("qqt_master", master);
             PlayerPrefs.SetFloat("qqt_bgm", bgm);
             PlayerPrefs.SetFloat("qqt_sfx", sfx);
             PlayerPrefs.SetInt("qqt_muted", muted ? 1 : 0);
             PlayerPrefs.SetFloat("qqt_zoom", zoom);
+            PlayerPrefs.SetInt("qqt_force_touch", forceTouch ? 1 : 0);
             PlayerPrefs.Save();
+        }
+
+        public void ToggleTouchControlsPreview()
+        {
+            _forceTouchControls = !_forceTouchControls;
+            if (_battleView != null)
+                _battleView.TouchControls.SetMode(_forceTouchControls ? 1 : 2);
+            PlayerPrefs.SetInt("qqt_force_touch", _forceTouchControls ? 1 : 0);
+            PlayerPrefs.Save();
+            ShowToast(_forceTouchControls ? "已开启移动端触控摇杆与放泡键" : "已隐藏移动端触控摇杆");
         }
 
         private LoadedMapData LoadBattleMap(uint mapId)

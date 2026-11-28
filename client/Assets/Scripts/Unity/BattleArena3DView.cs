@@ -6,72 +6,170 @@ using UnityEngine;
 namespace Qqtang.UnityClient
 {
     /// <summary>
-    /// Renders Rule1BattleSimulation in Unity 3D:
-    ///   - 3D grid floor & extruded solid/breakable blocks mapped with Daoist/original textures
-    ///   - 2D billboard SpriteRenderers for characters (4-dir), bombs, flames, and pickups
+    /// Crisp Orthographic 2.5D Daoist Battle Renderer (matching QQTang native 40px tile geometry & map-art.js Y-Sort):
+    ///   - Exact 3-layer .map ordering: Layer 2 = Ground, Layer 1 = Scene/Obstacles, Layer 0 = Canopy/Hideables
+    ///   - Multi-tile footprints (2x1..6x1, 4x2, 5x4, full-map 600x520 backgrounds) & exact mapElem.py pixel offsets
+    ///   - Real-time row-depth Y-Sort across buildings, bushes, bombs, flames, pickups, bosses, pets & actors
+    ///   - Smooth 60/120fps render interpolation + 4-dir Daoist run cycles + animated jade shield, cloudburst, rescue arcs & shatter FX
+    ///   - Zero 3D primitive Cubes/Spheres/Cylinders and zero per-tile material allocations (batched SpriteRenderers for PC/Mobile/MiniGame)
     /// </summary>
     public sealed class BattleArena3DView : MonoBehaviour
     {
         private const float TileSize = 1.0f;
+        private const float CellPixels = 40f;
+        private const float PxToWorld = TileSize / CellPixels;
 
         private ArtAssetResolver _art;
         private Transform _arenaRoot;
         private Transform _dynamicRoot;
+        private Transform _fxRoot;
         private Camera _camera;
-        private Light _sunLight;
 
         private int _width;
         private int _height;
-        private GameObject[] _blockObjects;
         private CellCollision[] _lastCellStates;
+        private uint[] _lastCellElementIds;
+        private GameObject[] _cellSceneObjects;
+        private readonly List<CanopyEntry> _canopies = new List<CanopyEntry>();
 
         private readonly Dictionary<ushort, ActorVisual> _actorVisuals = new Dictionary<ushort, ActorVisual>();
         private readonly Dictionary<ushort, BossVisual> _bossVisuals = new Dictionary<ushort, BossVisual>();
-        private readonly List<GameObject> _pooledBombs = new List<GameObject>();
-        private readonly List<GameObject> _pooledFlames = new List<GameObject>();
-        private readonly List<GameObject> _pooledPickups = new List<GameObject>();
-        private readonly List<GameObject> _pooledFieldObjects = new List<GameObject>();
-        private readonly List<GameObject> _pooledProjectiles = new List<GameObject>();
+        private readonly List<BombVisual> _pooledBombs = new List<BombVisual>();
+        private readonly List<FlameVisual> _pooledFlames = new List<FlameVisual>();
+        private readonly List<PickupVisual> _pooledPickups = new List<PickupVisual>();
+        private readonly List<FieldObjVisual> _pooledFieldObjects = new List<FieldObjVisual>();
+        private readonly List<SpriteRenderer> _pooledProjectiles = new List<SpriteRenderer>();
+
+        private readonly List<OneShotBurstFx> _activeBursts = new List<OneShotBurstFx>();
+        private readonly List<RescueArcFx> _activeRescues = new List<RescueArcFx>();
+        private readonly List<SparkParticle> _activeSparks = new List<SparkParticle>();
+        private readonly HashSet<int> _prevFlameCells = new HashSet<int>();
+        private readonly HashSet<int> _currFlameCells = new HashSet<int>();
+
         private GameObject _offlineBunOrb;
         private GameObject _adventureDoorwayPortal;
+        private SpriteRenderer _portalInnerRing;
         private GameObject _localPetVisual;
+        private SpriteRenderer _localPetSr;
         private uint _localPetVisualTypeId;
-        private GameObject _basePillar1;
-        private GameObject _basePillar2;
+        private BasePillarVisual _basePillar1;
+        private BasePillarVisual _basePillar2;
+
         public bool HasActivePet { get; set; }
         public uint ActivePetTypeId { get; set; }
         public uint LocalBubbleStyleId { get; set; }
+        public float CameraZoom { get; set; } = 1.0f;
 
-        private Vector3 _baseCameraPos;
-        private Vector3 _cameraLookTarget;
+        private Vector3 _boardCenter;
         private float _shakeTimer;
         private float _shakeIntensity;
-        public float CameraZoom { get; set; } = 1.0f;
+        private uint _lastSimElapsedMs = uint.MaxValue;
+
+        private sealed class CanopyEntry
+        {
+            public SpriteRenderer Renderer;
+            public int AnchorRow, AnchorCol, FootW, FootH;
+        }
 
         private sealed class ActorVisual
         {
             public GameObject Root;
             public Transform SpriteTransform;
             public SpriteRenderer Body;
-            public GameObject TrappedBubble;
-            public GameObject ShieldAura;
-            public GameObject EmoteBadge;
-            public GameObject BunHalo;
-            public GameObject TeamRing;
+            public SpriteRenderer Shadow;
+            public SpriteRenderer TeamRing;
+            public SpriteRenderer TrappedOverlay;
+            public SpriteRenderer ShieldAura;
+            public SpriteRenderer EmoteBadge;
+            public SpriteRenderer BunHalo;
+            public SpriteRenderer LocalArrow;
             public TextMesh Nameplate;
-            public BattleDirection LastDir = BattleDirection.None;
-            public ushort LastAvatarRoleId;
-            public bool LastTrapped;
+            public TextMesh NameplateShadow;
             public byte RoleId;
+            public bool LastTrapped;
+            public float PrevPosX, PrevPosY;
+            public float CurrPosX, CurrPosY;
+            public bool PosInitialized;
+            public float WalkCycleTime;
         }
 
         private sealed class BossVisual
         {
             public GameObject Root;
+            public SpriteRenderer Body;
+            public SpriteRenderer Shadow;
+            public Transform HpFill;
+            public SpriteRenderer HpBg;
+            public SpriteRenderer HpFillSr;
+        }
+
+        private sealed class BombVisual
+        {
+            public GameObject Root;
+            public SpriteRenderer Body;
+            public SpriteRenderer Shadow;
+            public SpriteRenderer Glow;
+        }
+
+        private sealed class FlameVisual
+        {
+            public GameObject Root;
+            public SpriteRenderer Body;
+            public SpriteRenderer Glow;
+        }
+
+        private sealed class PickupVisual
+        {
+            public GameObject Root;
+            public SpriteRenderer Body;
+            public SpriteRenderer Shadow;
+            public SpriteRenderer Aura;
+        }
+
+        private sealed class FieldObjVisual
+        {
+            public GameObject Root;
+            public SpriteRenderer Body;
+            public SpriteRenderer Ring;
+        }
+
+        private sealed class BasePillarVisual
+        {
+            public GameObject Root;
+            public SpriteRenderer Body;
+            public SpriteRenderer Ring;
             public Transform HpFill;
         }
 
-        public void TriggerShake(float intensity = 0.16f, float duration = 0.18f)
+        private sealed class OneShotBurstFx
+        {
+            public GameObject Go;
+            public SpriteRenderer Sr;
+            public float Age;
+            public float Duration;
+        }
+
+        private sealed class RescueArcFx
+        {
+            public GameObject Root;
+            public SpriteRenderer Upper;
+            public SpriteRenderer Lower;
+            public float Age;
+            public float Duration;
+        }
+
+        private sealed class SparkParticle
+        {
+            public GameObject Go;
+            public SpriteRenderer Sr;
+            public Vector3 Vel;
+            public float Age;
+            public float Life;
+            public float StartScale;
+            public Color BaseColor;
+        }
+
+        public void TriggerShake(float intensity = 0.14f, float duration = 0.16f)
         {
             _shakeIntensity = Mathf.Max(_shakeIntensity, intensity);
             _shakeTimer = Mathf.Max(_shakeTimer, duration);
@@ -80,10 +178,10 @@ namespace Qqtang.UnityClient
         public void Initialize(ArtAssetResolver art)
         {
             _art = art;
-            EnsureCameraAndLight();
+            EnsureCamera();
         }
 
-        private void EnsureCameraAndLight()
+        private void EnsureCamera()
         {
             _camera = Camera.main;
             if (_camera == null)
@@ -92,225 +190,370 @@ namespace Qqtang.UnityClient
                 camObj.tag = "MainCamera";
                 _camera = camObj.AddComponent<Camera>();
             }
+            _camera.orthographic = true;
             _camera.clearFlags = CameraClearFlags.SolidColor;
-            _camera.backgroundColor = new Color(0.11f, 0.14f, 0.19f, 1f);
-            _camera.fieldOfView = 36f;
-
-            if (_sunLight == null)
-            {
-                var lightObj = new GameObject("Arena Directional Light");
-                _sunLight = lightObj.AddComponent<Light>();
-                _sunLight.type = LightType.Directional;
-                _sunLight.intensity = 1.15f;
-                _sunLight.color = new Color(1f, 0.97f, 0.9f);
-                lightObj.transform.rotation = Quaternion.Euler(52f, -25f, 0f);
-            }
-            RenderSettings.ambientLight = new Color(0.55f, 0.58f, 0.65f);
+            _camera.backgroundColor = new Color(0.08f, 0.14f, 0.14f, 1f);
+            _camera.nearClipPlane = -20f;
+            _camera.farClipPlane = 50f;
+            _camera.transform.rotation = Quaternion.identity;
         }
 
         public void BuildArena(Rule1BattleSimulation sim)
         {
             ClearArena();
             if (sim == null || sim.Map == null) return;
+            EnsureCamera();
 
             _width = sim.Map.Width;
             _height = sim.Map.Height;
-            _blockObjects = new GameObject[_width * _height];
             _lastCellStates = new CellCollision[_width * _height];
+            _lastCellElementIds = new uint[_width * _height];
+            _cellSceneObjects = new GameObject[_width * _height];
+            _lastSimElapsedMs = uint.MaxValue;
 
-            _arenaRoot = new GameObject("BattleArena3D").transform;
+            _arenaRoot = new GameObject("BattleArena25D").transform;
             _dynamicRoot = new GameObject("DynamicEntities").transform;
             _dynamicRoot.SetParent(_arenaRoot, false);
+            _fxRoot = new GameObject("BattleEffects").transform;
+            _fxRoot.SetParent(_arenaRoot, false);
 
-            // Position 3D camera at classic angled top-down perspective over the board
-            float cx = (_width - 1) * 0.5f * TileSize;
-            float cz = -(_height - 1) * 0.5f * TileSize;
-            _cameraLookTarget = new Vector3(cx, 0f, cz - 0.35f);
-            _baseCameraPos = new Vector3(cx, Mathf.Max(_width, _height) * 1.18f, cz - _height * 0.62f);
-            ApplyCameraTransform();
+            // Board spans X: [0 .. _width], Y: [-_height .. 0]
+            _boardCenter = new Vector3(_width * 0.5f * TileSize, -_height * 0.5f * TileSize, 0f);
 
-            Shader litShader = Shader.Find("Standard") ?? Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Sprites/Default");
+            BuildArenaFrameBackdrop();
 
+            for (int i = 0; i < _lastCellStates.Length; i++)
+            {
+                _lastCellStates[i] = sim.Map.Cells[i].Collision;
+                _lastCellElementIds[i] = sim.Map.Cells[i].MapElementId;
+            }
+
+            // Track which ground cells are already covered by Layer 2 objects (including full-map 600x520 backgrounds)
+            bool[] groundCovered = new bool[_width * _height];
+
+            // Build all visual objects from exact .map layers (Layer 2 = Ground, Layer 1 = Scene, Layer 0 = Overlay/Canopy)
+            var visObjects = sim.Map.VisualObjects;
+            if (visObjects != null && visObjects.Count > 0)
+            {
+                for (int i = 0; i < visObjects.Count; i++)
+                {
+                    var obj = visObjects[i];
+                    if (obj.ElementId <= 0) continue;
+
+                    GameObject go = SpawnMapVisualObject(obj, out int coveredW, out int coveredH);
+                    if (obj.Layer == 2)
+                    {
+                        for (int dr = 0; dr < coveredH; dr++)
+                        {
+                            for (int dc = 0; dc < coveredW; dc++)
+                            {
+                                int tr = obj.AnchorRow + dr;
+                                int tc = obj.AnchorCol + dc;
+                                if (tr >= 0 && tr < _height && tc >= 0 && tc < _width)
+                                    groundCovered[tr * _width + tc] = true;
+                            }
+                        }
+                    }
+                    else if (obj.Layer == 1 && obj.FootprintWidth == 1 && obj.FootprintHeight == 1)
+                    {
+                        int idx = obj.AnchorRow * _width + obj.AnchorCol;
+                        if (idx >= 0 && idx < _cellSceneObjects.Length)
+                            _cellSceneObjects[idx] = go;
+                    }
+
+                    if (obj.CanHide && go != null)
+                    {
+                        var sr = go.GetComponent<SpriteRenderer>();
+                        if (sr != null)
+                        {
+                            _canopies.Add(new CanopyEntry
+                            {
+                                Renderer = sr,
+                                AnchorRow = obj.AnchorRow,
+                                AnchorCol = obj.AnchorCol,
+                                FootW = obj.FootprintWidth,
+                                FootH = obj.FootprintHeight
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Fill any uncovered ground cells with warm Daoist stone tile fallback (e.g. if a map has empty Layer 2 cells)
             for (int r = 0; r < _height; r++)
             {
                 for (int c = 0; c < _width; c++)
                 {
                     int idx = r * _width + c;
-                    BattleCell cell = sim.Map.Cells[idx];
-                    _lastCellStates[idx] = cell.Collision;
-                    Vector3 tilePos = CellToWorld(r, c, 0f);
-
-                    // Ground tile
-                    Color groundColor = ((r + c) & 1) == 0
-                        ? new Color(0.76f, 0.78f, 0.72f)
-                        : new Color(0.68f, 0.71f, 0.64f);
-                    var ground = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                    ground.name = $"Ground_{r}_{c}";
-                    ground.transform.SetParent(_arenaRoot, false);
-                    ground.transform.position = tilePos;
-                    ground.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
-                    ground.transform.localScale = new Vector3(TileSize, TileSize, 1f);
-                    Destroy(ground.GetComponent<Collider>());
-                    var gMat = new Material(litShader);
-                    gMat.mainTexture = _art.GetMapElementTexture(cell.VisualGroundElementId, groundColor);
-                    ground.GetComponent<MeshRenderer>().sharedMaterial = gMat;
-
-                    // 3D obstacle block (Solid or Breakable)
-                    if (cell.Collision != CellCollision.Open)
+                    if (groundCovered[idx]) continue;
+                    int fallbackElem = ((r + c) & 1) == 0 ? 3002 : 3003;
+                    var groundObj = new MapVisualObject
                     {
-                        bool breakable = cell.Collision == CellCollision.Breakable;
-                        var block = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                        block.name = $"Block_{r}_{c}";
-                        block.transform.SetParent(_arenaRoot, false);
-                        float h = breakable ? 0.72f : 0.96f;
-                        block.transform.position = CellToWorld(r, c, h * 0.5f);
-                        block.transform.localScale = new Vector3(0.94f, h, 0.94f);
-                        Destroy(block.GetComponent<Collider>());
-
-                        Color fallback = breakable
-                            ? new Color(0.78f, 0.54f, 0.28f)
-                            : new Color(0.36f, 0.42f, 0.50f);
-                        var bMat = new Material(litShader);
-                        int visId = cell.VisualSceneElementId > 0 ? cell.VisualSceneElementId : (int)cell.MapElementId;
-                        bMat.mainTexture = _art.GetMapElementTexture(visId, fallback);
-                        block.GetComponent<MeshRenderer>().sharedMaterial = bMat;
-
-                        // Also mount front-facing 2D sprite card for painted Daoist/original tile art
-                        if (visId > 0)
-                        {
-                            var cardObj = new GameObject("ArtCard");
-                            cardObj.transform.SetParent(block.transform, false);
-                            cardObj.transform.localPosition = new Vector3(0f, 0.52f, 0f);
-                            cardObj.transform.localScale = new Vector3(1.1f, 1.1f / h, 1.1f);
-                            var sr = cardObj.AddComponent<SpriteRenderer>();
-                            sr.sprite = _art.GetSprite($"maps/elem_{visId}", fallback);
-                            cardObj.AddComponent<BillboardSprite>();
-                        }
-
-                        _blockObjects[idx] = block;
-                    }
-
-                    // Canopy / Overlay visual layer (bushes, arches, roofs players walk underneath)
-                    if (cell.VisualOverlayElementId > 0 && _art.HasCachedAsset($"maps/elem_{cell.VisualOverlayElementId}"))
-                    {
-                        var canopy = new GameObject($"Overlay_{r}_{c}");
-                        canopy.transform.SetParent(_arenaRoot, false);
-                        canopy.transform.position = CellToWorld(r, c, 0.88f);
-                        canopy.transform.localScale = new Vector3(1.1f, 1.1f, 1.1f);
-                        var osr = canopy.AddComponent<SpriteRenderer>();
-                        osr.sprite = _art.GetSprite($"maps/elem_{cell.VisualOverlayElementId}", new Color(0.28f, 0.62f, 0.34f, 0.85f));
-                        osr.color = new Color(1f, 1f, 1f, 0.86f);
-                        osr.sortingOrder = 15;
-                        canopy.AddComponent<BillboardSprite>();
-                    }
+                        Layer = 2,
+                        ElementId = fallbackElem,
+                        AnchorRow = r,
+                        AnchorCol = c
+                    };
+                    SpawnMapVisualObject(groundObj, out _, out _);
                 }
             }
 
-            // Create character billboard visuals
+            // Create actor visuals
             foreach (var actor in sim.Actors)
             {
-                _actorVisuals[actor.PlayerId] = CreateActorVisual(actor);
+                var vis = CreateActorVisual(actor);
+                vis.PrevPosX = vis.CurrPosX = actor.PosX;
+                vis.PrevPosY = vis.CurrPosY = actor.PosY;
+                vis.PosInitialized = true;
+                _actorVisuals[actor.PlayerId] = vis;
             }
+
+            ApplyCameraTransform();
+        }
+
+        private void BuildArenaFrameBackdrop()
+        {
+            float bw = _width * TileSize;
+            float bh = _height * TileSize;
+            Sprite sq = _art.GetWhiteSquareSprite();
+
+            // Soft outer dark shadow beneath the arena board
+            var shadowGo = new GameObject("BoardShadow");
+            shadowGo.transform.SetParent(_arenaRoot, false);
+            shadowGo.transform.position = _boardCenter + new Vector3(0.08f, -0.14f, 0f);
+            shadowGo.transform.localScale = new Vector3(bw + 0.56f, bh + 0.56f, 1f);
+            var shSr = shadowGo.AddComponent<SpriteRenderer>();
+            shSr.sprite = sq;
+            shSr.color = new Color(0.02f, 0.05f, 0.05f, 0.65f);
+            shSr.sortingOrder = -5000;
+
+            // Warm jade-gold frame around the playable board
+            var outerGo = new GameObject("BoardGoldBorder");
+            outerGo.transform.SetParent(_arenaRoot, false);
+            outerGo.transform.position = _boardCenter;
+            outerGo.transform.localScale = new Vector3(bw + 0.24f, bh + 0.24f, 1f);
+            var oSr = outerGo.AddComponent<SpriteRenderer>();
+            oSr.sprite = sq;
+            oSr.color = new Color(0.76f, 0.60f, 0.28f, 0.95f);
+            oSr.sortingOrder = -4900;
+
+            var innerGo = new GameObject("BoardJadeFrame");
+            innerGo.transform.SetParent(_arenaRoot, false);
+            innerGo.transform.position = _boardCenter;
+            innerGo.transform.localScale = new Vector3(bw + 0.12f, bh + 0.12f, 1f);
+            var iSr = innerGo.AddComponent<SpriteRenderer>();
+            iSr.sprite = sq;
+            iSr.color = new Color(0.16f, 0.34f, 0.29f, 1f);
+            iSr.sortingOrder = -4800;
+
+            // Neutral warm stone backing inside board in case any tile has edge alpha
+            var baseGo = new GameObject("BoardInnerBacking");
+            baseGo.transform.SetParent(_arenaRoot, false);
+            baseGo.transform.position = _boardCenter;
+            baseGo.transform.localScale = new Vector3(bw, bh, 1f);
+            var bSr = baseGo.AddComponent<SpriteRenderer>();
+            bSr.sprite = sq;
+            bSr.color = new Color(0.72f, 0.70f, 0.62f, 1f);
+            bSr.sortingOrder = -4700;
+        }
+
+        private GameObject SpawnMapVisualObject(MapVisualObject obj, out int coveredW, out int coveredH)
+        {
+            Color fallback = obj.Layer == 2
+                ? (((obj.AnchorRow + obj.AnchorCol) & 1) == 0 ? new Color(0.80f, 0.78f, 0.70f) : new Color(0.74f, 0.72f, 0.64f))
+                : (obj.IsBreakable ? new Color(0.78f, 0.56f, 0.30f) : new Color(0.38f, 0.48f, 0.46f));
+
+            Sprite sprite = _art.GetMapElementSprite(obj.ElementId, fallback);
+
+            float worldW = obj.FootprintWidth * CellPixels;
+            float worldH = obj.FootprintHeight * CellPixels;
+            float ox = obj.OffsetX;
+            float oy = obj.OffsetY;
+            int footW = obj.FootprintWidth;
+            int footH = obj.FootprintHeight;
+
+            if (_art.TryGetMapElementMeta(obj.ElementId, out var meta))
+            {
+                if (meta.WorldW > 0) worldW = meta.WorldW;
+                if (meta.WorldH > 0) worldH = meta.WorldH;
+                if (ox == 0 && oy == 0 && (meta.OffsetX != 0 || meta.OffsetY != 0))
+                {
+                    ox = meta.OffsetX;
+                    oy = meta.OffsetY;
+                }
+                if (footW <= 1 && meta.FootW > 1) footW = meta.FootW;
+                if (footH <= 1 && meta.FootH > 1) footH = meta.FootH;
+            }
+            else if (sprite != null && sprite.texture != null)
+            {
+                // Preserve natural aspect ratio when element metadata is absent
+                float aspect = sprite.texture.height / (float)Mathf.Max(1, sprite.texture.width);
+                worldH = Mathf.Max(worldH, worldW * aspect);
+            }
+
+            coveredW = Mathf.Max(footW, Mathf.RoundToInt(worldW / CellPixels));
+            coveredH = Mathf.Max(footH, Mathf.RoundToInt(worldH / CellPixels));
+
+            // Exact map-art.js placement formula:
+            //   x = col * 40 - offsetX, y = row * 40 - offsetY
+            float pxLeft = obj.AnchorCol * CellPixels - ox;
+            float pxTop = obj.AnchorRow * CellPixels - oy;
+            float cx = (pxLeft + worldW * 0.5f) * PxToWorld;
+            float cy = -(pxTop + worldH * 0.5f) * PxToWorld;
+
+            var go = new GameObject($"Map_L{obj.Layer}_E{obj.ElementId}_{obj.AnchorRow}_{obj.AnchorCol}");
+            go.transform.SetParent(_arenaRoot, false);
+            go.transform.position = new Vector3(cx, cy, 0f);
+
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = sprite;
+
+            // Scale sprite cleanly to exact logical world size regardless of 1x/4x texture resolution
+            Vector2 nat = sprite != null ? (Vector2)sprite.bounds.size : Vector2.one;
+            float sx = (worldW * PxToWorld) / Mathf.Max(0.0001f, nat.x);
+            float sy = (worldH * PxToWorld) / Mathf.Max(0.0001f, nat.y);
+            go.transform.localScale = new Vector3(sx, sy, 1f);
+
+            if (obj.Layer == 2)
+            {
+                bool isFullBackdrop = worldW >= _width * CellPixels * 0.75f;
+                sr.sortingOrder = isFullBackdrop
+                    ? -3500
+                    : -3000 + obj.AnchorRow * 16 + obj.AnchorCol;
+            }
+            else
+            {
+                // Exact 2.5D Y-sort by footprint bottom edge (row + footH) * 40
+                int sortY = (obj.AnchorRow + footH) * 40;
+                sr.sortingOrder = sortY * 10 + (obj.Layer == 0 ? 7 : 2);
+            }
+
+            return go;
         }
 
         private ActorVisual CreateActorVisual(BattleActor actor)
         {
             var root = new GameObject($"Actor_{actor.PlayerId}_T{actor.TeamId}");
             root.transform.SetParent(_dynamicRoot, false);
-
             Color teamColor = TeamColor(actor.TeamId);
 
-            // Ground team ring indicator
-            var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            ring.name = "TeamRing";
-            ring.transform.SetParent(root.transform, false);
-            ring.transform.localPosition = new Vector3(0f, 0.03f, 0f);
-            ring.transform.localScale = new Vector3(0.72f, 0.02f, 0.72f);
-            Destroy(ring.GetComponent<Collider>());
-            var ringMat = new Material(Shader.Find("Standard") ?? Shader.Find("Sprites/Default"));
-            ringMat.color = actor.IsLocal ? Color.Lerp(teamColor, Color.white, 0.25f) : teamColor;
-            ring.GetComponent<MeshRenderer>().sharedMaterial = ringMat;
+            // Soft grounded shadow under feet
+            var shGo = new GameObject("Shadow");
+            shGo.transform.SetParent(root.transform, false);
+            shGo.transform.localPosition = new Vector3(0f, -0.22f, 0f);
+            shGo.transform.localScale = new Vector3(0.88f, 0.70f, 1f);
+            var shSr = shGo.AddComponent<SpriteRenderer>();
+            shSr.sprite = _art.GetSoftShadowSprite();
 
-            // 2D paper-sprite billboard character
+            // Crisp soft radial team ring on ground
+            var ringGo = new GameObject("TeamRing");
+            ringGo.transform.SetParent(root.transform, false);
+            ringGo.transform.localPosition = new Vector3(0f, -0.22f, 0f);
+            ringGo.transform.localScale = new Vector3(0.86f, 0.44f, 1f);
+            var ringSr = ringGo.AddComponent<SpriteRenderer>();
+            ringSr.sprite = _art.GetSoftRingSprite();
+            ringSr.color = actor.IsLocal
+                ? new Color(1f, 0.88f, 0.34f, 0.85f)
+                : new Color(teamColor.r, teamColor.g, teamColor.b, 0.72f);
+
+            // Character sprite (sole pivot sits cleanly at feet y = -0.22)
             var spriteObj = new GameObject("Sprite");
             spriteObj.transform.SetParent(root.transform, false);
-            spriteObj.transform.localPosition = new Vector3(0f, 0.08f, 0f);
-            spriteObj.transform.localScale = new Vector3(1.15f, 1.15f, 1.15f);
+            spriteObj.transform.localPosition = new Vector3(0f, -0.26f, 0f);
+            spriteObj.transform.localScale = Vector3.one * 1.62f;
             var sr = spriteObj.AddComponent<SpriteRenderer>();
             sr.sprite = _art.GetCharacterSprite(actor.RoleId, "S", teamColor);
-            sr.sortingOrder = 10;
-            spriteObj.AddComponent<BillboardSprite>();
 
-            // Trapped bubble overlay
-            var trap = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            trap.name = "TrappedBubble";
-            trap.transform.SetParent(root.transform, false);
-            trap.transform.localPosition = new Vector3(0f, 0.55f, 0f);
-            trap.transform.localScale = new Vector3(1.05f, 1.05f, 1.05f);
-            Destroy(trap.GetComponent<Collider>());
-            var trapMat = new Material(Shader.Find("Sprites/Default"));
-            trapMat.color = new Color(0.35f, 0.78f, 1f, 0.48f);
-            trap.GetComponent<MeshRenderer>().sharedMaterial = trapMat;
-            trap.SetActive(false);
+            // Trapped bubble overlay (uses Daoist animated jade water bubble — ZERO 3D Sphere!)
+            var trapGo = new GameObject("TrappedOverlay");
+            trapGo.transform.SetParent(root.transform, false);
+            trapGo.transform.localPosition = new Vector3(0f, 0.24f, 0f);
+            trapGo.transform.localScale = Vector3.one * 1.42f;
+            var trapSr = trapGo.AddComponent<SpriteRenderer>();
+            trapSr.sprite = _art.GetAnimatedShieldSprite(2);
+            trapSr.color = new Color(0.55f, 0.92f, 1f, 0.78f);
+            trapGo.SetActive(false);
 
-            // Shield invulnerability aura ring
-            var shield = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            shield.name = "ShieldAura";
-            shield.transform.SetParent(root.transform, false);
-            shield.transform.localPosition = new Vector3(0f, 0.45f, 0f);
-            shield.transform.localScale = new Vector3(0.96f, 0.42f, 0.96f);
-            Destroy(shield.GetComponent<Collider>());
-            var shieldMat = new Material(Shader.Find("Sprites/Default"));
-            shieldMat.color = new Color(0.95f, 0.78f, 0.28f, 0.35f);
-            shield.GetComponent<MeshRenderer>().sharedMaterial = shieldMat;
-            shield.SetActive(false);
+            // Animated Daoist jade protection-bubble shield aura (ZERO 3D Cylinder!)
+            var shieldGo = new GameObject("ShieldAura");
+            shieldGo.transform.SetParent(root.transform, false);
+            shieldGo.transform.localPosition = new Vector3(0f, 0.28f, 0f);
+            shieldGo.transform.localScale = Vector3.one * 1.52f;
+            var shieldSr = shieldGo.AddComponent<SpriteRenderer>();
+            shieldSr.sprite = _art.GetAnimatedShieldSprite(0);
+            shieldSr.color = new Color(1f, 1f, 1f, 0.88f);
+            shieldGo.SetActive(false);
 
-            // Overhead emote indicator
-            var emote = new GameObject("EmoteBadge");
-            emote.transform.SetParent(root.transform, false);
-            emote.transform.localPosition = new Vector3(0f, 1.45f, 0f);
-            emote.transform.localScale = new Vector3(0.55f, 0.55f, 0.55f);
-            var emoteSr = emote.AddComponent<SpriteRenderer>();
-            emoteSr.sprite = _art.GetSprite("effects/emote", new Color(1f, 0.88f, 0.32f), circleMask: true);
-            emoteSr.sortingOrder = 20;
-            emote.AddComponent<BillboardSprite>();
-            emote.SetActive(false);
+            // Overhead emote badge
+            var emoteGo = new GameObject("EmoteBadge");
+            emoteGo.transform.SetParent(root.transform, false);
+            emoteGo.transform.localPosition = new Vector3(0f, 1.34f, 0f);
+            emoteGo.transform.localScale = Vector3.one * 0.56f;
+            var emoteSr = emoteGo.AddComponent<SpriteRenderer>();
+            emoteSr.sprite = _art.GetUiIconSprite("ui/icons/chat") ?? _art.GetSprite("effects/emote", new Color(1f, 0.88f, 0.32f), circleMask: true);
+            emoteGo.SetActive(false);
 
-            // Bun carrier halo (Daoist bun.png billboard)
-            var bun = new GameObject("BunHalo");
-            bun.transform.SetParent(root.transform, false);
-            bun.transform.localPosition = new Vector3(0f, 1.38f, 0f);
-            bun.transform.localScale = new Vector3(0.58f, 0.58f, 0.58f);
-            var bunSr = bun.AddComponent<SpriteRenderer>();
+            // Bun carrier halo (Daoist bun.png)
+            var bunGo = new GameObject("BunHalo");
+            bunGo.transform.SetParent(root.transform, false);
+            bunGo.transform.localPosition = new Vector3(0f, 1.24f, 0f);
+            bunGo.transform.localScale = Vector3.one * 0.72f;
+            var bunSr = bunGo.AddComponent<SpriteRenderer>();
             bunSr.sprite = _art.GetSprite("effects/bun", new Color(0.98f, 0.86f, 0.45f, 1f), circleMask: true);
-            bunSr.sortingOrder = 18;
-            bun.AddComponent<BillboardSprite>();
-            bun.SetActive(false);
+            bunGo.SetActive(false);
 
-            // Overhead floating nameplate & durability status (3D Billboard TextMesh)
-            var npObj = new GameObject("Nameplate");
-            npObj.transform.SetParent(root.transform, false);
-            npObj.transform.localPosition = new Vector3(0f, 1.32f, 0f);
-            npObj.transform.localScale = Vector3.one * 0.065f;
-            var tm = npObj.AddComponent<TextMesh>();
-            tm.text = actor.IsLocal ? $"★P{actor.PlayerId}" : $"P{actor.PlayerId}";
-            tm.fontSize = 36;
+            // Local player floating golden indicator chevron
+            SpriteRenderer arrowSr = null;
+            if (actor.IsLocal)
+            {
+                var arrowGo = new GameObject("LocalArrow");
+                arrowGo.transform.SetParent(root.transform, false);
+                arrowGo.transform.localPosition = new Vector3(0f, 1.38f, 0f);
+                arrowGo.transform.localScale = Vector3.one * 0.34f;
+                arrowSr = arrowGo.AddComponent<SpriteRenderer>();
+                arrowSr.sprite = _art.GetUiIconSprite("ui/touch/down") ?? _art.GetSoftGlowSprite();
+                arrowSr.color = new Color(1f, 0.92f, 0.45f, 0.95f);
+            }
+
+            // Crisp floating nameplate with dark drop-shadow copy
+            var npShadowGo = new GameObject("NameplateShadow");
+            npShadowGo.transform.SetParent(root.transform, false);
+            npShadowGo.transform.localPosition = new Vector3(0.02f, 1.10f, 0f);
+            npShadowGo.transform.localScale = Vector3.one * 0.048f;
+            var tmShadow = npShadowGo.AddComponent<TextMesh>();
+            tmShadow.text = actor.IsLocal ? $"P{actor.PlayerId}" : $"P{actor.PlayerId}";
+            tmShadow.fontSize = 48;
+            tmShadow.fontStyle = FontStyle.Bold;
+            tmShadow.anchor = TextAnchor.MiddleCenter;
+            tmShadow.alignment = TextAlignment.Center;
+            tmShadow.color = new Color(0.05f, 0.08f, 0.08f, 0.85f);
+
+            var npGo = new GameObject("Nameplate");
+            npGo.transform.SetParent(root.transform, false);
+            npGo.transform.localPosition = new Vector3(0f, 1.12f, 0f);
+            npGo.transform.localScale = Vector3.one * 0.048f;
+            var tm = npGo.AddComponent<TextMesh>();
+            tm.text = actor.IsLocal ? $"P{actor.PlayerId}" : $"P{actor.PlayerId}";
+            tm.fontSize = 48;
+            tm.fontStyle = FontStyle.Bold;
             tm.anchor = TextAnchor.MiddleCenter;
             tm.alignment = TextAlignment.Center;
-            tm.color = actor.IsLocal ? new Color(1f, 0.92f, 0.45f) : Color.Lerp(teamColor, Color.white, 0.35f);
-            npObj.AddComponent<BillboardSprite>();
+            tm.color = actor.IsLocal ? new Color(1f, 0.95f, 0.55f) : Color.Lerp(teamColor, Color.white, 0.45f);
 
             return new ActorVisual
             {
                 Root = root,
                 SpriteTransform = spriteObj.transform,
                 Body = sr,
-                TrappedBubble = trap,
-                ShieldAura = shield,
-                EmoteBadge = emote,
-                BunHalo = bun,
-                TeamRing = ring,
+                Shadow = shSr,
+                TeamRing = ringSr,
+                TrappedOverlay = trapSr,
+                ShieldAura = shieldSr,
+                EmoteBadge = emoteSr,
+                BunHalo = bunSr,
+                LocalArrow = arrowSr,
                 Nameplate = tm,
+                NameplateShadow = tmShadow,
                 RoleId = actor.RoleId
             };
         }
@@ -320,101 +563,126 @@ namespace Qqtang.UnityClient
             var root = new GameObject($"Boss_{boss.BossId}");
             root.transform.SetParent(_dynamicRoot, false);
 
-            var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            ring.transform.SetParent(root.transform, false);
-            ring.transform.localPosition = new Vector3(0f, 0.04f, 0f);
-            ring.transform.localScale = new Vector3(1.1f, 0.03f, 1.1f);
-            Destroy(ring.GetComponent<Collider>());
-            var rMat = new Material(Shader.Find("Standard") ?? Shader.Find("Sprites/Default"));
-            rMat.color = new Color(0.88f, 0.18f, 0.16f, 1f);
-            ring.GetComponent<MeshRenderer>().sharedMaterial = rMat;
+            var shGo = new GameObject("Shadow");
+            shGo.transform.SetParent(root.transform, false);
+            shGo.transform.localPosition = new Vector3(0f, -0.26f, 0f);
+            shGo.transform.localScale = new Vector3(1.45f, 1.05f, 1f);
+            var shSr = shGo.AddComponent<SpriteRenderer>();
+            shSr.sprite = _art.GetSoftShadowSprite();
 
             var spObj = new GameObject("BossSprite");
             spObj.transform.SetParent(root.transform, false);
-            spObj.transform.localPosition = new Vector3(0f, 0.12f, 0f);
-            spObj.transform.localScale = new Vector3(1.55f, 1.55f, 1.55f);
+            spObj.transform.localPosition = new Vector3(0f, -0.26f, 0f);
+            spObj.transform.localScale = Vector3.one * 2.05f;
             var sr = spObj.AddComponent<SpriteRenderer>();
-            sr.sprite = _art.GetCharacterSprite(boss.RoleId, "S", new Color(0.92f, 0.25f, 0.22f));
-            sr.color = new Color(1f, 0.85f, 0.85f, 1f);
-            sr.sortingOrder = 12;
-            spObj.AddComponent<BillboardSprite>();
+            sr.sprite = _art.GetCreatureSprite(boss.BossId, boss.RoleId);
 
-            // Floating HP bar
-            var hpBg = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            hpBg.transform.SetParent(root.transform, false);
-            hpBg.transform.localPosition = new Vector3(0f, 1.72f, 0f);
-            hpBg.transform.localScale = new Vector3(1.1f, 0.11f, 0.06f);
-            Destroy(hpBg.GetComponent<Collider>());
-            var bgMat = new Material(Shader.Find("Sprites/Default"));
-            bgMat.color = new Color(0.12f, 0.12f, 0.14f, 0.9f);
-            hpBg.GetComponent<MeshRenderer>().sharedMaterial = bgMat;
+            // Clean 2D Sprite HP bar (ZERO 3D Cubes!)
+            Sprite sq = _art.GetWhiteSquareSprite();
+            var hpBgGo = new GameObject("HpBg");
+            hpBgGo.transform.SetParent(root.transform, false);
+            hpBgGo.transform.localPosition = new Vector3(0f, 1.68f, 0f);
+            hpBgGo.transform.localScale = new Vector3(1.36f, 0.14f, 1f);
+            var bgSr = hpBgGo.AddComponent<SpriteRenderer>();
+            bgSr.sprite = sq;
+            bgSr.color = new Color(0.10f, 0.14f, 0.14f, 0.90f);
 
-            var hpFill = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            hpFill.transform.SetParent(root.transform, false);
-            hpFill.transform.localPosition = new Vector3(0f, 1.72f, -0.04f);
-            hpFill.transform.localScale = new Vector3(1.04f, 0.08f, 0.06f);
-            Destroy(hpFill.GetComponent<Collider>());
-            var fMat = new Material(Shader.Find("Sprites/Default"));
-            fMat.color = new Color(0.92f, 0.22f, 0.20f, 1f);
-            hpFill.GetComponent<MeshRenderer>().sharedMaterial = fMat;
+            var hpFillGo = new GameObject("HpFill");
+            hpFillGo.transform.SetParent(root.transform, false);
+            hpFillGo.transform.localPosition = new Vector3(0f, 1.68f, 0f);
+            hpFillGo.transform.localScale = new Vector3(1.30f, 0.09f, 1f);
+            var fillSr = hpFillGo.AddComponent<SpriteRenderer>();
+            fillSr.sprite = sq;
+            fillSr.color = new Color(0.92f, 0.26f, 0.22f, 1f);
 
-            return new BossVisual { Root = root, HpFill = hpFill.transform };
+            return new BossVisual
+            {
+                Root = root,
+                Body = sr,
+                Shadow = shSr,
+                HpFill = hpFillGo.transform,
+                HpBg = bgSr,
+                HpFillSr = fillSr
+            };
         }
 
         private void ApplyCameraTransform()
         {
-            if (_camera == null) return;
-            Vector3 offset = (_baseCameraPos - _cameraLookTarget) * Mathf.Clamp(CameraZoom, 0.7f, 1.35f);
-            Vector3 pos = _cameraLookTarget + offset;
+            if (_camera == null || _width <= 0 || _height <= 0) return;
+            _camera.orthographic = true;
+
+            // Auto-fit entire arena cleanly across 16:9 PC, 20:9 mobile, and narrow windows with HUD breathing room
+            float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : (16f / 9f);
+            float neededH = (_height + 2.35f) * 0.5f;
+            float neededW = (_width + 1.40f) * 0.5f / Mathf.Max(0.5f, aspect);
+            float baseSize = Mathf.Max(neededH, neededW);
+            _camera.orthographicSize = baseSize / Mathf.Clamp(CameraZoom, 0.72f, 1.38f);
+
+            Vector3 pos = new Vector3(_boardCenter.x, _boardCenter.y, -10f);
             if (_shakeTimer > 0f)
             {
                 _shakeTimer -= Time.deltaTime;
-                pos += UnityEngine.Random.insideUnitSphere * _shakeIntensity;
+                Vector2 jitter = UnityEngine.Random.insideUnitCircle * _shakeIntensity;
+                pos.x += jitter.x;
+                pos.y += jitter.y;
                 if (_shakeTimer <= 0f) _shakeIntensity = 0f;
             }
             _camera.transform.position = pos;
-            _camera.transform.LookAt(_cameraLookTarget);
+            _camera.transform.rotation = Quaternion.identity;
         }
 
-        public void SyncView(Rule1BattleSimulation sim)
+        public void SyncView(Rule1BattleSimulation sim, float interpAlpha = 1f)
         {
             if (sim == null || sim.Map == null || _arenaRoot == null) return;
 
-            // 1. Update destroyed or pushed blocks
-            Shader litShader = Shader.Find("Standard") ?? Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Sprites/Default");
+            bool simAdvanced = sim.ElapsedMs != _lastSimElapsedMs;
+            _lastSimElapsedMs = sim.ElapsedMs;
+            float alpha = Mathf.Clamp01(interpAlpha);
+
+            // 1. Sync destroyed or pushed blocks with shatter particles
             for (int i = 0; i < _lastCellStates.Length; i++)
             {
-                if (_lastCellStates[i] != sim.Map.Cells[i].Collision)
+                CellCollision curCol = sim.Map.Cells[i].Collision;
+                uint curElemId = sim.Map.Cells[i].MapElementId;
+                if (_lastCellStates[i] != curCol || _lastCellElementIds[i] != curElemId)
                 {
-                    _lastCellStates[i] = sim.Map.Cells[i].Collision;
-                    if (_blockObjects[i] != null && sim.Map.Cells[i].Collision == CellCollision.Open)
+                    int r = i / _width, c = i % _width;
+                    bool wasBreakable = _lastCellStates[i] == CellCollision.Breakable;
+                    _lastCellStates[i] = curCol;
+                    _lastCellElementIds[i] = curElemId;
+
+                    if (_cellSceneObjects[i] != null && curCol == CellCollision.Open)
                     {
-                        Destroy(_blockObjects[i]);
-                        _blockObjects[i] = null;
+                        if (wasBreakable)
+                            SpawnShatterSparks(CellCenterWorld(r, c), new Color(0.95f, 0.80f, 0.40f), 7);
+                        Destroy(_cellSceneObjects[i]);
+                        _cellSceneObjects[i] = null;
                     }
-                    else if (_blockObjects[i] == null && sim.Map.Cells[i].Collision != CellCollision.Open)
+                    else if (curCol != CellCollision.Open)
                     {
-                        int r = i / _width, c = i % _width;
+                        if (_cellSceneObjects[i] != null)
+                        {
+                            Destroy(_cellSceneObjects[i]);
+                            _cellSceneObjects[i] = null;
+                        }
                         var cell = sim.Map.Cells[i];
-                        bool breakable = cell.Collision == CellCollision.Breakable;
-                        var block = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                        block.name = $"Block_{r}_{c}";
-                        block.transform.SetParent(_arenaRoot, false);
-                        float h = breakable ? 0.72f : 0.96f;
-                        block.transform.position = CellToWorld(r, c, h * 0.5f);
-                        block.transform.localScale = new Vector3(0.94f, h, 0.94f);
-                        Destroy(block.GetComponent<Collider>());
-                        Color fallback = breakable ? new Color(0.78f, 0.54f, 0.28f) : new Color(0.36f, 0.42f, 0.50f);
-                        var bMat = new Material(litShader);
-                        int visId = cell.VisualSceneElementId > 0 ? cell.VisualSceneElementId : (int)cell.MapElementId;
-                        bMat.mainTexture = _art.GetMapElementTexture(visId, fallback);
-                        block.GetComponent<MeshRenderer>().sharedMaterial = bMat;
-                        _blockObjects[i] = block;
+                        int visId = cell.MapElementId > 0 ? (int)cell.MapElementId : (cell.VisualSceneElementId > 0 ? cell.VisualSceneElementId : 3015);
+                        var movedObj = new MapVisualObject
+                        {
+                            Layer = 1,
+                            ElementId = visId,
+                            AnchorRow = r,
+                            AnchorCol = c,
+                            IsBreakable = curCol == CellCollision.Breakable,
+                            IsPushable = cell.Pushable
+                        };
+                        _cellSceneObjects[i] = SpawnMapVisualObject(movedObj, out _, out _);
                     }
                 }
             }
 
-            // 2. Update characters
+            // 2. Update characters (smooth interpolation + real 4-dir run cycles + Y-Sort + Daoist state FX)
+            int shieldFrame = Mathf.FloorToInt(Time.time * 10f);
             foreach (var actor in sim.Actors)
             {
                 if (!_actorVisuals.TryGetValue(actor.PlayerId, out var vis))
@@ -424,145 +692,325 @@ namespace Qqtang.UnityClient
                 }
                 if (actor.State == ActorLifeState.Dead)
                 {
+                    if (vis.Root.activeSelf)
+                        SpawnShatterSparks(PixelToWorld(actor.PosX, actor.PosY), new Color(0.55f, 0.92f, 1f), 10);
                     vis.Root.SetActive(false);
+                    vis.PosInitialized = false;
                     continue;
                 }
                 vis.Root.SetActive(true);
-                vis.Root.transform.position = PixelToWorld(actor.PosX, actor.PosY, 0f);
-                vis.TrappedBubble.SetActive(actor.State == ActorLifeState.Trapped);
-                if (vis.ShieldAura != null)
-                    vis.ShieldAura.SetActive(actor.IsInvulnerable(sim.ElapsedMs));
-                if (vis.EmoteBadge != null)
-                    vis.EmoteBadge.SetActive(actor.ActiveEmotionId != 0 && sim.ElapsedMs < actor.EmotionExpireAtMs);
-                if (vis.BunHalo != null)
-                    vis.BunHalo.SetActive(sim.BunCarrierPlayerId == actor.PlayerId);
-                if (vis.SpriteTransform != null)
+
+                if (!vis.PosInitialized)
                 {
-                    float walkBob = actor.Moving ? Mathf.Abs(Mathf.Sin(Time.time * 12f)) * 0.10f : 0f;
-                    vis.SpriteTransform.localPosition = new Vector3(0f, 0.08f + walkBob, 0f);
-                    float scale = actor.IsTransformed ? 1.18f : 1.0f;
-                    vis.SpriteTransform.localScale = Vector3.one * scale;
+                    vis.PrevPosX = vis.CurrPosX = actor.PosX;
+                    vis.PrevPosY = vis.CurrPosY = actor.PosY;
+                    vis.PosInitialized = true;
                 }
-                if (vis.Body != null)
+                else if (simAdvanced)
                 {
-                    if (actor.TransformationSceneId == 104) vis.Body.color = new Color(0.75f, 0.95f, 1f, 0.72f); // Flying Duck ghost
-                    else if (actor.TransformationSceneId == 110) vis.Body.color = new Color(0.95f, 0.45f, 0.95f, 1f); // Reverse Demon
-                    else if (actor.IsTransformed) vis.Body.color = new Color(1f, 0.92f, 0.55f, 1f);
-                    else if (actor.MovementStatus == MovementStatusKind.Slow) vis.Body.color = new Color(0.55f, 0.85f, 1f, 1f);
-                    else if (actor.MovementStatus == MovementStatusKind.ForcedSlide) vis.Body.color = new Color(1f, 1f, 0.6f, 1f);
-                    else vis.Body.color = Color.white;
+                    float dx = actor.PosX - vis.CurrPosX;
+                    float dy = actor.PosY - vis.CurrPosY;
+                    if (dx * dx + dy * dy > 60f * 60f)
+                    {
+                        // Snap on respawn/teleport
+                        vis.PrevPosX = vis.CurrPosX = actor.PosX;
+                        vis.PrevPosY = vis.CurrPosY = actor.PosY;
+                    }
+                    else
+                    {
+                        vis.PrevPosX = vis.CurrPosX;
+                        vis.PrevPosY = vis.CurrPosY;
+                        vis.CurrPosX = actor.PosX;
+                        vis.CurrPosY = actor.PosY;
+                    }
+                }
+
+                float interpX = Mathf.Lerp(vis.PrevPosX, vis.CurrPosX, alpha);
+                float interpY = Mathf.Lerp(vis.PrevPosY, vis.CurrPosY, alpha);
+                vis.Root.transform.position = PixelToWorld(interpX, interpY);
+
+                // Exact 2.5D Y-sort order by actor's feet pixel Y
+                int actorOrder = Mathf.RoundToInt(interpY + 18f) * 10 + 4;
+                vis.Shadow.sortingOrder = actorOrder - 3;
+                vis.TeamRing.sortingOrder = actorOrder - 2;
+                vis.Body.sortingOrder = actorOrder;
+                vis.TrappedOverlay.sortingOrder = actorOrder + 1;
+                vis.ShieldAura.sortingOrder = actorOrder + 2;
+                vis.EmoteBadge.sortingOrder = 9500;
+                vis.BunHalo.sortingOrder = actorOrder + 3;
+                if (vis.LocalArrow != null)
+                {
+                    vis.LocalArrow.sortingOrder = 9600;
+                    vis.LocalArrow.transform.localPosition = new Vector3(0f, 1.38f + 0.06f * Mathf.Sin(Time.time * 5.5f), 0f);
                 }
 
                 bool isTrapped = actor.State == ActorLifeState.Trapped;
-                if (vis.LastDir != actor.Facing || vis.LastAvatarRoleId != actor.AvatarRoleId || vis.LastTrapped != isTrapped)
+                if (vis.LastTrapped && !isTrapped)
                 {
-                    vis.LastDir = actor.Facing;
-                    vis.LastAvatarRoleId = actor.AvatarRoleId;
-                    vis.LastTrapped = isTrapped;
-                    Sprite nextSprite = null;
-                    if (isTrapped)
-                        nextSprite = _art.GetTrappedCharacterSprite(vis.RoleId, TeamColor(actor.TeamId));
-                    else if (actor.AvatarRoleId != 0)
-                        nextSprite = _art.GetTransformationSprite(actor.AvatarRoleId, TeamColor(actor.TeamId));
-                    vis.Body.sprite = nextSprite ?? _art.GetCharacterSprite(vis.RoleId, DirectionSuffix(actor.Facing), TeamColor(actor.TeamId));
+                    // Trigger Daoist Rescue Cloud Arc FX when rescued from bubble!
+                    SpawnRescueArcFx(vis.Root.transform.position);
                 }
+                vis.LastTrapped = isTrapped;
+
+                // Trapped water bubble wobble
+                vis.TrappedOverlay.gameObject.SetActive(isTrapped);
+                if (isTrapped)
+                {
+                    vis.TrappedOverlay.sprite = _art.GetAnimatedShieldSprite(shieldFrame);
+                    float w = 1.36f + 0.09f * Mathf.Sin(Time.time * 7.5f);
+                    float h = 1.36f - 0.08f * Mathf.Sin(Time.time * 7.5f);
+                    vis.TrappedOverlay.transform.localScale = new Vector3(w, h, 1f);
+                }
+
+                // Animated 8-frame Daoist Jade Shield Aura
+                bool invuln = actor.IsInvulnerable(sim.ElapsedMs);
+                vis.ShieldAura.gameObject.SetActive(invuln && !isTrapped);
+                if (invuln && !isTrapped)
+                {
+                    vis.ShieldAura.sprite = _art.GetAnimatedShieldSprite(shieldFrame);
+                    float pulse = 1.48f + 0.07f * Mathf.Sin(Time.time * 6f);
+                    vis.ShieldAura.transform.localScale = Vector3.one * pulse;
+                }
+
+                vis.EmoteBadge.gameObject.SetActive(actor.ActiveEmotionId != 0 && sim.ElapsedMs < actor.EmotionExpireAtMs);
+                vis.BunHalo.gameObject.SetActive(sim.BunCarrierPlayerId == actor.PlayerId);
+                if (vis.BunHalo.gameObject.activeSelf)
+                    vis.BunHalo.transform.localPosition = new Vector3(0f, 1.24f + 0.05f * Mathf.Sin(Time.time * 4.5f), 0f);
+
+                // Select crisp sprite: Trapped / Transformation / Real 4-dir Run Frame / Idle
+                string dirSuffix = DirectionSuffix(actor.Facing);
+                Color teamColor = TeamColor(actor.TeamId);
+                if (isTrapped)
+                {
+                    vis.Body.sprite = _art.GetTrappedCharacterSprite(vis.RoleId, teamColor);
+                    vis.SpriteTransform.localScale = Vector3.one * 1.48f;
+                }
+                else if (actor.AvatarRoleId != 0)
+                {
+                    vis.Body.sprite = _art.GetTransformationSprite(actor.AvatarRoleId, teamColor)
+                        ?? _art.GetCharacterSprite(vis.RoleId, dirSuffix, teamColor);
+                    float breathe = 1.72f + (actor.Moving ? 0.06f * Mathf.Sin(Time.time * 12f) : 0.02f * Mathf.Sin(Time.time * 3.5f));
+                    vis.SpriteTransform.localScale = Vector3.one * breathe;
+                }
+                else if (actor.Moving)
+                {
+                    int frameCount = _art.GetCharacterRunFrameCount(vis.RoleId, dirSuffix);
+                    float fps = frameCount >= 12 ? (12f + actor.SpeedRate * 1.1f) : (8f + actor.SpeedRate * 0.7f);
+                    vis.WalkCycleTime += Time.deltaTime * fps;
+                    if (frameCount > 0)
+                    {
+                        vis.Body.sprite = _art.GetCharacterRunSprite(vis.RoleId, dirSuffix, Mathf.FloorToInt(vis.WalkCycleTime), teamColor);
+                        vis.SpriteTransform.localScale = Vector3.one * 1.62f;
+                    }
+                    else
+                    {
+                        vis.Body.sprite = _art.GetCharacterSprite(vis.RoleId, dirSuffix, teamColor);
+                        float bob = 1f + 0.04f * Mathf.Sin(Time.time * 14f);
+                        vis.SpriteTransform.localScale = new Vector3(1.62f / bob, 1.62f * bob, 1f);
+                    }
+                }
+                else
+                {
+                    vis.WalkCycleTime = 0f;
+                    vis.Body.sprite = _art.GetCharacterSprite(vis.RoleId, dirSuffix, teamColor);
+                    float idleBreath = 1f + 0.018f * Mathf.Sin(Time.time * 3.2f + actor.PlayerId);
+                    vis.SpriteTransform.localScale = new Vector3(1.62f / idleBreath, 1.62f * idleBreath, 1f);
+                }
+
+                // Subtle status tinting
+                if (actor.TransformationSceneId == 104) vis.Body.color = new Color(0.75f, 0.96f, 1f, 0.75f);
+                else if (actor.TransformationSceneId == 110) vis.Body.color = new Color(0.96f, 0.56f, 0.96f, 1f);
+                else if (actor.MovementStatus == MovementStatusKind.Slow) vis.Body.color = new Color(0.62f, 0.88f, 1f, 1f);
+                else if (actor.MovementStatus == MovementStatusKind.ForcedSlide) vis.Body.color = new Color(1f, 0.98f, 0.68f, 1f);
+                else vis.Body.color = Color.white;
+
+                // Nameplate text & ordering
                 if (vis.Nameplate != null)
                 {
                     string hpStr = actor.MaxNativeHitPoints > 0 ? $" [{actor.NativeHitPoints}/{actor.MaxNativeHitPoints}]" : string.Empty;
                     string tag = actor.IsLocal ? $"★P{actor.PlayerId}{hpStr}" : $"P{actor.PlayerId}{hpStr}";
-                    if (vis.Nameplate.text != tag) vis.Nameplate.text = tag;
+                    if (vis.Nameplate.text != tag)
+                    {
+                        vis.Nameplate.text = tag;
+                        if (vis.NameplateShadow != null) vis.NameplateShadow.text = tag;
+                    }
+                    var mr = vis.Nameplate.GetComponent<MeshRenderer>();
+                    if (mr != null) mr.sortingOrder = 9550;
+                    if (vis.NameplateShadow != null)
+                    {
+                        var smr = vis.NameplateShadow.GetComponent<MeshRenderer>();
+                        if (smr != null) smr.sortingOrder = 9549;
+                    }
                 }
             }
 
-            // 2b. Active Pet Companion billboard sprite orbiting behind local player (Daoist/Original fallback)
+            // 2b. Canopy / Bush transparency when local player steps under a CanHide tile
+            if (_canopies.Count > 0 && sim.LocalActor != null && sim.LocalActor.State != ActorLifeState.Dead)
+            {
+                var lCell = sim.LocalActor.CurrentCell;
+                for (int i = 0; i < _canopies.Count; i++)
+                {
+                    var ce = _canopies[i];
+                    if (ce.Renderer == null) continue;
+                    bool inside = lCell.Row >= ce.AnchorRow && lCell.Row < ce.AnchorRow + ce.FootH &&
+                                  lCell.Col >= ce.AnchorCol && lCell.Col < ce.AnchorCol + ce.FootW;
+                    float targetA = inside ? 0.45f : 1.0f;
+                    Color cur = ce.Renderer.color;
+                    cur.a = Mathf.MoveTowards(cur.a, targetA, Time.deltaTime * 4.5f);
+                    ce.Renderer.color = cur;
+                }
+            }
+
+            // 2c. Active Pet Companion hovering gently behind local player
             if (HasActivePet && sim.LocalActor != null && sim.LocalActor.State != ActorLifeState.Dead)
             {
                 if (_localPetVisual == null)
                 {
                     _localPetVisual = new GameObject("ActivePetCompanion");
                     _localPetVisual.transform.SetParent(_dynamicRoot, false);
-                    _localPetVisual.transform.localScale = Vector3.one * 0.68f;
-                    var psr = _localPetVisual.AddComponent<SpriteRenderer>();
-                    psr.sprite = _art.GetPetSprite(ActivePetTypeId);
-                    psr.sortingOrder = 11;
-                    _localPetVisual.AddComponent<BillboardSprite>();
+                    _localPetVisual.transform.localScale = Vector3.one * 0.78f;
+                    _localPetSr = _localPetVisual.AddComponent<SpriteRenderer>();
+                    _localPetSr.sprite = _art.GetPetSprite(ActivePetTypeId);
                     _localPetVisualTypeId = ActivePetTypeId;
                 }
                 else if (_localPetVisualTypeId != ActivePetTypeId)
                 {
                     _localPetVisualTypeId = ActivePetTypeId;
-                    _localPetVisual.GetComponent<SpriteRenderer>().sprite = _art.GetPetSprite(ActivePetTypeId);
+                    _localPetSr.sprite = _art.GetPetSprite(ActivePetTypeId);
                 }
                 _localPetVisual.SetActive(true);
-                float ang = Time.time * 2.4f;
-                Vector3 hostPos = PixelToWorld(sim.LocalActor.PosX, sim.LocalActor.PosY, 0.42f + 0.08f * Mathf.Sin(Time.time * 5f));
-                _localPetVisual.transform.position = hostPos + new Vector3(Mathf.Cos(ang) * 0.56f, 0f, Mathf.Sin(ang) * 0.56f);
+                float ang = Time.time * 2.2f;
+                Vector3 hostPos = PixelToWorld(sim.LocalActor.PosX, sim.LocalActor.PosY);
+                _localPetVisual.transform.position = hostPos + new Vector3(Mathf.Cos(ang) * 0.56f, 0.36f + 0.08f * Mathf.Sin(Time.time * 4.5f), 0f);
+                _localPetSr.sortingOrder = Mathf.RoundToInt(sim.LocalActor.PosY + 22f) * 10 + 5;
             }
             else if (_localPetVisual != null)
             {
                 _localPetVisual.SetActive(false);
             }
 
-            // 3. Sync bombs (multi-frame animated Daoist bubble + equipped bubble skin + passive effect glow)
+            // 3. Sync bombs (multi-frame animated Daoist Taiji bubble + urgency pulse + soft shadow + Y-Sort)
             int bubbleFrame = Mathf.FloorToInt(Time.time * 6f);
-            EnsurePool(_pooledBombs, sim.Bombs.Count, "Bomb", () => CreateBillboardEntity("Bomb", "effects/bubble", new Color(0.18f, 0.68f, 1f), 0.95f, 5));
+            EnsureBombPool(sim.Bombs.Count);
             for (int i = 0; i < _pooledBombs.Count; i++)
             {
                 bool active = i < sim.Bombs.Count;
-                _pooledBombs[i].SetActive(active);
-                if (active)
+                _pooledBombs[i].Root.SetActive(active);
+                if (!active) continue;
+
+                var b = sim.Bombs[i];
+                var bv = _pooledBombs[i];
+                bv.Root.transform.position = CellCenterWorld(b.Cell.Row, b.Cell.Col);
+
+                float remainSec = b.ExplodeAtMs > sim.ElapsedMs ? (b.ExplodeAtMs - sim.ElapsedMs) / 1000f : 0f;
+                float freq = remainSec < 0.75f ? 16f : 8.5f;
+                float amp = remainSec < 0.75f ? 0.13f : 0.08f;
+                float pulse = 1.0f + amp * Mathf.Sin(Time.time * freq + b.BombId);
+                bv.Body.transform.localScale = new Vector3(0.96f * pulse, 0.96f / pulse, 1f);
+                bv.Body.sprite = _art.GetAnimatedBubbleSprite(b.OwnerId == sim.LocalPlayerId ? LocalBubbleStyleId : 0u, bubbleFrame + (int)(b.BombId % 3));
+
+                var owner = sim.GetActor(b.OwnerId);
+                bool hasPassive = owner != null && owner.PassiveEffects != Qqtang.Core.Protocol.PassiveFunctionEffectMask.None;
+                if (remainSec < 0.55f)
+                    bv.Body.color = Color.Lerp(Color.white, new Color(1f, 0.82f, 0.55f), 0.5f + 0.5f * Mathf.Sin(Time.time * 24f));
+                else
+                    bv.Body.color = hasPassive ? new Color(1f, 0.93f, 0.62f, 1f) : Color.white;
+
+                bv.Glow.color = remainSec < 0.65f
+                    ? new Color(1f, 0.72f, 0.28f, 0.36f)
+                    : new Color(0.42f, 0.90f, 0.82f, 0.24f);
+
+                int bOrder = (b.Cell.Row + 1) * 40 * 10 + 1;
+                bv.Shadow.sortingOrder = bOrder - 2;
+                bv.Glow.sortingOrder = bOrder - 1;
+                bv.Body.sortingOrder = bOrder;
+            }
+
+            // 4. Sync flames (9-frame Daoist cloud flame10 + warm aura + directional elongation + one-shot Cloudburst FX)
+            _currFlameCells.Clear();
+            for (int i = 0; i < sim.Flames.Count; i++)
+                _currFlameCells.Add(sim.Flames[i].Cell.Row * _width + sim.Flames[i].Cell.Col);
+
+            // Trigger 8-frame Cloudburst Explosion FX on newly ignited blast clusters
+            int burstsThisFrame = 0;
+            for (int i = 0; i < sim.Flames.Count; i++)
+            {
+                var f = sim.Flames[i];
+                int cellKey = f.Cell.Row * _width + f.Cell.Col;
+                if (!_prevFlameCells.Contains(cellKey))
                 {
-                    var b = sim.Bombs[i];
-                    float pulse = 1.0f + 0.12f * Mathf.Sin(Time.time * 9f);
-                    _pooledBombs[i].transform.position = CellToWorld(b.Cell.Row, b.Cell.Col, 0.12f);
-                    _pooledBombs[i].transform.localScale = new Vector3(0.9f * pulse, 0.9f / pulse, 0.9f);
-                    var bsr = _pooledBombs[i].GetComponent<SpriteRenderer>();
-                    if (bsr != null)
+                    bool hasH = _currFlameCells.Contains(f.Cell.Row * _width + Mathf.Max(0, f.Cell.Col - 1)) ||
+                                _currFlameCells.Contains(f.Cell.Row * _width + Mathf.Min(_width - 1, f.Cell.Col + 1));
+                    bool hasV = _currFlameCells.Contains(Mathf.Max(0, f.Cell.Row - 1) * _width + f.Cell.Col) ||
+                                _currFlameCells.Contains(Mathf.Min(_height - 1, f.Cell.Row + 1) * _width + f.Cell.Col);
+                    if ((hasH && hasV) || burstsThisFrame == 0)
                     {
-                        bsr.sprite = _art.GetAnimatedBubbleSprite(b.OwnerId == sim.LocalPlayerId ? LocalBubbleStyleId : 0u, bubbleFrame + (int)(b.BombId % 3));
-                        var owner = sim.GetActor(b.OwnerId);
-                        bool hasPassive = owner != null && owner.PassiveEffects != Qqtang.Core.Protocol.PassiveFunctionEffectMask.None;
-                        bsr.color = hasPassive ? new Color(1f, 0.92f, 0.55f, 1f) : Color.white;
+                        SpawnCloudburstFx(CellCenterWorld(f.Cell.Row, f.Cell.Col));
+                        burstsThisFrame++;
+                        if (burstsThisFrame >= 3) break;
                     }
                 }
             }
+            _prevFlameCells.Clear();
+            foreach (int k in _currFlameCells) _prevFlameCells.Add(k);
 
-            // 4. Sync flames (multi-frame animated Daoist flame10)
-            int flameFrame = Mathf.FloorToInt(Time.time * 12f);
-            EnsurePool(_pooledFlames, sim.Flames.Count, "Flame", () => CreateBillboardEntity("Flame", "effects/flame", new Color(1f, 0.55f, 0.15f), 1.05f, 8));
+            int flameFrame = Mathf.FloorToInt(Time.time * 16f);
+            EnsureFlamePool(sim.Flames.Count);
             for (int i = 0; i < _pooledFlames.Count; i++)
             {
                 bool active = i < sim.Flames.Count;
-                _pooledFlames[i].SetActive(active);
-                if (active)
-                {
-                    var f = sim.Flames[i];
-                    _pooledFlames[i].transform.position = CellToWorld(f.Cell.Row, f.Cell.Col, 0.15f);
-                    var fsr = _pooledFlames[i].GetComponent<SpriteRenderer>();
-                    if (fsr != null) fsr.sprite = _art.GetAnimatedFlameSprite(flameFrame + i);
-                }
+                _pooledFlames[i].Root.SetActive(active);
+                if (!active) continue;
+
+                var f = sim.Flames[i];
+                var fv = _pooledFlames[i];
+                fv.Root.transform.position = CellCenterWorld(f.Cell.Row, f.Cell.Col);
+                fv.Body.sprite = _art.GetAnimatedFlameSprite(flameFrame + i);
+
+                bool connH = (f.Cell.Col > 0 && _currFlameCells.Contains(f.Cell.Row * _width + f.Cell.Col - 1)) ||
+                             (f.Cell.Col + 1 < _width && _currFlameCells.Contains(f.Cell.Row * _width + f.Cell.Col + 1));
+                bool connV = (f.Cell.Row > 0 && _currFlameCells.Contains((f.Cell.Row - 1) * _width + f.Cell.Col)) ||
+                             (f.Cell.Row + 1 < _height && _currFlameCells.Contains((f.Cell.Row + 1) * _width + f.Cell.Col));
+
+                float sx = connH && !connV ? 1.24f : 1.08f;
+                float sy = connV && !connH ? 1.24f : 1.08f;
+                float fade = f.ExpireAtMs > sim.ElapsedMs ? Mathf.Clamp01((f.ExpireAtMs - sim.ElapsedMs) / 220f) : 0.4f;
+                fv.Body.transform.localScale = new Vector3(sx, sy, 1f);
+                fv.Body.color = new Color(1f, 0.98f, 0.90f, Mathf.Lerp(0.35f, 1f, fade));
+                fv.Glow.color = new Color(1f, 0.78f, 0.25f, 0.42f * fade);
+
+                int fOrder = (f.Cell.Row + 1) * 40 * 10 + 3;
+                fv.Glow.sortingOrder = fOrder - 1;
+                fv.Body.sortingOrder = fOrder;
             }
 
-            // 5. Sync visible pickups
+            // 5. Sync visible pickups (all 18 HD Daoist pickup sprites + gentle float + glow)
             int visiblePickups = 0;
             for (int i = 0; i < sim.Pickups.Count; i++)
                 if (!sim.Pickups[i].Hidden && !sim.Pickups[i].Consumed) visiblePickups++;
-            EnsurePool(_pooledPickups, visiblePickups, "Pickup", () => CreateBillboardEntity("Pickup", "pickups/scene_1", new Color(0.98f, 0.85f, 0.2f), 0.72f, 4));
+            EnsurePickupPool(visiblePickups);
             int pIdx = 0;
             for (int i = 0; i < sim.Pickups.Count; i++)
             {
                 var p = sim.Pickups[i];
                 if (p.Hidden || p.Consumed) continue;
-                var obj = _pooledPickups[pIdx++];
-                obj.SetActive(true);
-                float bob = 0.15f + 0.08f * Mathf.Sin(Time.time * 4f + pIdx);
-                obj.transform.position = CellToWorld(p.Cell.Row, p.Cell.Col, bob);
-                var sr = obj.GetComponent<SpriteRenderer>();
-                sr.sprite = _art.GetSprite($"pickups/scene_{p.SceneId}", PickupColor(p.SceneId), circleMask: true);
+                var pv = _pooledPickups[pIdx++];
+                pv.Root.SetActive(true);
+                Vector3 basePos = CellCenterWorld(p.Cell.Row, p.Cell.Col);
+                pv.Root.transform.position = basePos;
+                float bob = 0.08f * Mathf.Sin(Time.time * 4.2f + pIdx * 0.7f);
+                pv.Body.transform.localPosition = new Vector3(0f, 0.08f + bob, 0f);
+                Color pCol = PickupColor(p.SceneId);
+                pv.Body.sprite = _art.GetPickupSprite(p.SceneId, pCol);
+                pv.Aura.color = new Color(pCol.r, pCol.g, pCol.b, 0.28f + 0.10f * Mathf.Sin(Time.time * 5f + pIdx));
+                int pOrder = (p.Cell.Row + 1) * 40 * 10 + 0;
+                pv.Shadow.sortingOrder = pOrder - 2;
+                pv.Aura.sortingOrder = pOrder - 1;
+                pv.Body.sortingOrder = pOrder;
             }
-            for (int i = pIdx; i < _pooledPickups.Count; i++) _pooledPickups[i].SetActive(false);
+            for (int i = pIdx; i < _pooledPickups.Count; i++) _pooledPickups[i].Root.SetActive(false);
 
-            // 6. Sync Boss / PVE NPC entities
+            // 6. Sync Boss / Exploration Creature entities
             foreach (var boss in sim.Bosses)
             {
                 if (!_bossVisuals.TryGetValue(boss.BossId, out var bVis))
@@ -572,72 +1020,73 @@ namespace Qqtang.UnityClient
                 }
                 bVis.Root.SetActive(boss.Alive);
                 if (!boss.Alive) continue;
-                float bob = 0.08f * Mathf.Sin(Time.time * 3.5f + boss.BossId);
-                bVis.Root.transform.position = PixelToWorld(boss.PosX, boss.PosY, bob);
+                float bob = 0.06f * Mathf.Sin(Time.time * 3.5f + boss.BossId);
+                bVis.Root.transform.position = PixelToWorld(boss.PosX, boss.PosY) + new Vector3(0f, bob, 0f);
                 float ratio = boss.MaxHp > 0 ? Mathf.Clamp01((float)boss.Hp / boss.MaxHp) : 0f;
-                bVis.HpFill.localScale = new Vector3(1.04f * ratio, 0.08f, 0.06f);
+                bVis.HpFill.localScale = new Vector3(1.30f * ratio, 0.09f, 1f);
+                bVis.HpFill.localPosition = new Vector3(-0.65f * (1f - ratio), 1.68f, 0f);
+
+                int bossOrder = Mathf.RoundToInt(boss.PosY + 24f) * 10 + 4;
+                bVis.Shadow.sortingOrder = bossOrder - 2;
+                bVis.Body.sortingOrder = bossOrder;
+                bVis.HpBg.sortingOrder = 9510;
+                bVis.HpFillSr.sortingOrder = 9511;
             }
 
-            // 7. Sync placed Field Objects (41=Trap crimson, 42=Banana yellow, 43=Glue cyan)
-            EnsurePool(_pooledFieldObjects, sim.FieldObjects.Count, "FieldObj", () =>
-            {
-                var disc = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                disc.name = "FieldObject";
-                disc.transform.SetParent(_dynamicRoot, false);
-                disc.transform.localScale = new Vector3(0.66f, 0.05f, 0.66f);
-                Destroy(disc.GetComponent<Collider>());
-                disc.GetComponent<MeshRenderer>().material = new Material(Shader.Find("Sprites/Default"));
-                return disc;
-            });
+            // 7. Sync placed Field Objects (41=Trap, 42=Banana, 43=Glue — real Daoist sprites + warning ring)
+            EnsureFieldObjPool(sim.FieldObjects.Count);
             for (int i = 0; i < _pooledFieldObjects.Count; i++)
             {
                 bool active = i < sim.FieldObjects.Count;
-                _pooledFieldObjects[i].SetActive(active);
+                _pooledFieldObjects[i].Root.SetActive(active);
                 if (!active) continue;
                 var fo = sim.FieldObjects[i];
-                _pooledFieldObjects[i].transform.position = CellToWorld(fo.Cell.Row, fo.Cell.Col, 0.05f);
-                var mr = _pooledFieldObjects[i].GetComponent<MeshRenderer>();
-                mr.material.color = fo.ActionId == 41 ? new Color(0.88f, 0.16f, 0.18f, 0.9f)
-                    : (fo.ActionId == 42 ? new Color(0.98f, 0.84f, 0.16f, 0.92f) : new Color(0.20f, 0.78f, 0.88f, 0.85f));
+                var fv = _pooledFieldObjects[i];
+                fv.Root.transform.position = CellCenterWorld(fo.Cell.Row, fo.Cell.Col);
+                Color ringCol = fo.ActionId == 41 ? new Color(0.92f, 0.24f, 0.22f, 0.78f)
+                    : (fo.ActionId == 42 ? new Color(1f, 0.86f, 0.22f, 0.80f) : new Color(0.24f, 0.82f, 0.90f, 0.78f));
+                fv.Ring.color = ringCol;
+                fv.Body.sprite = _art.GetPickupSprite(fo.ActionId, ringCol);
+                int fOrder = (fo.Cell.Row + 1) * 40 * 10 - 1;
+                fv.Ring.sortingOrder = fOrder - 1;
+                fv.Body.sortingOrder = fOrder;
             }
 
-            // 8. Sync flying Action Projectiles (44=Dart, 46=Axe)
-            EnsurePool(_pooledProjectiles, sim.Projectiles.Count, "Proj", () =>
-            {
-                var orb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                orb.name = "ActionProjectile";
-                orb.transform.SetParent(_dynamicRoot, false);
-                orb.transform.localScale = Vector3.one * 0.28f;
-                Destroy(orb.GetComponent<Collider>());
-                orb.GetComponent<MeshRenderer>().material = new Material(Shader.Find("Sprites/Default"));
-                return orb;
-            });
+            // 8. Sync flying Action Projectiles (44=Dart, 46=Axe — spinning Daoist sprite!)
+            EnsureProjectilePool(sim.Projectiles.Count);
             for (int i = 0; i < _pooledProjectiles.Count; i++)
             {
                 bool active = i < sim.Projectiles.Count;
-                _pooledProjectiles[i].SetActive(active);
+                _pooledProjectiles[i].gameObject.SetActive(active);
                 if (!active) continue;
                 var pr = sim.Projectiles[i];
                 float dur = Mathf.Max(1f, pr.ResolveAtMs - pr.CreatedAtMs);
                 float t = Mathf.Clamp01((sim.ElapsedMs - pr.CreatedAtMs) / dur);
-                Vector3 p0 = CellToWorld(pr.StartCell.Row, pr.StartCell.Col, 0.55f);
-                Vector3 p1 = CellToWorld(pr.TargetCell.Row, pr.TargetCell.Col, 0.55f);
-                _pooledProjectiles[i].transform.position = Vector3.Lerp(p0, p1, t);
-                _pooledProjectiles[i].GetComponent<MeshRenderer>().material.color = pr.ActionId == 46
-                    ? new Color(0.95f, 0.28f, 0.18f, 1f) : new Color(0.88f, 0.94f, 1f, 1f);
+                Vector3 p0 = CellCenterWorld(pr.StartCell.Row, pr.StartCell.Col) + new Vector3(0f, 0.22f, 0f);
+                Vector3 p1 = CellCenterWorld(pr.TargetCell.Row, pr.TargetCell.Col) + new Vector3(0f, 0.22f, 0f);
+                var sr = _pooledProjectiles[i];
+                sr.transform.position = Vector3.Lerp(p0, p1, t);
+                sr.transform.rotation = Quaternion.Euler(0f, 0f, Time.time * 720f);
+                sr.sprite = _art.GetPickupSprite(pr.ActionId, pr.ActionId == 46 ? new Color(0.95f, 0.35f, 0.22f) : Color.white);
+                sr.sortingOrder = 9200;
             }
 
-            // 9. Bun Objective billboard sprite (both Offline BunCapture and Online Rule 3) & Tank/Sculpture Base pillars
+            // 9. Bun Objective & Tank/Sculpture Base pillars
             bool showBun = (sim.NativeRule == 3 || (sim.IsOfflineSoloMode && sim.OfflineMode == OfflinePracticeMode.BunCapture)) && sim.BunCarrierPlayerId == 0;
             if (showBun)
             {
                 if (_offlineBunOrb == null)
                 {
-                    _offlineBunOrb = CreateBillboardEntity("ObjectiveBun", "effects/bun", new Color(1f, 0.88f, 0.36f, 0.98f), 0.88f, 9);
+                    _offlineBunOrb = new GameObject("ObjectiveBun");
+                    _offlineBunOrb.transform.SetParent(_dynamicRoot, false);
+                    _offlineBunOrb.transform.localScale = Vector3.one * 0.96f;
+                    var sr = _offlineBunOrb.AddComponent<SpriteRenderer>();
+                    sr.sprite = _art.GetSprite("effects/bun", new Color(1f, 0.88f, 0.36f, 0.98f), circleMask: true);
                 }
                 _offlineBunOrb.SetActive(true);
                 GridCell bunCell = sim.Map.ObjectiveCells.Count > 0 && !sim.IsOfflineSoloMode ? sim.Map.ObjectiveCells[0] : sim.OfflineBunCell;
-                _offlineBunOrb.transform.position = CellToWorld(bunCell.Row, bunCell.Col, 0.25f + 0.08f * Mathf.Sin(Time.time * 4f));
+                _offlineBunOrb.transform.position = CellCenterWorld(bunCell.Row, bunCell.Col) + new Vector3(0f, 0.14f + 0.08f * Mathf.Sin(Time.time * 4f), 0f);
+                _offlineBunOrb.GetComponent<SpriteRenderer>().sortingOrder = (bunCell.Row + 1) * 40 * 10 + 3;
             }
             else if (_offlineBunOrb != null)
             {
@@ -650,65 +1099,324 @@ namespace Qqtang.UnityClient
                 SyncBasePillar(ref _basePillar2, _height - 2, _width - 2, new Color(0.24f, 0.56f, 0.96f), sim.TankBaseHpByTeam.TryGetValue(2, out int hp2) ? hp2 : 0);
             }
 
-            // 10. Adventure stage-clear golden doorway portal beacon
+            // 10. Adventure stage-clear golden doorway portal beacon (2D pulsing jade-gold rings!)
             if (sim.AdventureDoorwayActive)
             {
                 if (_adventureDoorwayPortal == null)
                 {
-                    _adventureDoorwayPortal = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                    _adventureDoorwayPortal.name = "AdventureDoorwayPortal";
+                    _adventureDoorwayPortal = new GameObject("AdventureDoorwayPortal");
                     _adventureDoorwayPortal.transform.SetParent(_dynamicRoot, false);
-                    Destroy(_adventureDoorwayPortal.GetComponent<Collider>());
-                    var mat = new Material(Shader.Find("Sprites/Default"));
-                    mat.color = new Color(1f, 0.86f, 0.22f, 0.72f);
-                    _adventureDoorwayPortal.GetComponent<MeshRenderer>().sharedMaterial = mat;
+                    var outer = _adventureDoorwayPortal.AddComponent<SpriteRenderer>();
+                    outer.sprite = _art.GetSoftRingSprite();
+                    outer.color = new Color(1f, 0.85f, 0.26f, 0.92f);
+
+                    var innerGo = new GameObject("InnerGlow");
+                    innerGo.transform.SetParent(_adventureDoorwayPortal.transform, false);
+                    innerGo.transform.localScale = Vector3.one * 0.86f;
+                    _portalInnerRing = innerGo.AddComponent<SpriteRenderer>();
+                    _portalInnerRing.sprite = _art.GetSoftGlowSprite();
+                    _portalInnerRing.color = new Color(0.45f, 0.95f, 0.78f, 0.65f);
                 }
                 _adventureDoorwayPortal.SetActive(true);
-                float pulse = 0.85f + 0.14f * Mathf.Sin(Time.time * 5.5f);
-                _adventureDoorwayPortal.transform.localScale = new Vector3(pulse, 0.08f, pulse);
-                _adventureDoorwayPortal.transform.position = CellToWorld(sim.AdventureDoorwayCell.Row, sim.AdventureDoorwayCell.Col, 0.08f);
+                float pulse = 1.05f + 0.14f * Mathf.Sin(Time.time * 5.5f);
+                _adventureDoorwayPortal.transform.localScale = new Vector3(pulse, pulse * 0.72f, 1f);
+                _adventureDoorwayPortal.transform.position = CellCenterWorld(sim.AdventureDoorwayCell.Row, sim.AdventureDoorwayCell.Col);
+                int pOrd = (sim.AdventureDoorwayCell.Row + 1) * 40 * 10 - 1;
+                _adventureDoorwayPortal.GetComponent<SpriteRenderer>().sortingOrder = pOrd;
+                if (_portalInnerRing != null) _portalInnerRing.sortingOrder = pOrd - 1;
             }
             else if (_adventureDoorwayPortal != null)
             {
                 _adventureDoorwayPortal.SetActive(false);
             }
 
+            // 11. Step active one-shot effects (Cloudbursts, Rescue Arcs, Shatter Sparks)
+            StepTransientEffects(Time.deltaTime);
+
             ApplyCameraTransform();
         }
 
-        private void SyncBasePillar(ref GameObject pillar, int row, int col, Color color, int hp)
+        private void SpawnCloudburstFx(Vector3 pos)
+        {
+            if (_fxRoot == null) return;
+            var go = new GameObject("CloudburstFx");
+            go.transform.SetParent(_fxRoot, false);
+            go.transform.position = pos;
+            go.transform.localScale = Vector3.one * 1.65f;
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = _art.GetAnimatedBurstSprite(0);
+            sr.sortingOrder = 9300;
+            _activeBursts.Add(new OneShotBurstFx { Go = go, Sr = sr, Age = 0f, Duration = 0.36f });
+        }
+
+        private void SpawnRescueArcFx(Vector3 pos)
+        {
+            if (_fxRoot == null) return;
+            Sprite lo = _art.GetRescueLowerSprite();
+            Sprite hi = _art.GetRescueUpperSprite();
+            if (lo == null || hi == null) return;
+
+            var root = new GameObject("RescueArcFx");
+            root.transform.SetParent(_fxRoot, false);
+            root.transform.position = pos;
+
+            var upGo = new GameObject("Upper");
+            upGo.transform.SetParent(root.transform, false);
+            upGo.transform.localPosition = new Vector3(0f, 0.65f, 0f);
+            upGo.transform.localScale = Vector3.one * 1.35f;
+            var upSr = upGo.AddComponent<SpriteRenderer>();
+            upSr.sprite = hi;
+            upSr.sortingOrder = 9400;
+
+            var loGo = new GameObject("Lower");
+            loGo.transform.SetParent(root.transform, false);
+            loGo.transform.localPosition = new Vector3(0f, -0.05f, 0f);
+            loGo.transform.localScale = Vector3.one * 1.28f;
+            var loSr = loGo.AddComponent<SpriteRenderer>();
+            loSr.sprite = lo;
+            loSr.sortingOrder = 9400;
+
+            _activeRescues.Add(new RescueArcFx { Root = root, Upper = upSr, Lower = loSr, Age = 0f, Duration = 0.42f });
+        }
+
+        private void SpawnShatterSparks(Vector3 pos, Color color, int count)
+        {
+            if (_fxRoot == null) return;
+            Sprite glow = _art.GetSoftGlowSprite();
+            for (int i = 0; i < count; i++)
+            {
+                var go = new GameObject("Spark");
+                go.transform.SetParent(_fxRoot, false);
+                go.transform.position = pos;
+                float s = UnityEngine.Random.Range(0.22f, 0.42f);
+                go.transform.localScale = Vector3.one * s;
+                var sr = go.AddComponent<SpriteRenderer>();
+                sr.sprite = glow;
+                sr.color = color;
+                sr.sortingOrder = 9350;
+                float ang = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
+                float spd = UnityEngine.Random.Range(1.4f, 3.6f);
+                _activeSparks.Add(new SparkParticle
+                {
+                    Go = go,
+                    Sr = sr,
+                    Vel = new Vector3(Mathf.Cos(ang) * spd, Mathf.Sin(ang) * spd + 1.2f, 0f),
+                    Age = 0f,
+                    Life = UnityEngine.Random.Range(0.24f, 0.42f),
+                    StartScale = s,
+                    BaseColor = color
+                });
+            }
+        }
+
+        private void StepTransientEffects(float dt)
+        {
+            for (int i = _activeBursts.Count - 1; i >= 0; i--)
+            {
+                var b = _activeBursts[i];
+                b.Age += dt;
+                if (b.Age >= b.Duration)
+                {
+                    Destroy(b.Go);
+                    _activeBursts.RemoveAt(i);
+                    continue;
+                }
+                float t = b.Age / b.Duration;
+                int fIdx = Mathf.Clamp(Mathf.FloorToInt(t * 8f), 0, 7);
+                b.Sr.sprite = _art.GetAnimatedBurstSprite(fIdx);
+                b.Sr.color = new Color(1f, 1f, 1f, 1f - t * 0.45f);
+            }
+
+            for (int i = _activeRescues.Count - 1; i >= 0; i--)
+            {
+                var r = _activeRescues[i];
+                r.Age += dt;
+                if (r.Age >= r.Duration)
+                {
+                    Destroy(r.Root);
+                    _activeRescues.RemoveAt(i);
+                    continue;
+                }
+                float t = r.Age / r.Duration;
+                float a = Mathf.Clamp01(2f * (1f - t));
+                r.Upper.color = new Color(1f, 1f, 1f, a);
+                r.Lower.color = new Color(1f, 1f, 1f, a);
+                r.Root.transform.localScale = Vector3.one * (0.95f + 0.25f * t);
+            }
+
+            for (int i = _activeSparks.Count - 1; i >= 0; i--)
+            {
+                var p = _activeSparks[i];
+                p.Age += dt;
+                if (p.Age >= p.Life)
+                {
+                    Destroy(p.Go);
+                    _activeSparks.RemoveAt(i);
+                    continue;
+                }
+                float t = p.Age / p.Life;
+                p.Vel.y -= 5.5f * dt;
+                p.Go.transform.position += p.Vel * dt;
+                p.Go.transform.localScale = Vector3.one * (p.StartScale * (1f - t * 0.7f));
+                p.Sr.color = new Color(p.BaseColor.r, p.BaseColor.g, p.BaseColor.b, 1f - t);
+            }
+        }
+
+        private void SyncBasePillar(ref BasePillarVisual pillar, int row, int col, Color color, int hp)
         {
             if (pillar == null)
             {
-                pillar = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                pillar.name = $"BasePillar_{row}_{col}";
-                pillar.transform.SetParent(_dynamicRoot, false);
-                Destroy(pillar.GetComponent<Collider>());
-                var mat = new Material(Shader.Find("Sprites/Default"));
-                mat.color = color;
-                pillar.GetComponent<MeshRenderer>().sharedMaterial = mat;
+                var root = new GameObject($"BasePillar_{row}_{col}");
+                root.transform.SetParent(_dynamicRoot, false);
+
+                var ringGo = new GameObject("Ring");
+                ringGo.transform.SetParent(root.transform, false);
+                ringGo.transform.localPosition = new Vector3(0f, -0.22f, 0f);
+                ringGo.transform.localScale = new Vector3(1.15f, 0.65f, 1f);
+                var ringSr = ringGo.AddComponent<SpriteRenderer>();
+                ringSr.sprite = _art.GetSoftRingSprite();
+                ringSr.color = color;
+
+                var bodyGo = new GameObject("Body");
+                bodyGo.transform.SetParent(root.transform, false);
+                bodyGo.transform.localScale = Vector3.one * 1.15f;
+                var bodySr = bodyGo.AddComponent<SpriteRenderer>();
+                bodySr.sprite = _art.GetMapElementSprite(3008, color);
+                bodySr.color = Color.Lerp(Color.white, color, 0.35f);
+
+                Sprite sq = _art.GetWhiteSquareSprite();
+                var hpGo = new GameObject("HpFill");
+                hpGo.transform.SetParent(root.transform, false);
+                hpGo.transform.localPosition = new Vector3(0f, 0.92f, 0f);
+                hpGo.transform.localScale = new Vector3(0.92f, 0.10f, 1f);
+                var hpSr = hpGo.AddComponent<SpriteRenderer>();
+                hpSr.sprite = sq;
+                hpSr.color = color;
+                hpSr.sortingOrder = 9505;
+
+                pillar = new BasePillarVisual { Root = root, Body = bodySr, Ring = ringSr, HpFill = hpGo.transform };
             }
-            pillar.SetActive(hp > 0);
-            float h = Mathf.Clamp(hp / 1000f, 0.12f, 1f) * 1.1f;
-            pillar.transform.localScale = new Vector3(0.75f, h * 0.5f, 0.75f);
-            pillar.transform.position = CellToWorld(row, col, h * 0.5f);
+            pillar.Root.SetActive(hp > 0);
+            pillar.Root.transform.position = CellCenterWorld(row, col);
+            int ord = (row + 1) * 40 * 10 + 2;
+            pillar.Ring.sortingOrder = ord - 1;
+            pillar.Body.sortingOrder = ord;
+            float ratio = Mathf.Clamp01(hp / 1000f);
+            pillar.HpFill.localScale = new Vector3(0.92f * ratio, 0.10f, 1f);
         }
 
-        private GameObject CreateBillboardEntity(string name, string artKey, Color fallbackColor, float scale, int sortingOrder)
+        private void EnsureBombPool(int needed)
         {
-            var go = new GameObject(name);
-            go.transform.SetParent(_dynamicRoot, false);
-            go.transform.localScale = Vector3.one * scale;
-            var sr = go.AddComponent<SpriteRenderer>();
-            sr.sprite = _art.GetSprite(artKey, fallbackColor, circleMask: true);
-            sr.sortingOrder = sortingOrder;
-            go.AddComponent<BillboardSprite>();
-            return go;
+            while (_pooledBombs.Count < needed)
+            {
+                var root = new GameObject($"Bomb_{_pooledBombs.Count}");
+                root.transform.SetParent(_dynamicRoot, false);
+
+                var shGo = new GameObject("Shadow");
+                shGo.transform.SetParent(root.transform, false);
+                shGo.transform.localPosition = new Vector3(0f, -0.26f, 0f);
+                shGo.transform.localScale = new Vector3(0.84f, 0.62f, 1f);
+                var shSr = shGo.AddComponent<SpriteRenderer>();
+                shSr.sprite = _art.GetSoftShadowSprite();
+
+                var glowGo = new GameObject("Glow");
+                glowGo.transform.SetParent(root.transform, false);
+                glowGo.transform.localScale = Vector3.one * 1.25f;
+                var glowSr = glowGo.AddComponent<SpriteRenderer>();
+                glowSr.sprite = _art.GetSoftGlowSprite();
+
+                var bodyGo = new GameObject("Body");
+                bodyGo.transform.SetParent(root.transform, false);
+                var bodySr = bodyGo.AddComponent<SpriteRenderer>();
+                bodySr.sprite = _art.GetAnimatedBubbleSprite(0, 0);
+
+                _pooledBombs.Add(new BombVisual { Root = root, Body = bodySr, Shadow = shSr, Glow = glowSr });
+            }
         }
 
-        private static void EnsurePool(List<GameObject> pool, int needed, string prefix, Func<GameObject> factory)
+        private void EnsureFlamePool(int needed)
         {
-            while (pool.Count < needed) pool.Add(factory());
+            while (_pooledFlames.Count < needed)
+            {
+                var root = new GameObject($"Flame_{_pooledFlames.Count}");
+                root.transform.SetParent(_dynamicRoot, false);
+
+                var glowGo = new GameObject("Glow");
+                glowGo.transform.SetParent(root.transform, false);
+                glowGo.transform.localScale = Vector3.one * 1.38f;
+                var glowSr = glowGo.AddComponent<SpriteRenderer>();
+                glowSr.sprite = _art.GetSoftGlowSprite();
+
+                var bodyGo = new GameObject("Body");
+                bodyGo.transform.SetParent(root.transform, false);
+                var bodySr = bodyGo.AddComponent<SpriteRenderer>();
+                bodySr.sprite = _art.GetAnimatedFlameSprite(0);
+
+                _pooledFlames.Add(new FlameVisual { Root = root, Body = bodySr, Glow = glowSr });
+            }
+        }
+
+        private void EnsurePickupPool(int needed)
+        {
+            while (_pooledPickups.Count < needed)
+            {
+                var root = new GameObject($"Pickup_{_pooledPickups.Count}");
+                root.transform.SetParent(_dynamicRoot, false);
+
+                var shGo = new GameObject("Shadow");
+                shGo.transform.SetParent(root.transform, false);
+                shGo.transform.localPosition = new Vector3(0f, -0.24f, 0f);
+                shGo.transform.localScale = new Vector3(0.66f, 0.50f, 1f);
+                var shSr = shGo.AddComponent<SpriteRenderer>();
+                shSr.sprite = _art.GetSoftShadowSprite();
+
+                var auraGo = new GameObject("Aura");
+                auraGo.transform.SetParent(root.transform, false);
+                auraGo.transform.localScale = Vector3.one * 1.05f;
+                var auraSr = auraGo.AddComponent<SpriteRenderer>();
+                auraSr.sprite = _art.GetSoftGlowSprite();
+
+                var bodyGo = new GameObject("Body");
+                bodyGo.transform.SetParent(root.transform, false);
+                bodyGo.transform.localScale = Vector3.one * 0.88f;
+                var bodySr = bodyGo.AddComponent<SpriteRenderer>();
+
+                _pooledPickups.Add(new PickupVisual { Root = root, Body = bodySr, Shadow = shSr, Aura = auraSr });
+            }
+        }
+
+        private void EnsureFieldObjPool(int needed)
+        {
+            while (_pooledFieldObjects.Count < needed)
+            {
+                var root = new GameObject($"FieldObj_{_pooledFieldObjects.Count}");
+                root.transform.SetParent(_dynamicRoot, false);
+
+                var ringGo = new GameObject("Ring");
+                ringGo.transform.SetParent(root.transform, false);
+                ringGo.transform.localScale = new Vector3(0.85f, 0.56f, 1f);
+                var ringSr = ringGo.AddComponent<SpriteRenderer>();
+                ringSr.sprite = _art.GetSoftRingSprite();
+
+                var bodyGo = new GameObject("Body");
+                bodyGo.transform.SetParent(root.transform, false);
+                bodyGo.transform.localScale = Vector3.one * 0.72f;
+                var bodySr = bodyGo.AddComponent<SpriteRenderer>();
+
+                _pooledFieldObjects.Add(new FieldObjVisual { Root = root, Body = bodySr, Ring = ringSr });
+            }
+        }
+
+        private void EnsureProjectilePool(int needed)
+        {
+            while (_pooledProjectiles.Count < needed)
+            {
+                var go = new GameObject($"Proj_{_pooledProjectiles.Count}");
+                go.transform.SetParent(_dynamicRoot, false);
+                go.transform.localScale = Vector3.one * 0.68f;
+                var sr = go.AddComponent<SpriteRenderer>();
+                _pooledProjectiles.Add(sr);
+            }
         }
 
         public void ClearArena()
@@ -718,6 +1426,7 @@ namespace Qqtang.UnityClient
                 Destroy(_arenaRoot.gameObject);
                 _arenaRoot = null;
                 _dynamicRoot = null;
+                _fxRoot = null;
             }
             _actorVisuals.Clear();
             _bossVisuals.Clear();
@@ -726,23 +1435,31 @@ namespace Qqtang.UnityClient
             _pooledPickups.Clear();
             _pooledFieldObjects.Clear();
             _pooledProjectiles.Clear();
+            _canopies.Clear();
+            _activeBursts.Clear();
+            _activeRescues.Clear();
+            _activeSparks.Clear();
+            _prevFlameCells.Clear();
+            _currFlameCells.Clear();
             _offlineBunOrb = null;
             _adventureDoorwayPortal = null;
+            _portalInnerRing = null;
             _localPetVisual = null;
+            _localPetSr = null;
             _localPetVisualTypeId = 0;
             _basePillar1 = null;
             _basePillar2 = null;
-            _blockObjects = null;
+            _cellSceneObjects = null;
             _lastCellStates = null;
+            _lastCellElementIds = null;
+            _lastSimElapsedMs = uint.MaxValue;
         }
 
-        private static Vector3 CellToWorld(int row, int col, float y) =>
-            new Vector3(col * TileSize, y, -row * TileSize);
+        private static Vector3 CellCenterWorld(int row, int col) =>
+            new Vector3((col + 0.5f) * TileSize, -(row + 0.5f) * TileSize, 0f);
 
-        private static Vector3 PixelToWorld(int px, int py, float y) =>
-            new Vector3((px - 20f) / Rule1BattleSimulation.CellSizePixels * TileSize,
-                        y,
-                        -((py - 20f) / Rule1BattleSimulation.CellSizePixels * TileSize));
+        private static Vector3 PixelToWorld(float px, float py) =>
+            new Vector3(px * PxToWorld, -py * PxToWorld, 0f);
 
         private static string DirectionSuffix(BattleDirection dir)
         {
@@ -771,10 +1488,10 @@ namespace Qqtang.UnityClient
         {
             switch (sceneId)
             {
-                case 1: case 6: return new Color(0.25f, 0.75f, 1.0f);
-                case 2: case 7: return new Color(1.0f, 0.45f, 0.20f);
-                case 3: case 8: case 47: return new Color(0.35f, 0.95f, 0.45f);
-                default: return new Color(0.98f, 0.82f, 0.25f);
+                case 1: case 6: return new Color(0.25f, 0.78f, 1.0f);
+                case 2: case 7: return new Color(1.0f, 0.48f, 0.20f);
+                case 3: case 8: case 47: return new Color(0.35f, 0.95f, 0.52f);
+                default: return new Color(0.98f, 0.84f, 0.28f);
             }
         }
     }

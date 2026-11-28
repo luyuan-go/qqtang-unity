@@ -5,7 +5,7 @@ Prepares local StreamingAssets ArtCache/Audio/Catalogs (if not already present) 
 local-runtime/build/QqtangDaoistClient.exe using Unity 6000.6.0f1 in -batchmode -nographics mode.
 #>
 param(
-    [string]$UnityPath = "D:\luyuan\tools\Unity\6000.6.0f1\Editor\Unity.exe",
+    [string]$UnityPath = "",
     [switch]$SkipArtPrepare
 )
 
@@ -16,8 +16,19 @@ $LogDir = Join-Path $RepoRoot "local-runtime\logs"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $LogFile = Join-Path $LogDir "unity-build.log"
 
-if (-not (Test-Path $UnityPath)) {
-    throw "Unity Editor not found at $UnityPath. Pass -UnityPath <path-to-Unity.exe>."
+if ([string]::IsNullOrWhiteSpace($UnityPath)) {
+    $candidates = @(
+        "E:\u3d\6000.6.0f1\Editor\Unity.exe",
+        "D:\luyuan\tools\Unity\6000.6.0f1\Editor\Unity.exe",
+        "C:\Program Files\Unity\Hub\Editor\6000.6.0f1\Editor\Unity.exe"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { $UnityPath = $c; break }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($UnityPath) -or -not (Test-Path $UnityPath)) {
+    throw "Unity Editor not found at '$UnityPath'. Pass -UnityPath <path-to-Unity.exe>."
 }
 
 if (-not $SkipArtPrepare) {

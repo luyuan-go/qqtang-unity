@@ -17,29 +17,36 @@ namespace Qqtang.UnityClient.UI
     }
 
     /// <summary>
-    /// Daoist Ink-Jade & Xuan-Paper programmatic UGUI factory.
-    /// Uses OS Chinese font fallback (Microsoft YaHei / SimHei) so all CJK labels render crisply with zero binary font assets in Git.
+    /// Daoist Xuan-Paper & Imperial Jade 9-Slice UGUI factory.
+    /// Automatically applies painted 9-slice sprites from ArtCache/daoist/ui/ (paper_card, window_frame,
+    /// title_plaque, primary/secondary buttons, tabs, inputs, checkboxes, sliders) while gracefully falling back
+    /// to matching ink-jade colors if local cache hasn't been synced yet.
     /// </summary>
     public static class UiFactory
     {
-        // Daoist palette
-        public static readonly Color BgInkDeep = new Color(0.08f, 0.13f, 0.17f, 0.96f);
-        public static readonly Color BgSlateCard = new Color(0.12f, 0.19f, 0.24f, 0.96f);
-        public static readonly Color BgSlateLight = new Color(0.16f, 0.25f, 0.31f, 0.96f);
-        public static readonly Color BgParchment = new Color(0.95f, 0.92f, 0.84f, 0.98f);
-        public static readonly Color BgModalBackdrop = new Color(0.03f, 0.06f, 0.08f, 0.76f);
+        public static ArtAssetResolver Art;
 
-        public static readonly Color AccentGold = new Color(0.85f, 0.65f, 0.26f, 1f);
-        public static readonly Color AccentCeladon = new Color(0.22f, 0.56f, 0.48f, 1f);
-        public static readonly Color AccentVermilion = new Color(0.78f, 0.29f, 0.19f, 1f);
-        public static readonly Color AccentDanger = new Color(0.68f, 0.18f, 0.18f, 1f);
-        public static readonly Color AccentMuted = new Color(0.26f, 0.34f, 0.40f, 1f);
+        // Daoist Ink-Jade & Warm Xuan-Paper palette (matches qqtang-daoist-remake ui-skin.css)
+        public static readonly Color BgInkDeep = new Color(0.08f, 0.17f, 0.16f, 0.98f);        // #142B29 Deep jade atmospheric backdrop
+        public static readonly Color BgSlateCard = new Color(0.98f, 0.96f, 0.90f, 0.99f);      // #FAF5E6 Warm Xuan-paper card
+        public static readonly Color BgSlateLight = new Color(0.95f, 0.92f, 0.84f, 0.97f);     // #F2EAD6 Subtle inner parchment row
+        public static readonly Color BgParchment = new Color(0.99f, 0.96f, 0.90f, 0.99f);      // #FCF6E8 Bright Xuan-paper
+        public static readonly Color BgModalBackdrop = new Color(0.04f, 0.09f, 0.09f, 0.74f);
+        public static readonly Color BgHudDark = new Color(0.06f, 0.15f, 0.14f, 0.88f);        // Translucent jade glass for in-battle HUD
 
-        public static readonly Color TextLight = new Color(0.95f, 0.94f, 0.90f, 1f);
-        public static readonly Color TextSubtle = new Color(0.72f, 0.77f, 0.80f, 1f);
-        public static readonly Color TextInk = new Color(0.13f, 0.17f, 0.20f, 1f);
-        public static readonly Color BorderGold = new Color(0.85f, 0.65f, 0.26f, 0.45f);
-        public static readonly Color BorderSubtle = new Color(1f, 1f, 1f, 0.12f);
+        public static readonly Color AccentGold = new Color(0.62f, 0.42f, 0.09f, 1f);          // Imperial bronze-gold (high contrast on Xuan-paper)
+        public static readonly Color GoldOnDark = new Color(0.99f, 0.85f, 0.42f, 1f);          // Bright gold for dark HUD / banners
+        public static readonly Color AccentCeladon = new Color(0.16f, 0.48f, 0.39f, 1f);       // Imperial emerald jade
+        public static readonly Color AccentVermilion = new Color(0.76f, 0.25f, 0.17f, 1f);     // Cinnabar seal red
+        public static readonly Color AccentDanger = new Color(0.68f, 0.17f, 0.17f, 1f);
+        public static readonly Color AccentMuted = new Color(0.84f, 0.79f, 0.68f, 1f);         // Warm parchment secondary
+
+        public static readonly Color TextLight = new Color(0.13f, 0.25f, 0.21f, 1f);           // Deep pine ink (crisp on Xuan-paper)
+        public static readonly Color TextSubtle = new Color(0.32f, 0.43f, 0.38f, 1f);          // Soft sage ink (crisp on Xuan-paper)
+        public static readonly Color TextInk = new Color(0.13f, 0.25f, 0.21f, 1f);
+        public static readonly Color TextOnDark = new Color(1.00f, 0.96f, 0.84f, 1f);          // Warm cream-gold on dark jade/cinnabar buttons & HUD
+        public static readonly Color BorderGold = new Color(0.78f, 0.62f, 0.26f, 0.68f);
+        public static readonly Color BorderSubtle = new Color(0.68f, 0.58f, 0.36f, 0.35f);
 
         private static Font _cachedFont;
 
@@ -51,7 +58,7 @@ namespace Qqtang.UnityClient.UI
                 try
                 {
                     _cachedFont = Font.CreateDynamicFontFromOSFont(
-                        new[] { "Microsoft YaHei", "SimHei", "PingFang SC", "Noto Sans CJK SC", "Arial" }, 16);
+                        new[] { "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "SimHei", "Arial" }, 16);
                 }
                 catch { }
                 if (_cachedFont == null)
@@ -88,11 +95,96 @@ namespace Qqtang.UnityClient.UI
             es.AddComponent<StandaloneInputModule>();
         }
 
+        /// <summary>
+        /// Creates an ornate 9-sliced Daoist jade-and-gold cloud window frame (for Login card & modals).
+        /// </summary>
+        public static RectTransform CreateWindowFrame(Transform parent, string name)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(parent, false);
+            var img = go.GetComponent<Image>();
+            Sprite frame = Art?.GetSlicedUiSprite("ui/window_frame", new Vector4(72f, 72f, 72f, 72f));
+            if (frame != null)
+            {
+                img.sprite = frame;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = 2.6f;
+                img.color = Color.white;
+            }
+            else
+            {
+                img.color = BgSlateCard;
+                var outline = go.AddComponent<Outline>();
+                outline.effectColor = BorderGold;
+                outline.effectDistance = new Vector2(2f, -2f);
+            }
+            return go.GetComponent<RectTransform>();
+        }
+
+        /// <summary>
+        /// Creates an ornate imperial jade & gold title plaque header (ui/title_plaque.png).
+        /// </summary>
+        public static RectTransform CreateTitlePlaque(Transform parent, string title, int fontSize = 18, float height = 40f)
+        {
+            var go = new GameObject("Plaque_" + title, typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(parent, false);
+            var img = go.GetComponent<Image>();
+            Sprite plaque = Art?.GetSlicedUiSprite("ui/title_plaque", new Vector4(140f, 48f, 140f, 48f));
+            if (plaque != null)
+            {
+                img.sprite = plaque;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = 3.2f;
+                img.color = Color.white;
+            }
+            else
+            {
+                img.color = AccentCeladon;
+            }
+
+            var txt = CreateText(go.transform, title, fontSize, TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            Stretch(txt.rectTransform, 28f, 4f, 28f, 4f);
+            AddTextShadow(txt.gameObject, new Color(0.06f, 0.18f, 0.14f, 0.85f));
+            SetLayout(go, prefH: height);
+            return go.GetComponent<RectTransform>();
+        }
+
         public static RectTransform CreatePanel(Transform parent, string name, Color bg, Color? border = null)
         {
             var go = new GameObject(name, typeof(RectTransform), typeof(Image));
             go.transform.SetParent(parent, false);
             var img = go.GetComponent<Image>();
+
+            bool isMainPaperCard = IsNearly(bg, BgSlateCard) || IsNearly(bg, BgParchment);
+            bool isModalGoldCard = isMainPaperCard && border.HasValue && IsNearly(border.Value, AccentGold);
+            bool isSubPaperRow = IsNearly(bg, BgSlateLight);
+
+            if (isModalGoldCard && Art != null)
+            {
+                Sprite win = Art.GetSlicedUiSprite("ui/window_frame", new Vector4(72f, 72f, 72f, 72f));
+                if (win != null)
+                {
+                    img.sprite = win;
+                    img.type = Image.Type.Sliced;
+                    img.pixelsPerUnitMultiplier = 2.8f;
+                    img.color = Color.white;
+                    return go.GetComponent<RectTransform>();
+                }
+            }
+
+            if ((isMainPaperCard || isSubPaperRow) && Art != null)
+            {
+                Sprite card = Art.GetSlicedUiSprite("ui/paper_card", new Vector4(72f, 72f, 72f, 72f));
+                if (card != null)
+                {
+                    img.sprite = card;
+                    img.type = Image.Type.Sliced;
+                    img.pixelsPerUnitMultiplier = isSubPaperRow ? 5.2f : 3.6f;
+                    img.color = isSubPaperRow ? new Color(0.98f, 0.96f, 0.91f, 1f) : Color.white;
+                    return go.GetComponent<RectTransform>();
+                }
+            }
+
             img.color = bg;
             if (border.HasValue)
             {
@@ -140,31 +232,160 @@ namespace Qqtang.UnityClient.UI
             return txt;
         }
 
+        public static Button CreateTabButton(Transform parent, string label, string iconKey, Action onClick, float width = 104f, float height = 38f)
+        {
+            var go = new GameObject("Tab_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
+            go.transform.SetParent(parent, false);
+            var img = go.GetComponent<Image>();
+            Sprite tabNorm = Art?.GetSlicedUiSprite("ui/controls/tab_normal", new Vector4(52f, 30f, 52f, 30f));
+            if (tabNorm != null)
+            {
+                img.sprite = tabNorm;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = 2.4f;
+                img.color = Color.white;
+            }
+            else
+            {
+                img.color = AccentMuted;
+            }
+
+            var btn = go.GetComponent<Button>();
+            if (onClick != null) btn.onClick.AddListener(() => onClick());
+
+            AddHLayout(go, 4f, 10, 4, TextAnchor.MiddleCenter);
+            Sprite icon = !string.IsNullOrEmpty(iconKey) ? Art?.GetUiIconSprite(iconKey) : null;
+            if (icon != null)
+            {
+                var iGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+                iGo.transform.SetParent(go.transform, false);
+                var iImg = iGo.GetComponent<Image>();
+                iImg.sprite = icon;
+                iImg.preserveAspect = true;
+                iImg.raycastTarget = false;
+                SetLayout(iGo, prefW: 20f, prefH: 20f);
+            }
+
+            var txt = CreateText(go.transform, label, 13, TextInk, TextAnchor.MiddleCenter, FontStyle.Bold);
+            SetLayout(txt.gameObject, flexW: 1f, prefH: height - 8f);
+
+            var le = go.AddComponent<LayoutElement>();
+            if (width > 0f) { le.preferredWidth = width; le.minWidth = width; }
+            if (height > 0f) { le.preferredHeight = height; le.minHeight = height; }
+            return btn;
+        }
+
+        public static void ApplyTabVisual(Button btn, bool active)
+        {
+            if (btn == null) return;
+            var img = btn.GetComponent<Image>();
+            if (img != null && Art != null)
+            {
+                Sprite sp = Art.GetSlicedUiSprite(active ? "ui/controls/tab_active" : "ui/controls/tab_normal", new Vector4(52f, 30f, 52f, 30f));
+                if (sp != null)
+                {
+                    img.sprite = sp;
+                    img.type = Image.Type.Sliced;
+                    img.pixelsPerUnitMultiplier = 2.4f;
+                    img.color = Color.white;
+                }
+                else
+                {
+                    img.color = active ? AccentCeladon : AccentMuted;
+                }
+            }
+            var txt = btn.GetComponentInChildren<Text>();
+            if (txt != null)
+                txt.color = active ? TextOnDark : TextInk;
+        }
+
         public static Button CreateButton(
             Transform parent, string label, Action onClick, Color? bg = null,
             Color? textColor = null, int fontSize = 14, float width = -1f, float height = 34f)
         {
             Color baseColor = bg ?? AccentCeladon;
+            bool isSecondary = IsNearly(baseColor, AccentMuted);
+            bool isVermilion = IsNearly(baseColor, AccentVermilion);
+            bool isDanger = IsNearly(baseColor, AccentDanger);
+            bool isGold = IsNearly(baseColor, AccentGold);
+            bool isCeladon = IsNearly(baseColor, AccentCeladon);
+
             var go = new GameObject("Btn_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
             go.transform.SetParent(parent, false);
             var img = go.GetComponent<Image>();
-            img.color = baseColor;
-
-            var outline = go.AddComponent<Outline>();
-            outline.effectColor = new Color(1f, 1f, 1f, 0.16f);
-            outline.effectDistance = new Vector2(1f, -1f);
-
             var btn = go.GetComponent<Button>();
-            var colors = btn.colors;
-            colors.normalColor = Color.white;
-            colors.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
-            colors.pressedColor = new Color(0.84f, 0.84f, 0.84f, 1f);
-            colors.disabledColor = new Color(0.55f, 0.55f, 0.55f, 0.65f);
-            btn.colors = colors;
+
+            bool skinned = false;
+            Color resolvedTextColor = textColor ?? TextOnDark;
+
+            if (Art != null)
+            {
+                if (isSecondary)
+                {
+                    Sprite sNorm = Art.GetSlicedUiSprite("ui/controls/secondary_normal", new Vector4(52f, 30f, 52f, 30f));
+                    Sprite sHov = Art.GetSlicedUiSprite("ui/controls/secondary_hover", new Vector4(52f, 30f, 52f, 30f));
+                    if (sNorm != null)
+                    {
+                        img.sprite = sNorm;
+                        img.type = Image.Type.Sliced;
+                        img.pixelsPerUnitMultiplier = height < 30f ? 3.2f : 2.5f;
+                        img.color = Color.white;
+                        if (sHov != null)
+                        {
+                            btn.transition = Selectable.Transition.SpriteSwap;
+                            btn.spriteState = new SpriteState { highlightedSprite = sHov, pressedSprite = sHov, selectedSprite = sNorm };
+                        }
+                        resolvedTextColor = textColor ?? TextInk;
+                        skinned = true;
+                    }
+                }
+                else if (isCeladon || isVermilion || isDanger || isGold)
+                {
+                    Sprite pNorm = Art.GetSlicedUiSprite("ui/primary_normal", new Vector4(100f, 30f, 100f, 30f));
+                    Sprite pHov = Art.GetSlicedUiSprite("ui/primary_hover", new Vector4(100f, 30f, 100f, 30f));
+                    Sprite pPre = Art.GetSlicedUiSprite("ui/primary_pressed", new Vector4(100f, 30f, 100f, 30f));
+                    if (pNorm != null)
+                    {
+                        img.sprite = pNorm;
+                        img.type = Image.Type.Sliced;
+                        img.pixelsPerUnitMultiplier = height < 30f ? 4.0f : (height >= 42f ? 2.6f : 3.2f);
+                        if (isCeladon) img.color = Color.white;
+                        else if (isVermilion) img.color = new Color(1.00f, 0.72f, 0.62f, 1f);
+                        else if (isDanger) img.color = new Color(0.95f, 0.56f, 0.54f, 1f);
+                        else img.color = new Color(1.00f, 0.90f, 0.62f, 1f);
+
+                        if (pHov != null && pPre != null)
+                        {
+                            btn.transition = Selectable.Transition.SpriteSwap;
+                            btn.spriteState = new SpriteState { highlightedSprite = pHov, pressedSprite = pPre, selectedSprite = pNorm };
+                        }
+                        resolvedTextColor = isGold ? TextOnDark : (textColor ?? TextOnDark);
+                        skinned = true;
+                    }
+                }
+            }
+
+            if (!skinned)
+            {
+                img.color = baseColor;
+                var outline = go.AddComponent<Outline>();
+                outline.effectColor = new Color(1f, 1f, 1f, 0.20f);
+                outline.effectDistance = new Vector2(1f, -1f);
+                var colors = btn.colors;
+                colors.normalColor = Color.white;
+                colors.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
+                colors.pressedColor = new Color(0.84f, 0.84f, 0.84f, 1f);
+                colors.disabledColor = new Color(0.55f, 0.55f, 0.55f, 0.65f);
+                btn.colors = colors;
+                if (isSecondary && !textColor.HasValue) resolvedTextColor = TextInk;
+            }
+
             if (onClick != null) btn.onClick.AddListener(() => onClick());
 
-            var txt = CreateText(go.transform, label, fontSize, textColor ?? TextLight, TextAnchor.MiddleCenter, FontStyle.Bold);
-            Stretch(txt.rectTransform, 6f, 2f, 6f, 2f);
+            var txt = CreateText(go.transform, label, fontSize, resolvedTextColor, TextAnchor.MiddleCenter, FontStyle.Bold);
+            Stretch(txt.rectTransform, 8f, 2f, 8f, 2f);
+            if (!isSecondary)
+                AddTextShadow(txt.gameObject, new Color(0.05f, 0.16f, 0.12f, 0.78f));
 
             var le = go.AddComponent<LayoutElement>();
             if (width > 0f) { le.preferredWidth = width; le.minWidth = width; }
@@ -179,25 +400,36 @@ namespace Qqtang.UnityClient.UI
             var go = new GameObject("Input", typeof(RectTransform), typeof(Image), typeof(InputField));
             go.transform.SetParent(parent, false);
             var img = go.GetComponent<Image>();
-            img.color = new Color(0.06f, 0.10f, 0.14f, 0.96f);
 
-            var outline = go.AddComponent<Outline>();
-            outline.effectColor = BorderGold;
-            outline.effectDistance = new Vector2(1f, -1f);
+            Sprite inpSprite = Art?.GetSlicedUiSprite("ui/controls/input_normal", new Vector4(40f, 38f, 40f, 38f));
+            if (inpSprite != null)
+            {
+                img.sprite = inpSprite;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = 2.8f;
+                img.color = Color.white;
+            }
+            else
+            {
+                img.color = new Color(0.99f, 0.97f, 0.92f, 1f);
+                var outline = go.AddComponent<Outline>();
+                outline.effectColor = BorderGold;
+                outline.effectDistance = new Vector2(1f, -1f);
+            }
 
-            var textComp = CreateText(go.transform, initialValue, 14, TextLight, TextAnchor.MiddleLeft);
+            var textComp = CreateText(go.transform, initialValue, 14, TextInk, TextAnchor.MiddleLeft);
             textComp.supportRichText = false;
-            Stretch(textComp.rectTransform, 8f, 3f, 8f, 3f);
+            Stretch(textComp.rectTransform, 10f, 3f, 10f, 3f);
 
-            var phComp = CreateText(go.transform, placeholder, 14, new Color(0.55f, 0.62f, 0.66f, 0.8f), TextAnchor.MiddleLeft, FontStyle.Italic);
-            Stretch(phComp.rectTransform, 8f, 3f, 8f, 3f);
+            var phComp = CreateText(go.transform, placeholder, 13, new Color(0.45f, 0.54f, 0.49f, 0.85f), TextAnchor.MiddleLeft, FontStyle.Italic);
+            Stretch(phComp.rectTransform, 10f, 3f, 10f, 3f);
 
             var input = go.GetComponent<InputField>();
             input.textComponent = textComp;
             input.placeholder = phComp;
             input.text = initialValue ?? string.Empty;
-            input.caretColor = AccentGold;
-            input.selectionColor = new Color(0.85f, 0.65f, 0.26f, 0.35f);
+            input.caretColor = AccentCeladon;
+            input.selectionColor = new Color(0.20f, 0.55f, 0.45f, 0.30f);
             if (password) input.contentType = InputField.ContentType.Password;
 
             var le = go.AddComponent<LayoutElement>();
@@ -217,13 +449,43 @@ namespace Qqtang.UnityClient.UI
             h.childForceExpandWidth = false;
             h.childForceExpandHeight = false;
 
-            var box = CreatePanel(go.transform, "Box", new Color(0.06f, 0.10f, 0.14f, 1f), BorderGold);
-            var boxLe = box.gameObject.AddComponent<LayoutElement>();
-            boxLe.preferredWidth = 20f;
-            boxLe.preferredHeight = 20f;
+            var boxGo = new GameObject("Box", typeof(RectTransform), typeof(Image));
+            boxGo.transform.SetParent(go.transform, false);
+            var boxImg = boxGo.GetComponent<Image>();
+            Sprite cbOff = Art?.GetUiIconSprite("ui/controls/checkbox_off");
+            Sprite cbOn = Art?.GetUiIconSprite("ui/controls/checkbox_on");
+            if (cbOff != null)
+            {
+                boxImg.sprite = cbOff;
+                boxImg.preserveAspect = true;
+                boxImg.color = Color.white;
+            }
+            else
+            {
+                boxImg.color = new Color(0.96f, 0.93f, 0.84f, 1f);
+                var outline = boxGo.AddComponent<Outline>();
+                outline.effectColor = BorderGold;
+            }
+            var boxLe = boxGo.AddComponent<LayoutElement>();
+            boxLe.preferredWidth = 22f;
+            boxLe.preferredHeight = 22f;
 
-            var check = CreatePanel(box, "Check", AccentGold);
-            Stretch(check, 4f, 4f, 4f, 4f);
+            var checkGo = new GameObject("Check", typeof(RectTransform), typeof(Image));
+            checkGo.transform.SetParent(boxGo.transform, false);
+            var checkRt = checkGo.GetComponent<RectTransform>();
+            var checkImg = checkGo.GetComponent<Image>();
+            if (cbOn != null)
+            {
+                Stretch(checkRt);
+                checkImg.sprite = cbOn;
+                checkImg.preserveAspect = true;
+                checkImg.color = Color.white;
+            }
+            else
+            {
+                Stretch(checkRt, 4f, 4f, 4f, 4f);
+                checkImg.color = AccentCeladon;
+            }
 
             var txt = CreateText(go.transform, label, 14, TextLight, TextAnchor.MiddleLeft);
             var txtLe = txt.gameObject.AddComponent<LayoutElement>();
@@ -231,8 +493,8 @@ namespace Qqtang.UnityClient.UI
             txtLe.preferredHeight = height;
 
             var toggle = go.GetComponent<Toggle>();
-            toggle.targetGraphic = box.GetComponent<Image>();
-            toggle.graphic = check.GetComponent<Image>();
+            toggle.targetGraphic = boxImg;
+            toggle.graphic = checkImg;
             toggle.isOn = initialValue;
             if (onChanged != null) toggle.onValueChanged.AddListener(v => onChanged(v));
 
@@ -243,43 +505,55 @@ namespace Qqtang.UnityClient.UI
 
         public static Slider CreateSlider(
             Transform parent, string label, float min, float max, float initialValue,
-            Action<float> onChanged = null, float height = 28f)
+            Action<float> onChanged = null, float height = 30f)
         {
             var row = CreateEmpty(parent, "Slider_" + label);
             AddHLayout(row.gameObject, 8f, 0, 0);
             SetLayout(row.gameObject, prefH: height);
 
-            var lbl = CreateText(row, label, 13, TextLight, TextAnchor.MiddleLeft);
+            var lbl = CreateText(row, label, 13, TextLight, TextAnchor.MiddleLeft, FontStyle.Bold);
             SetLayout(lbl.gameObject, prefW: 96f, prefH: height);
 
             var sliderGo = new GameObject("Slider", typeof(RectTransform), typeof(Slider));
             sliderGo.transform.SetParent(row, false);
-            SetLayout(sliderGo, flexW: 1f, prefH: 20f);
+            SetLayout(sliderGo, flexW: 1f, prefH: 22f);
 
-            var bg = CreatePanel(sliderGo.transform, "Background", new Color(0.06f, 0.10f, 0.14f, 1f), BorderSubtle);
-            bg.anchorMin = new Vector2(0f, 0.35f);
-            bg.anchorMax = new Vector2(1f, 0.65f);
+            var bgGo = new GameObject("Background", typeof(RectTransform), typeof(Image));
+            bgGo.transform.SetParent(sliderGo.transform, false);
+            var bg = bgGo.GetComponent<RectTransform>();
+            bg.anchorMin = new Vector2(0f, 0.28f);
+            bg.anchorMax = new Vector2(1f, 0.72f);
             bg.offsetMin = bg.offsetMax = Vector2.zero;
+            var bgImg = bgGo.GetComponent<Image>();
+            Sprite trackSp = Art?.GetUiIconSprite("ui/controls/slider_track");
+            if (trackSp != null) { bgImg.sprite = trackSp; bgImg.color = Color.white; }
+            else { bgImg.color = new Color(0.84f, 0.79f, 0.67f, 1f); }
 
             var fillArea = CreateEmpty(sliderGo.transform, "FillArea");
             Stretch(fillArea, 4f, 0f, 4f, 0f);
-            var fill = CreatePanel(fillArea, "Fill", AccentGold);
-            fill.anchorMin = new Vector2(0f, 0.35f);
-            fill.anchorMax = new Vector2(1f, 0.65f);
+            var fill = CreatePanel(fillArea, "Fill", AccentCeladon);
+            fill.anchorMin = new Vector2(0f, 0.34f);
+            fill.anchorMax = new Vector2(1f, 0.66f);
             fill.offsetMin = fill.offsetMax = Vector2.zero;
 
             var handleArea = CreateEmpty(sliderGo.transform, "HandleArea");
-            Stretch(handleArea, 6f, 0f, 6f, 0f);
-            var handle = CreatePanel(handleArea, "Handle", TextLight, AccentGold);
-            handle.sizeDelta = new Vector2(14f, 18f);
+            Stretch(handleArea, 8f, 0f, 8f, 0f);
+            var handleGo = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+            handleGo.transform.SetParent(handleArea, false);
+            var handle = handleGo.GetComponent<RectTransform>();
+            handle.sizeDelta = new Vector2(22f, 22f);
+            var hImg = handleGo.GetComponent<Image>();
+            Sprite knobSp = Art?.GetUiIconSprite("ui/controls/slider_knob");
+            if (knobSp != null) { hImg.sprite = knobSp; hImg.preserveAspect = true; hImg.color = Color.white; }
+            else { hImg.color = AccentGold; }
 
-            var valTxt = CreateText(row, $"{Mathf.RoundToInt(initialValue * 100f)}%", 12, AccentGold, TextAnchor.MiddleRight);
+            var valTxt = CreateText(row, $"{Mathf.RoundToInt(initialValue * 100f)}%", 12, AccentGold, TextAnchor.MiddleRight, FontStyle.Bold);
             SetLayout(valTxt.gameObject, prefW: 46f, prefH: height);
 
             var slider = sliderGo.GetComponent<Slider>();
             slider.fillRect = fill;
             slider.handleRect = handle;
-            slider.targetGraphic = handle.GetComponent<Image>();
+            slider.targetGraphic = hImg;
             slider.minValue = min;
             slider.maxValue = max;
             slider.value = Mathf.Clamp(initialValue, min, max);
@@ -293,7 +567,7 @@ namespace Qqtang.UnityClient.UI
 
         public static RectTransform CreateScrollView(Transform parent, string name, out RectTransform content, Color? bg = null, float spacing = 6f)
         {
-            var root = CreatePanel(parent, name, bg ?? new Color(0.07f, 0.11f, 0.15f, 0.85f), BorderSubtle);
+            var root = CreatePanel(parent, name, bg ?? new Color(0.92f, 0.88f, 0.79f, 0.72f), BorderSubtle);
             var scroll = root.gameObject.AddComponent<ScrollRect>();
             scroll.horizontal = false;
             scroll.vertical = true;
@@ -364,6 +638,13 @@ namespace Qqtang.UnityClient.UI
             return le;
         }
 
+        public static void AddTextShadow(GameObject go, Color color)
+        {
+            var sh = go.GetComponent<Shadow>() ?? go.AddComponent<Shadow>();
+            sh.effectColor = color;
+            sh.effectDistance = new Vector2(1f, -1f);
+        }
+
         public static void ClearChildren(Transform parent)
         {
             for (int i = parent.childCount - 1; i >= 0; i--)
@@ -374,14 +655,17 @@ namespace Qqtang.UnityClient.UI
         {
             switch (teamId)
             {
-                case 1: return new Color(0.82f, 0.26f, 0.24f, 1f);
-                case 2: return new Color(0.22f, 0.52f, 0.85f, 1f);
-                case 3: return new Color(0.22f, 0.68f, 0.42f, 1f);
-                case 4: return new Color(0.86f, 0.68f, 0.18f, 1f);
-                case 5: return new Color(0.65f, 0.34f, 0.78f, 1f);
-                case 6: return new Color(0.18f, 0.68f, 0.72f, 1f);
-                default: return new Color(0.55f, 0.58f, 0.62f, 1f);
+                case 1: return new Color(0.82f, 0.24f, 0.22f, 1f);
+                case 2: return new Color(0.18f, 0.48f, 0.82f, 1f);
+                case 3: return new Color(0.18f, 0.60f, 0.38f, 1f);
+                case 4: return new Color(0.80f, 0.58f, 0.12f, 1f);
+                case 5: return new Color(0.60f, 0.30f, 0.74f, 1f);
+                case 6: return new Color(0.14f, 0.58f, 0.64f, 1f);
+                default: return new Color(0.42f, 0.48f, 0.50f, 1f);
             }
         }
+
+        private static bool IsNearly(Color a, Color b) =>
+            Mathf.Abs(a.r - b.r) < 0.04f && Mathf.Abs(a.g - b.g) < 0.04f && Mathf.Abs(a.b - b.b) < 0.04f;
     }
 }

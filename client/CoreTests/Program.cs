@@ -72,7 +72,15 @@ namespace Qqtang.Core.Tests
             DecodedLocalPacket decoded = LocalPacketCodec.DecodeLocalPacket(frame);
             Assert(decoded.Command == GameCommands.Hello && decoded.EnvelopeUin == 1000001 && decoded.Payload.Length == 4,
                 "LocalPacketCodec round-trip mismatch");
-            Pass("QQ-TEA & LocalPacketCodec");
+
+            // Pure-C# GBK codec check (Chinese room name + odd-byte slot truncation safety)
+            byte[] gbkRoom = LegacyTextEncoding.EncodeSlot("灵葫演武场", 32);
+            Assert(gbkRoom.Length == 10 && LegacyTextEncoding.DecodeNullTerminated(gbkRoom) == "灵葫演武场",
+                $"GBK round-trip failed: len={gbkRoom.Length}");
+            byte[] truncRoom = LegacyTextEncoding.EncodeSlot("灵葫演武场", 5);
+            Assert(truncRoom.Length == 4 && LegacyTextEncoding.DecodeNullTerminated(truncRoom) == "灵葫",
+                $"GBK odd-byte truncation split character: len={truncRoom.Length}");
+            Pass("QQ-TEA, LocalPacketCodec & Pure-C# GBK");
         }
 
         private static void TestUdpChecksumAndRoundTrip()
@@ -534,22 +542,50 @@ namespace Qqtang.Core.Tests
             Pass($"StaticCatalogs (maps={catalogs.Maps.Count}, pve={catalogs.AdventureMaps.Count}, items={catalogs.ItemsById.Count}, recipes={catalogs.CombineRecipes.Count}, pets={catalogs.PetsByTypeId.Count}, shop={catalogs.ShopCommodities.Count})");
         }
 
+        private static string ResolveOriginalClientRoot()
+        {
+            string[] candidates =
+            {
+                @"C:\Users\luyua\Downloads\ABDM\Compressed\QQTang-Local\QQTang-Local\runtime\client-patched",
+                @"C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched"
+            };
+            foreach (string c in candidates)
+                if (Directory.Exists(c)) return c;
+            return candidates[0];
+        }
+
         private static void TestRealMapFileIfPresent()
         {
-            string clientRoot = @"C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched";
-            string mapElemPath = Path.Combine(clientRoot, "object", "mapElem", "mapElem.py");
-            string mapPath = Path.Combine(clientRoot, "map", "bomb01_8.map");
+            string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+            string localMapsDir = Path.Combine(repoRoot, "client", "Assets", "StreamingAssets", "LocalMaps");
+            string mapElemPath = Path.Combine(localMapsDir, "mapElem.py");
+            string mapPath = Path.Combine(localMapsDir, "town01_4.map");
             if (!File.Exists(mapElemPath) || !File.Exists(mapPath))
             {
-                Console.WriteLine("[SKIP] Real .map parse (local QQTang-Local not present)");
+                string clientRoot = ResolveOriginalClientRoot();
+                mapElemPath = Path.Combine(clientRoot, "object", "mapElem", "mapElem.py");
+                mapPath = Path.Combine(clientRoot, "map", "town01_4.map");
+            }
+            if (!File.Exists(mapElemPath) || !File.Exists(mapPath))
+            {
+                Console.WriteLine("[SKIP] Real .map parse (local maps not present)");
                 return;
             }
             var elements = MapDataLoader.LoadMapElementsPy(mapElemPath);
             Assert(elements.Count > 500, $"Expected >500 map elements, got {elements.Count}");
-            var parsed = MapDataLoader.ParseMapBytes(1, File.ReadAllBytes(mapPath), elements);
+            Assert(elements.TryGetValue(3019, out var elem3019) && elem3019.Width == 4 && elem3019.Height == 2 && elem3019.OffsetY == 30,
+                "Expected elem 3019 (4x2 Daoist temple) geometry/offset to parse from mapElem.py");
+
+            var parsed = MapDataLoader.ParseMapBytes(201, File.ReadAllBytes(mapPath), elements);
             Assert(parsed.Width == 15 && parsed.Height == 13 && parsed.SpawnGroupA.Count > 0,
                 $"Unexpected real .map geometry {parsed.Width}x{parsed.Height}");
-            Pass($"Real .map parser ({elements.Count} elements, {parsed.Width}x{parsed.Height}, spawnsA={parsed.SpawnGroupA.Count})");
+            int groundCount = parsed.VisualObjects.Count(v => v.Layer == 2);
+            int sceneCount = parsed.VisualObjects.Count(v => v.Layer == 1);
+            Assert(groundCount == 195 && sceneCount > 50,
+                $"Expected Layer 2 ground=195 and Layer 1 scene>50 in town01_4.map, got ground={groundCount}, scene={sceneCount}");
+            Assert(parsed.Cells[0].VisualGroundElementId == 3002 || parsed.Cells[0].VisualGroundElementId == 3003,
+                $"Expected cell 0 VisualGroundElementId to be Layer 2 tile (3002/3003), got {parsed.Cells[0].VisualGroundElementId}");
+            Pass($"Real .map parser ({elements.Count} elements, {parsed.Width}x{parsed.Height}, L2 ground={groundCount}, L1 scene={sceneCount}, 4x2 offset OK)");
         }
 
         private static readonly Random PortRng = new Random();

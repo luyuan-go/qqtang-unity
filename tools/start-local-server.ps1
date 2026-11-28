@@ -1,5 +1,5 @@
 param(
-    [string]$ClientRoot = "C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched",
+    [string]$ClientRoot = "",
     [int]$GamePort = 18000,
     [int]$GmPort = 18100
 )
@@ -10,7 +10,18 @@ $serverDir = Join-Path $repoRoot "server"
 $runtimeDir = Join-Path $repoRoot "local-runtime"
 New-Item -ItemType Directory -Force -Path $runtimeDir, (Join-Path $runtimeDir "captures") | Out-Null
 
-if (!(Test-Path $ClientRoot)) {
+if ([string]::IsNullOrWhiteSpace($ClientRoot)) {
+    $candidates = @(
+        (Join-Path $runtimeDir "legacy-client"),
+        "C:\Users\luyua\Downloads\ABDM\Compressed\QQTang-Local\QQTang-Local\runtime\client-patched",
+        "C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { $ClientRoot = $c; break }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($ClientRoot) -or !(Test-Path $ClientRoot)) {
     throw "Original client static data directory not found: $ClientRoot"
 }
 

@@ -36,7 +36,45 @@ namespace Qqtang.Core.Battle
         public uint CanMove;
         public int Width = 1;
         public int Height = 1;
+        public int OffsetX;
+        public int OffsetY;
+        public bool CanHide;
         public uint[] GridAttrs = { 0 };
+    }
+
+    /// <summary>
+    /// Exact visual anchor record for one positive entry in a .map layer.
+    /// Layer 2 = Ground, Layer 1 = Scene/Obstacles, Layer 0 = Foreground/Canopy (bushes/arches).
+    /// Negative continuation markers in multi-tile objects never create extra MapVisualObjects.
+    /// </summary>
+    public sealed class MapVisualObject
+    {
+        public int Layer;
+        public int ElementId;
+        public int AnchorRow;
+        public int AnchorCol;
+        public int FootprintWidth = 1;
+        public int FootprintHeight = 1;
+        public int OffsetX;
+        public int OffsetY;
+        public bool CanHide;
+        public bool IsBreakable;
+        public bool IsPushable;
+
+        public MapVisualObject Clone() => new MapVisualObject
+        {
+            Layer = Layer,
+            ElementId = ElementId,
+            AnchorRow = AnchorRow,
+            AnchorCol = AnchorCol,
+            FootprintWidth = FootprintWidth,
+            FootprintHeight = FootprintHeight,
+            OffsetX = OffsetX,
+            OffsetY = OffsetY,
+            CanHide = CanHide,
+            IsBreakable = IsBreakable,
+            IsPushable = IsPushable
+        };
     }
 
     public struct BattleCell
@@ -81,6 +119,7 @@ namespace Qqtang.Core.Battle
         public ushort Width;
         public ushort Height;
         public BattleCell[] Cells;
+        public List<MapVisualObject> VisualObjects = new List<MapVisualObject>();
         public List<GridCell> HiddenItemCells = new List<GridCell>();
         public List<GridCell> SpawnGroupA = new List<GridCell>();
         public List<GridCell> SpawnGroupB = new List<GridCell>();
@@ -104,23 +143,28 @@ namespace Qqtang.Core.Battle
                 Width = Width,
                 Height = Height,
                 Cells = (BattleCell[])Cells.Clone(),
+                VisualObjects = new List<MapVisualObject>(VisualObjects.Count),
                 HiddenItemCells = new List<GridCell>(HiddenItemCells),
                 SpawnGroupA = new List<GridCell>(SpawnGroupA),
                 SpawnGroupB = new List<GridCell>(SpawnGroupB),
                 ObjectiveCells = new List<GridCell>(ObjectiveCells)
             };
+            for (int i = 0; i < VisualObjects.Count; i++)
+                copy.VisualObjects.Add(VisualObjects[i].Clone());
             return copy;
         }
     }
 
     /// <summary>
     /// Parses QQTang v3/v4 .map binaries and mapElem.py catalogs (mirrors server/internal/game/mapdata).
+    /// Visual layers follow exact native .map ordering: Layer 2 = Ground, Layer 1 = Scene/Obstacles, Layer 0 = Overlay/Canopy.
     /// </summary>
     public static class MapDataLoader
     {
         private static readonly Regex ClassRegex = new Regex(@"^class\s+QQTMapElem([0-9]+)\(QQTMapElem\):", RegexOptions.Compiled);
-        private static readonly Regex IntRegex = new Regex(@"^(LifeTime|imageID|canMove)\s*=\s*(-?[0-9]+)\s*$", RegexOptions.Compiled);
+        private static readonly Regex IntRegex = new Regex(@"^(LifeTime|imageID|canMove|canHide)\s*=\s*(-?[0-9]+)\s*$", RegexOptions.Compiled);
         private static readonly Regex SizeRegex = new Regex(@"^size\s*=\s*\(\s*([0-9]+)\s*,\s*([0-9]+)\s*\)\s*$", RegexOptions.Compiled);
+        private static readonly Regex OffsetRegex = new Regex(@"^offset\s*=\s*\(\s*(-?[0-9]+)\s*,\s*(-?[0-9]+)\s*\)\s*$", RegexOptions.Compiled);
         private static readonly Regex AttrsRegex = new Regex(@"^GridAttr\s*=\s*\(([^)]*)\)\s*$", RegexOptions.Compiled);
         private static readonly Regex MapDescEntryRegex = new Regex(@"^\s*([0-9]+)\s*:\s*\[.*?['""]([^'""]+\.map)['""]", RegexOptions.Compiled);
         private static readonly Regex MapDescTupleRegex = new Regex(@"^\(\s*([0-9]+)\s*,\s*'[^']+'\s*,\s*'[^']*'\s*,\s*[0-9]+\s*,\s*[0-9]+\s*,\s*[0-9]+\s*,\s*'([^']+\.map)'", RegexOptions.Compiled);
@@ -164,6 +208,7 @@ namespace Qqtang.Core.Battle
                         case "LifeTime": current.LifeTime = val; break;
                         case "imageID": current.Id = (uint)val; break;
                         case "canMove": if (val >= 0) current.CanMove = (uint)val; break;
+                        case "canHide": current.CanHide = val != 0; break;
                     }
                     continue;
                 }
@@ -172,6 +217,13 @@ namespace Qqtang.Core.Battle
                 {
                     current.Width = int.Parse(m.Groups[1].Value);
                     current.Height = int.Parse(m.Groups[2].Value);
+                    continue;
+                }
+                m = OffsetRegex.Match(line);
+                if (m.Success)
+                {
+                    current.OffsetX = int.Parse(m.Groups[1].Value);
+                    current.OffsetY = int.Parse(m.Groups[2].Value);
                     continue;
                 }
                 m = AttrsRegex.Match(line);
@@ -278,7 +330,8 @@ namespace Qqtang.Core.Battle
                 };
             }
 
-            // Read all 3 visual layers and project layers 0 & 1 for collision (matches competitive_battlefield.go)
+            // Read all 3 visual layers (native order: Layer 2 = Ground, Layer 1 = Scene/Obstacles, Layer 0 = Overlay/Canopy)
+            // and project layers 0 & 1 for collision (matches server/internal/game/mapdata/competitive_battlefield.go).
             for (int layer = 0; layer < 3; layer++)
             {
                 int layerBase = headerSize + layer * layerBytes;
@@ -288,9 +341,33 @@ namespace Qqtang.Core.Battle
                     {
                         int raw = (int)ReadUInt32LE(mapBytes, layerBase + (row * (int)width + col) * 4);
                         int idx = row * (int)width + col;
-                        if (layer == 0) map.Cells[idx].VisualGroundElementId = raw;
-                        else if (layer == 1) map.Cells[idx].VisualSceneElementId = raw;
-                        else map.Cells[idx].VisualOverlayElementId = raw;
+
+                        // Negative entries are multi-tile continuation markers; only positive entries create objects.
+                        if (raw > 0)
+                        {
+                            if (layer == 2) map.Cells[idx].VisualGroundElementId = raw;
+                            else if (layer == 1) map.Cells[idx].VisualSceneElementId = raw;
+                            else map.Cells[idx].VisualOverlayElementId = raw;
+
+                            MapElementDef visDef = null;
+                            if (elements != null) elements.TryGetValue((uint)raw, out visDef);
+                            bool isBreakable = visDef != null && visDef.LifeTime > 0;
+                            bool isPushable = visDef != null && visDef.Width == 1 && visDef.Height == 1 && (visDef.CanMove & 2u) != 0;
+                            map.VisualObjects.Add(new MapVisualObject
+                            {
+                                Layer = layer,
+                                ElementId = raw,
+                                AnchorRow = row,
+                                AnchorCol = col,
+                                FootprintWidth = visDef != null ? Math.Max(1, visDef.Width) : 1,
+                                FootprintHeight = visDef != null ? Math.Max(1, visDef.Height) : 1,
+                                OffsetX = visDef != null ? visDef.OffsetX : 0,
+                                OffsetY = visDef != null ? visDef.OffsetY : 0,
+                                CanHide = visDef != null && visDef.CanHide,
+                                IsBreakable = isBreakable,
+                                IsPushable = isPushable
+                            });
+                        }
 
                         if (layer >= 2 || raw <= 0) continue;
 
@@ -370,7 +447,7 @@ namespace Qqtang.Core.Battle
         }
 
         /// <summary>
-        /// Fallback classic 15x13 arena used when local original .map files are not mounted yet.
+        /// Fallback classic 15x13 Daoist courtyard arena used when local original .map files are not mounted yet.
         /// </summary>
         public static LoadedMapData BuildFallbackArena(uint mapId = 201)
         {
@@ -388,19 +465,45 @@ namespace Qqtang.Core.Battle
                 for (int c = 0; c < w; c++)
                 {
                     int idx = r * w + c;
+                    int groundId = ((r + c) & 1) == 0 ? 3002 : 3003;
+                    map.VisualObjects.Add(new MapVisualObject
+                    {
+                        Layer = 2,
+                        ElementId = groundId,
+                        AnchorRow = r,
+                        AnchorCol = c
+                    });
+
                     bool solidPillar = (r % 2 == 1) && (c % 2 == 1);
                     bool cornerSafe = (r <= 1 && c <= 1) || (r <= 1 && c >= w - 2) ||
                                       (r >= h - 2 && c <= 1) || (r >= h - 2 && c >= w - 2);
                     bool breakableBox = !solidPillar && !cornerSafe && ((r + c) % 2 == 0);
+                    int sceneId = solidPillar ? (((r + c) % 4 == 0) ? 3008 : 3010) : (breakableBox ? (((r + c) % 4 == 0) ? 3015 : 3014) : 0);
+
                     map.Cells[idx] = new BattleCell
                     {
                         Collision = solidPillar ? CellCollision.Solid : (breakableBox ? CellCollision.Breakable : CellCollision.Open),
                         FlamePassable = !solidPillar,
                         Durability = breakableBox ? (byte)1 : (byte)0,
                         MapElementOccupied = solidPillar || breakableBox,
-                        MapElementId = breakableBox ? 2002u : (solidPillar ? 2001u : 0u),
+                        MapElementId = (uint)sceneId,
+                        VisualGroundElementId = groundId,
+                        VisualSceneElementId = sceneId,
                         NativePlayerExitAttr = 15
                     };
+                    if (sceneId > 0)
+                    {
+                        map.VisualObjects.Add(new MapVisualObject
+                        {
+                            Layer = 1,
+                            ElementId = sceneId,
+                            AnchorRow = r,
+                            AnchorCol = c,
+                            OffsetX = solidPillar ? 3 : 2,
+                            OffsetY = solidPillar ? 17 : 10,
+                            IsBreakable = breakableBox
+                        });
+                    }
                     if (breakableBox) map.HiddenItemCells.Add(new GridCell(r, c));
                 }
             }

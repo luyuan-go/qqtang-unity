@@ -5,9 +5,19 @@ using UnityEngine;
 
 namespace Qqtang.UnityClient
 {
+    public struct MapElementMeta
+    {
+        public int WorldW;
+        public int WorldH;
+        public int OffsetX;
+        public int OffsetY;
+        public int FootW;
+        public int FootH;
+    }
+
     /// <summary>
     /// Three-tier runtime texture/sprite loader (ZERO images stored in Git):
-    ///   1. StreamingAssets/ArtCache/daoist/<key>.png   (Daoist-chibi replacement art)
+    ///   1. StreamingAssets/ArtCache/daoist/<key>.png   (Daoist-chibi replacement art, 9-slice UI skins, animations, FX)
     ///   2. StreamingAssets/ArtCache/original/<key>.png (Decoded original QQTang fallback)
     ///   3. Procedural runtime Texture2D fallback       (Always playable on a fresh clone)
     /// </summary>
@@ -16,14 +26,86 @@ namespace Qqtang.UnityClient
         private readonly string _cacheRoot;
         private readonly Dictionary<string, Texture2D> _textures = new Dictionary<string, Texture2D>();
         private readonly Dictionary<string, Sprite> _sprites = new Dictionary<string, Sprite>();
+        private readonly Dictionary<string, Sprite> _slicedSprites = new Dictionary<string, Sprite>();
         private readonly Dictionary<string, string> _resolvedSources = new Dictionary<string, string>();
+        private readonly Dictionary<int, MapElementMeta> _mapElemMeta = new Dictionary<int, MapElementMeta>();
+        private readonly Dictionary<string, int> _motionFrameCounts = new Dictionary<string, int>();
+        private readonly List<int> _creatureIds = new List<int>();
+
+        private Sprite _softShadowSprite;
+        private Sprite _softRingSprite;
+        private Sprite _softGlowSprite;
+        private Sprite _whiteSquareSprite;
 
         public ArtAssetResolver(string cacheRoot = null)
         {
             _cacheRoot = string.IsNullOrEmpty(cacheRoot)
                 ? Path.Combine(Application.streamingAssetsPath, "ArtCache")
                 : cacheRoot;
+            LoadMetadataFiles();
         }
+
+        private void LoadMetadataFiles()
+        {
+            try
+            {
+                string metaPath = Path.Combine(_cacheRoot, "map_elem_meta.txt");
+                if (File.Exists(metaPath))
+                {
+                    foreach (string raw in File.ReadAllLines(metaPath))
+                    {
+                        string line = raw.Trim();
+                        if (line.Length == 0 || line[0] == '#') continue;
+                        string[] parts = line.Split(',');
+                        if (parts.Length >= 7 &&
+                            int.TryParse(parts[0], out int eid) &&
+                            int.TryParse(parts[1], out int w) &&
+                            int.TryParse(parts[2], out int h) &&
+                            int.TryParse(parts[3], out int ox) &&
+                            int.TryParse(parts[4], out int oy) &&
+                            int.TryParse(parts[5], out int fw) &&
+                            int.TryParse(parts[6], out int fh))
+                        {
+                            _mapElemMeta[eid] = new MapElementMeta
+                            {
+                                WorldW = w,
+                                WorldH = h,
+                                OffsetX = ox,
+                                OffsetY = oy,
+                                FootW = Math.Max(1, fw),
+                                FootH = Math.Max(1, fh)
+                            };
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                string motionPath = Path.Combine(_cacheRoot, "motion_meta.txt");
+                if (File.Exists(motionPath))
+                {
+                    foreach (string raw in File.ReadAllLines(motionPath))
+                    {
+                        string line = raw.Trim();
+                        if (line.Length == 0 || line[0] == '#') continue;
+                        string[] parts = line.Split(',');
+                        if (parts.Length >= 2 && int.TryParse(parts[1], out int val))
+                        {
+                            if (parts[0] == "creature")
+                                _creatureIds.Add(val);
+                            else
+                                _motionFrameCounts[parts[0]] = val;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public bool TryGetMapElementMeta(int elementId, out MapElementMeta meta) =>
+            _mapElemMeta.TryGetValue(elementId, out meta);
 
         public string GetResolvedSource(string key) =>
             _resolvedSources.TryGetValue(key, out var src) ? src : "procedural";
@@ -40,27 +122,97 @@ namespace Qqtang.UnityClient
             return (d, o, p);
         }
 
+        // --- UI Skins, 9-Slice Sprites & Painted Icons ---
+
         public Sprite GetLogoSprite() => GetOptionalUiSprite("ui/logo");
         public Sprite GetResultCrestSprite(string kind) => GetOptionalUiSprite($"ui/{kind}"); // victory | defeat | draw
+        public Sprite GetUiIconSprite(string key) => GetOptionalUiSprite(key);
 
-        private Sprite GetOptionalUiSprite(string key)
+        public Sprite GetSlicedUiSprite(string key, Vector4 borderPx)
         {
-            if (_sprites.TryGetValue(key, out var cached)) return cached;
+            string cacheKey = $"{key}#{borderPx.x:0}_{borderPx.y:0}_{borderPx.z:0}_{borderPx.w:0}";
+            if (_slicedSprites.TryGetValue(cacheKey, out var cached)) return cached;
+
+            Texture2D tex = LoadOptionalDaoistTexture(key);
+            if (tex == null) return null;
+
+            Vector4 clamped = new Vector4(
+                Mathf.Min(borderPx.x, tex.width * 0.45f),
+                Mathf.Min(borderPx.y, tex.height * 0.45f),
+                Mathf.Min(borderPx.z, tex.width * 0.45f),
+                Mathf.Min(borderPx.w, tex.height * 0.45f));
+
+            Sprite sp = Sprite.Create(
+                tex,
+                new Rect(0, 0, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0,
+                SpriteMeshType.FullRect,
+                clamped);
+            _slicedSprites[cacheKey] = sp;
+            return sp;
+        }
+
+        private Texture2D LoadOptionalDaoistTexture(string key)
+        {
+            if (_textures.TryGetValue(key, out var existing))
+                return _resolvedSources.TryGetValue(key, out var src) && src != "procedural" ? existing : null;
+
             string daoistPath = Path.Combine(_cacheRoot, "daoist", key.Replace('/', Path.DirectorySeparatorChar) + ".png");
             if (!TryLoadPng(daoistPath, out var tex)) return null;
             _textures[key] = tex;
             _resolvedSources[key] = "daoist";
+            return tex;
+        }
+
+        private Sprite GetOptionalUiSprite(string key)
+        {
+            if (_sprites.TryGetValue(key, out var cached)) return cached;
+            Texture2D tex = LoadOptionalDaoistTexture(key);
+            if (tex == null) return null;
             Sprite sp = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f);
             _sprites[key] = sp;
             return sp;
         }
 
+        // --- Portraits, Characters, 4-Dir Run Animations, Trapped, Transformations, Creatures ---
+
         public Sprite GetRolePortraitSprite(byte roleId, Color fallbackTint)
         {
             string key = $"portraits/role_{roleId}";
             if (HasCachedAsset(key))
-                return GetSprite(key, fallbackTint, circleMask: false);
+                return GetCenteredSprite(key, fallbackTint, circleMask: false);
             return GetCharacterSprite(roleId, "S", fallbackTint);
+        }
+
+        public Sprite GetCharacterSprite(byte roleId, string dirSuffix, Color teamTint)
+        {
+            int slot = Math.Abs((roleId - 1) % 4);
+            string key = $"characters/role_{slot}_{dirSuffix}";
+            // Exact sole anchor from idle/v1/manifest.json: anchor=(128, 232) on 256x256 -> pivotY = 24/256 = 0.09375
+            return GetPivotedSprite(key, teamTint, new Vector2(0.5f, 0.09375f), circleMask: true);
+        }
+
+        public int GetCharacterRunFrameCount(byte roleId, string dirSuffix)
+        {
+            int slot = Math.Abs((roleId - 1) % 4);
+            string clipKey = $"role_{slot}_{dirSuffix}";
+            return _motionFrameCounts.TryGetValue(clipKey, out int count) ? count : 0;
+        }
+
+        public Sprite GetCharacterRunSprite(byte roleId, string dirSuffix, int frameIndex, Color teamTint)
+        {
+            int slot = Math.Abs((roleId - 1) % 4);
+            string clipKey = $"role_{slot}_{dirSuffix}";
+            if (_motionFrameCounts.TryGetValue(clipKey, out int count) && count > 0)
+            {
+                int idx = Math.Abs(frameIndex) % count;
+                string key = $"characters/run_{slot}_{dirSuffix}_{idx}";
+                if (HasCachedAsset(key))
+                    return GetPivotedSprite(key, teamTint, new Vector2(0.5f, 0.09375f), circleMask: true);
+            }
+            return GetCharacterSprite(roleId, dirSuffix, teamTint);
         }
 
         public Sprite GetTrappedCharacterSprite(byte roleId, Color fallbackTint)
@@ -68,7 +220,7 @@ namespace Qqtang.UnityClient
             int slot = Math.Abs((roleId - 1) % 4);
             string key = $"characters/trapped_{slot}";
             if (HasCachedAsset(key))
-                return GetSprite(key, fallbackTint, circleMask: true);
+                return GetPivotedSprite(key, fallbackTint, new Vector2(0.5f, 0.14f), circleMask: true);
             return GetCharacterSprite(roleId, "S", fallbackTint);
         }
 
@@ -76,9 +228,23 @@ namespace Qqtang.UnityClient
         {
             string key = $"transforms/avatar_{avatarRoleId}";
             if (HasCachedAsset(key))
-                return GetSprite(key, fallbackTint, circleMask: true);
+                return GetPivotedSprite(key, fallbackTint, new Vector2(0.5f, 0.12f), circleMask: true);
             return null;
         }
+
+        public Sprite GetCreatureSprite(ushort bossId, byte roleId)
+        {
+            if (_creatureIds.Count > 0)
+            {
+                int cid = _creatureIds[Math.Abs(bossId * 7 + roleId * 3) % _creatureIds.Count];
+                string key = $"creatures/boss_{cid}";
+                if (HasCachedAsset(key))
+                    return GetPivotedSprite(key, new Color(0.92f, 0.28f, 0.24f), new Vector2(0.5f, 0.12f), circleMask: true);
+            }
+            return GetCharacterSprite(roleId, "S", new Color(0.92f, 0.28f, 0.24f));
+        }
+
+        // --- Animated Effects (Bubbles, Flames, Shield, Cloudburst, Rescue Arcs) ---
 
         public Sprite GetAnimatedBubbleSprite(uint bubbleStyleId, int frameIndex)
         {
@@ -86,45 +252,89 @@ namespace Qqtang.UnityClient
             {
                 string styleKey = $"effects/bubble_{bubbleStyleId}";
                 if (HasCachedAsset(styleKey))
-                    return GetSprite(styleKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
+                    return GetCenteredSprite(styleKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
             }
             string frameKey = $"effects/bubble_f{Math.Abs(frameIndex) % 3}";
             if (HasCachedAsset(frameKey))
-                return GetSprite(frameKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
-            return GetSprite("effects/bubble", new Color(0.18f, 0.68f, 1f), circleMask: true);
+                return GetCenteredSprite(frameKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
+            return GetCenteredSprite("effects/bubble", new Color(0.18f, 0.68f, 1f), circleMask: true);
         }
 
         public Sprite GetAnimatedFlameSprite(int frameIndex)
         {
-            string frameKey = $"effects/flame_f{Math.Abs(frameIndex) % 4}";
+            string frameKey = $"effects/flame_f{Math.Abs(frameIndex) % 9}";
             if (HasCachedAsset(frameKey))
-                return GetSprite(frameKey, new Color(1f, 0.55f, 0.15f), circleMask: true);
-            return GetSprite("effects/flame", new Color(1f, 0.55f, 0.15f), circleMask: true);
+                return GetCenteredSprite(frameKey, new Color(1f, 0.65f, 0.18f), circleMask: true);
+            string legacyKey = $"effects/flame_f{Math.Abs(frameIndex) % 4}";
+            if (HasCachedAsset(legacyKey))
+                return GetCenteredSprite(legacyKey, new Color(1f, 0.65f, 0.18f), circleMask: true);
+            return GetCenteredSprite("effects/flame", new Color(1f, 0.65f, 0.18f), circleMask: true);
+        }
+
+        public Sprite GetAnimatedShieldSprite(int frameIndex)
+        {
+            string frameKey = $"effects/shield_f{Math.Abs(frameIndex) % 8}";
+            if (HasCachedAsset(frameKey))
+                return GetCenteredSprite(frameKey, new Color(0.45f, 0.92f, 0.78f, 0.75f), circleMask: true);
+            if (HasCachedAsset("effects/shield"))
+                return GetCenteredSprite("effects/shield", new Color(0.45f, 0.92f, 0.78f, 0.75f), circleMask: true);
+            return GetSoftRingSprite();
+        }
+
+        public Sprite GetAnimatedBurstSprite(int frameIndex)
+        {
+            int idx = Mathf.Clamp(frameIndex, 0, 7);
+            string frameKey = $"effects/burst_f{idx}";
+            if (HasCachedAsset(frameKey))
+                return GetCenteredSprite(frameKey, new Color(1f, 0.82f, 0.35f), circleMask: true);
+            return GetAnimatedFlameSprite(frameIndex);
+        }
+
+        public Sprite GetRescueLowerSprite() => GetOptionalUiSprite("effects/rescue_lower");
+        public Sprite GetRescueUpperSprite() => GetOptionalUiSprite("effects/rescue_upper");
+
+        // --- Maps, Items, Pickups, Pets, ChatBg ---
+
+        public Sprite GetMapElementSprite(int elementId, Color fallbackColor)
+        {
+            if (elementId <= 0)
+                return GetCenteredSprite($"procedural/cell_{fallbackColor}", fallbackColor, circleMask: false);
+            return GetCenteredSprite($"maps/elem_{elementId}", fallbackColor, circleMask: false);
         }
 
         public Sprite GetMapThumbSprite(ushort mapId)
         {
             string key = $"maps/thumb_{mapId}";
             if (!HasCachedAsset(key)) return null;
-            return GetSprite(key, new Color(0.22f, 0.30f, 0.36f), circleMask: false);
+            return GetCenteredSprite(key, new Color(0.22f, 0.30f, 0.36f), circleMask: false);
         }
 
         public Sprite GetItemIconSprite(ushort itemId)
         {
             Color fallback = Color.HSVToRGB((itemId * 0.137f) % 1f, 0.45f, 0.78f);
-            return GetSprite($"items/item_{itemId}", fallback, circleMask: false);
+            return GetCenteredSprite($"items/item_{itemId}", fallback, circleMask: false);
         }
 
-        public Sprite GetBubbleSprite(uint bubbleStyleId)
+        public Sprite GetPickupSprite(uint sceneId, Color fallbackColor)
         {
-            if (bubbleStyleId > 0)
-            {
-                string styleKey = $"effects/bubble_{bubbleStyleId}";
-                if (HasCachedAsset(styleKey))
-                    return GetSprite(styleKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
-            }
-            return GetSprite("effects/bubble", new Color(0.18f, 0.68f, 1f), circleMask: true);
+            string key = $"pickups/scene_{sceneId}";
+            if (HasCachedAsset(key))
+                return GetCenteredSprite(key, fallbackColor, circleMask: true);
+            // Friendly mappings for battle actions / special props
+            if (sceneId == 41 && HasCachedAsset("pickups/scene_21"))
+                return GetCenteredSprite("pickups/scene_21", fallbackColor, circleMask: true);
+            if (sceneId == 42 && HasCachedAsset("pickups/scene_23"))
+                return GetCenteredSprite("pickups/scene_23", fallbackColor, circleMask: true);
+            if (sceneId == 43 && HasCachedAsset("pickups/scene_25"))
+                return GetCenteredSprite("pickups/scene_25", fallbackColor, circleMask: true);
+            if ((sceneId == 44 || sceneId == 46) && HasCachedAsset("pickups/scene_27"))
+                return GetCenteredSprite("pickups/scene_27", fallbackColor, circleMask: true);
+            if (sceneId == 64 && HasCachedAsset("pickups/scene_28"))
+                return GetCenteredSprite("pickups/scene_28", fallbackColor, circleMask: true);
+            return GetCenteredSprite(key, fallbackColor, circleMask: true);
         }
+
+        public Sprite GetBubbleSprite(uint bubbleStyleId) => GetAnimatedBubbleSprite(bubbleStyleId, 0);
 
         public Sprite GetPetSprite(uint petTypeId)
         {
@@ -132,17 +342,114 @@ namespace Qqtang.UnityClient
             {
                 string petKey = $"pets/pet_{petTypeId}";
                 if (HasCachedAsset(petKey))
-                    return GetSprite(petKey, new Color(0.45f, 0.95f, 0.82f), circleMask: true);
+                    return GetCenteredSprite(petKey, new Color(0.45f, 0.95f, 0.82f), circleMask: true);
             }
-            return GetSprite("pets/pet_100", new Color(0.45f, 0.95f, 0.82f), circleMask: true);
+            return GetCenteredSprite("pets/pet_100", new Color(0.45f, 0.95f, 0.82f), circleMask: true);
         }
 
         public Sprite GetChatBgSprite(uint bgId)
         {
             string key = $"chatbg/chat_{bgId}";
             if (!HasCachedAsset(key)) return null;
-            return GetSprite(key, new Color(0.14f, 0.22f, 0.28f), circleMask: false);
+            return GetCenteredSprite(key, new Color(0.14f, 0.22f, 0.28f), circleMask: false);
         }
+
+        // --- Soft Procedural Helper Sprites (Shadows, Rings, Glows, Bars — ZERO 3D Primitives) ---
+
+        public Sprite GetSoftShadowSprite()
+        {
+            if (_softShadowSprite != null) return _softShadowSprite;
+            const int w = 64, h = 32;
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            var px = new Color[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                float ny = (y - (h - 1) * 0.5f) / ((h - 1) * 0.5f);
+                for (int x = 0; x < w; x++)
+                {
+                    float nx = (x - (w - 1) * 0.5f) / ((w - 1) * 0.5f);
+                    float d = Mathf.Sqrt(nx * nx + ny * ny);
+                    float a = Mathf.Clamp01(1f - d);
+                    a = a * a * 0.42f;
+                    px[y * w + x] = new Color(0.05f, 0.09f, 0.08f, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            _softShadowSprite = Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 64f);
+            return _softShadowSprite;
+        }
+
+        public Sprite GetSoftRingSprite()
+        {
+            if (_softRingSprite != null) return _softRingSprite;
+            const int s = 64;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, false);
+            var px = new Color[s * s];
+            float half = (s - 1) * 0.5f;
+            for (int y = 0; y < s; y++)
+            {
+                float ny = (y - half) / half;
+                for (int x = 0; x < s; x++)
+                {
+                    float nx = (x - half) / half;
+                    float d = Mathf.Sqrt(nx * nx + ny * ny);
+                    float ring = Mathf.Exp(-Mathf.Pow((d - 0.78f) / 0.13f, 2f));
+                    float fill = d < 0.78f ? 0.16f * (1f - d / 0.78f) : 0f;
+                    px[y * s + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(ring * 0.92f + fill));
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            _softRingSprite = Sprite.Create(tex, new Rect(0, 0, s, s), new Vector2(0.5f, 0.5f), 64f);
+            return _softRingSprite;
+        }
+
+        public Sprite GetSoftGlowSprite()
+        {
+            if (_softGlowSprite != null) return _softGlowSprite;
+            const int s = 64;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, false);
+            var px = new Color[s * s];
+            float half = (s - 1) * 0.5f;
+            for (int y = 0; y < s; y++)
+            {
+                float ny = (y - half) / half;
+                for (int x = 0; x < s; x++)
+                {
+                    float nx = (x - half) / half;
+                    float d = Mathf.Sqrt(nx * nx + ny * ny);
+                    float a = Mathf.Clamp01(1f - d);
+                    a = a * a * a;
+                    px[y * s + x] = new Color(1f, 1f, 1f, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            _softGlowSprite = Sprite.Create(tex, new Rect(0, 0, s, s), new Vector2(0.5f, 0.5f), 64f);
+            return _softGlowSprite;
+        }
+
+        public Sprite GetWhiteSquareSprite()
+        {
+            if (_whiteSquareSprite != null) return _whiteSquareSprite;
+            var tex = new Texture2D(4, 4, TextureFormat.RGBA32, false);
+            var px = new Color[16];
+            for (int i = 0; i < px.Length; i++) px[i] = Color.white;
+            tex.SetPixels(px);
+            tex.Apply();
+            tex.filterMode = FilterMode.Point;
+            _whiteSquareSprite = Sprite.Create(tex, new Rect(0, 0, 4, 4), new Vector2(0.5f, 0.5f), 4f);
+            return _whiteSquareSprite;
+        }
+
+        // --- Core Cache Resolution ---
 
         public bool HasCachedAsset(string key)
         {
@@ -178,24 +485,24 @@ namespace Qqtang.UnityClient
             return tex;
         }
 
-        public Sprite GetSprite(string key, Color fallbackColor, bool circleMask = false)
+        public Sprite GetSprite(string key, Color fallbackColor, bool circleMask = false) =>
+            GetCenteredSprite(key, fallbackColor, circleMask);
+
+        public Sprite GetCenteredSprite(string key, Color fallbackColor, bool circleMask = false) =>
+            GetPivotedSprite(key, fallbackColor, new Vector2(0.5f, 0.5f), circleMask);
+
+        public Sprite GetPivotedSprite(string key, Color fallbackColor, Vector2 pivot, bool circleMask = false)
         {
-            if (_sprites.TryGetValue(key, out var cached)) return cached;
+            string skey = $"{key}@{pivot.x:F2},{pivot.y:F3}";
+            if (_sprites.TryGetValue(skey, out var cached)) return cached;
             Texture2D tex = GetTexture(key, fallbackColor, circleMask);
             Sprite sp = Sprite.Create(
                 tex,
                 new Rect(0, 0, tex.width, tex.height),
-                new Vector2(0.5f, 0.15f),
-                Mathf.Max(tex.width, tex.height));
-            _sprites[key] = sp;
+                pivot,
+                Mathf.Max(1f, Mathf.Max(tex.width, tex.height)));
+            _sprites[skey] = sp;
             return sp;
-        }
-
-        public Sprite GetCharacterSprite(byte roleId, string dirSuffix, Color teamTint)
-        {
-            int slot = Math.Abs((roleId - 1) % 4);
-            string key = $"characters/role_{slot}_{dirSuffix}";
-            return GetSprite(key, teamTint, circleMask: true);
         }
 
         public Texture2D GetMapElementTexture(int elementId, Color fallbackColor)
@@ -261,14 +568,14 @@ namespace Qqtang.UnityClient
                     else
                     {
                         bool border = x <= 1 || y <= 1 || x >= size - 2 || y >= size - 2;
-                        pixels[y * size + x] = border ? baseColor * 0.65f : baseColor;
+                        pixels[y * size + x] = border ? baseColor * 0.78f : baseColor;
                         pixels[y * size + x].a = baseColor.a;
                     }
                 }
             }
             tex.SetPixels(pixels);
             tex.Apply();
-            tex.filterMode = FilterMode.Point;
+            tex.filterMode = FilterMode.Bilinear;
             return tex;
         }
     }
