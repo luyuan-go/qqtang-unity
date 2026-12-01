@@ -11,6 +11,11 @@ namespace Qqtang.Core.State
         public ushort MapId;
         public string Name = string.Empty;
         public string Family = string.Empty;
+        public string FileName = string.Empty;
+        public byte PlayerLimit = 8;
+        public uint MinPoints;
+        public bool Selectable = true;
+        public bool RequiresItemField;
         public bool IsAdventure;
         public bool TransformationItemsEnabled;
     }
@@ -75,6 +80,9 @@ namespace Qqtang.Core.State
         public readonly List<ShopCommodityEntry> ShopCommodities = new List<ShopCommodityEntry>();
         public readonly List<CombineRecipeEntry> CombineRecipes = new List<CombineRecipeEntry>();
         public readonly Dictionary<uint, PetCatalogEntry> PetsByTypeId = new Dictionary<uint, PetCatalogEntry>();
+        private bool _mapDescLoaded;
+
+        public const ushort VipCardItemId = 121;
 
         private static readonly string[] RankTitles =
         {
@@ -189,7 +197,32 @@ namespace Qqtang.Core.State
         }
 
         public string GetMapName(ushort mapId) =>
-            MapsById.TryGetValue(mapId, out var m) ? m.Name : $"地图#{mapId}";
+            mapId == 0 ? "随机地图" : (MapsById.TryGetValue(mapId, out var m) ? m.Name : $"地图#{mapId}");
+
+        public static string GetFamilyLabel(string family)
+        {
+            if (string.IsNullOrEmpty(family)) return string.Empty;
+            switch (family.ToLowerInvariant())
+            {
+                case "bun": return "抢包子";
+                case "town": return "中国城";
+                case "water": return "水面";
+                case "field": return "野外";
+                case "desert": return "沙漠";
+                case "mine": return "矿洞";
+                case "snow": return "雪地";
+                case "bomb": return "踢炸弹";
+                case "pig": return "功夫";
+                case "match": return "比武";
+                case "treasure": return "夺宝";
+                case "sculpture": return "雕塑";
+                case "machine": return "机械";
+                case "box": return "推箱";
+                case "tank": return "糖客";
+                case "pve": return "探险";
+                default: return family;
+            }
+        }
 
         public string GetItemName(ushort itemId) =>
             ItemsById.TryGetValue(itemId, out var it) ? it.Name : $"道具#{itemId}";
@@ -227,12 +260,13 @@ namespace Qqtang.Core.State
 
         private void SeedBuiltInDefaults()
         {
-            AddMap(201, "包子01", true, "town");
-            AddMap(202, "包子02", true, "town");
+            AddMap(201, "中国城01", true, "town");
+            AddMap(202, "中国城02", true, "town");
             AddMap(1, "水面01", true, "water");
-            AddMap(101, "英雄01", true, "field");
-            AddMap(301, "抢包山01", false, "bun");
-            AddMap(401, "比武01", true, "match");
+            AddMap(101, "野外01", true, "field");
+            AddMap(301, "沙漠01", true, "desert");
+            AddMap(801, "抢包子01", true, "bun", playerLimit: 8, minPoints: 200);
+            AddMap(1001, "比武01", true, "match", playerLimit: 2, minPoints: 10000);
             AddAdventureMap(1601, "魔法王国1 · 第一关");
             AddAdventureMap(1607, "魔法王国2 · 第一关");
             AddAdventureMap(1612, "机械王国 · 第一关");
@@ -276,14 +310,27 @@ namespace Qqtang.Core.State
             }
         }
 
-        private void AddMap(ushort id, string name, bool transform, string family = "")
+        private void AddMap(ushort id, string name, bool transform, string family = "", byte playerLimit = 8, uint minPoints = 0, bool selectable = true, bool requiresItemField = false, string fileName = "")
         {
             if (MapsById.TryGetValue(id, out var existing))
             {
                 if (string.IsNullOrEmpty(existing.Family) && !string.IsNullOrEmpty(family)) existing.Family = family;
+                if (string.IsNullOrEmpty(existing.FileName) && !string.IsNullOrEmpty(fileName)) existing.FileName = fileName;
                 return;
             }
-            var entry = new MapCatalogEntry { MapId = id, Name = name, Family = family, IsAdventure = false, TransformationItemsEnabled = transform };
+            var entry = new MapCatalogEntry
+            {
+                MapId = id,
+                Name = name,
+                Family = family,
+                FileName = fileName,
+                PlayerLimit = playerLimit > 0 ? playerLimit : (byte)8,
+                MinPoints = minPoints,
+                Selectable = selectable,
+                RequiresItemField = requiresItemField,
+                IsAdventure = false,
+                TransformationItemsEnabled = transform
+            };
             Maps.Add(entry);
             MapsById[id] = entry;
         }
@@ -291,41 +338,146 @@ namespace Qqtang.Core.State
         private void AddAdventureMap(ushort id, string name)
         {
             if (MapsById.ContainsKey(id)) return;
-            var entry = new MapCatalogEntry { MapId = id, Name = name, Family = "pve", IsAdventure = true, TransformationItemsEnabled = false };
+            var entry = new MapCatalogEntry { MapId = id, Name = name, Family = "pve", PlayerLimit = 4, Selectable = true, IsAdventure = true, TransformationItemsEnabled = false };
             AdventureMaps.Add(entry);
             MapsById[id] = entry;
         }
 
-        public List<MapCatalogEntry> GetMapsForRoomType(Qqtang.Core.Protocol.RoomGameType gameType) =>
-            gameType == Qqtang.Core.Protocol.RoomGameType.Adventure ? AdventureMaps : Maps;
+        public List<MapCatalogEntry> GetMapsForRoomType(Qqtang.Core.Protocol.RoomGameType gameType)
+        {
+            if (gameType == Qqtang.Core.Protocol.RoomGameType.Adventure)
+                return AdventureMaps;
+            bool needItemField = gameType == Qqtang.Core.Protocol.RoomGameType.CompetitiveItem;
+            var filtered = new List<MapCatalogEntry>(Maps.Count);
+            foreach (var m in Maps)
+            {
+                if (!m.Selectable || m.IsAdventure) continue;
+                if (m.RequiresItemField != needItemField) continue;
+                filtered.Add(m);
+            }
+            return filtered.Count > 0 ? filtered : Maps;
+        }
+
+        public ushort GetDefaultMapIdForRoomType(Qqtang.Core.Protocol.RoomGameType gameType, uint playerPoints = 5000, bool hasVipCard = false)
+        {
+            if (gameType == Qqtang.Core.Protocol.RoomGameType.Adventure)
+                return AdventureMaps.Count > 0 ? AdventureMaps[0].MapId : (ushort)1601;
+            if (gameType == Qqtang.Core.Protocol.RoomGameType.CompetitiveNoItem &&
+                MapsById.TryGetValue(201, out var m201) && m201.Selectable && !m201.RequiresItemField &&
+                (hasVipCard || playerPoints >= m201.MinPoints))
+                return 201;
+            var list = GetMapsForRoomType(gameType);
+            foreach (var m in list)
+            {
+                if (m.Selectable && (hasVipCard || playerPoints >= m.MinPoints))
+                    return m.MapId;
+            }
+            return list.Count > 0 ? list[0].MapId : (ushort)201;
+        }
+
+        public bool ValidateCompetitiveMapSelection(
+            ushort mapId,
+            Qqtang.Core.Protocol.RoomGameType gameType,
+            int memberCount,
+            uint playerPoints,
+            bool hasVipCard,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (mapId == 0) return true; // Random map
+            if (gameType == Qqtang.Core.Protocol.RoomGameType.Chat)
+            {
+                reason = "聊天室模式不可选择对战地图";
+                return false;
+            }
+            if (gameType == Qqtang.Core.Protocol.RoomGameType.Adventure)
+            {
+                if (!MapsById.TryGetValue(mapId, out var adv) || !adv.IsAdventure || !adv.Selectable)
+                {
+                    reason = $"地图 #{mapId} 不是可选的探险首关";
+                    return false;
+                }
+                return true;
+            }
+            if (!MapsById.TryGetValue(mapId, out var m) || m.IsAdventure || !m.Selectable)
+            {
+                reason = $"地图 #{mapId} 当前不可选用";
+                return false;
+            }
+            if (memberCount > m.PlayerLimit)
+            {
+                reason = $"地图【{m.Name}】最多支持 {m.PlayerLimit} 人，当前房间已有 {memberCount} 人";
+                return false;
+            }
+            bool roomIsItemField = gameType == Qqtang.Core.Protocol.RoomGameType.CompetitiveItem;
+            if (m.RequiresItemField != roomIsItemField)
+            {
+                reason = m.RequiresItemField
+                    ? $"地图【{m.Name}】为道具场专属，请先点击「切模式」切换至竞技·道具场"
+                    : $"地图【{m.Name}】为无道具场地图，请先点击「切模式」切换至竞技·无道具";
+                return false;
+            }
+            if (!hasVipCard && playerPoints < m.MinPoints)
+            {
+                reason = $"地图【{m.Name}】需要 {m.MinPoints} 积分，当前仅有 {playerPoints} 积分（可选积分要求更低的同类地图，如抢包子01~03仅需200分）";
+                return false;
+            }
+            return true;
+        }
 
         private void TryLoadMapDescPy(string path)
         {
-            if (!File.Exists(path) || AdventureMaps.Count > 10) return;
+            if (!File.Exists(path) || _mapDescLoaded) return;
             try
             {
                 byte[] raw = File.ReadAllBytes(path);
                 string text = Qqtang.Core.Protocol.LegacyTextEncoding.DecodeNullTerminated(raw);
                 var rx = new System.Text.RegularExpressions.Regex(
-                    @"^\(\s*([0-9]+),\s*'([^']+)',\s*'([^']*)',\s*[0-9]+,\s*[0-9]+,\s*[0-9]+,\s*'([^']+\.map)'",
+                    @"^\s*\(\s*([0-9]+)\s*,\s*'([^']+)'\s*,\s*'([^']*)'\s*,\s*[0-9]+\s*,\s*[0-9]+\s*,\s*([0-9]+)\s*,\s*'([^']+\.map)'\s*,\s*'[^']*'\s*,\s*'[^']*'\s*,\s*([0-9]+)\s*,\s*'[^']*'\s*,\s*([0-9]+)\s*,\s*([0-9]+)",
                     System.Text.RegularExpressions.RegexOptions.Multiline);
-                var parsedPve = new List<(ushort id, string name)>();
+                var parsedPve = new List<MapCatalogEntry>();
+                int matched = 0;
                 foreach (System.Text.RegularExpressions.Match m in rx.Matches(text))
                 {
                     if (!ushort.TryParse(m.Groups[1].Value, out ushort id) || id == 0) continue;
+                    matched++;
                     string fam = m.Groups[2].Value.Trim().ToLowerInvariant();
-                    string name = m.Groups[3].Value.Trim();
+                    string name = m.Groups[3].Value.Replace("\\n", " ").Trim();
+                    byte playerLimit = byte.TryParse(m.Groups[4].Value, out byte pl) && pl > 0 ? pl : (byte)8;
+                    string fileName = m.Groups[5].Value.Trim();
+                    uint minPoints = uint.TryParse(m.Groups[6].Value, out uint mp) ? mp : 0u;
+                    bool selectable = m.Groups[7].Value != "0";
+                    bool requiresItemField = m.Groups[8].Value != "0";
+
                     if (fam == "pve")
                     {
-                        parsedPve.Add((id, string.IsNullOrEmpty(name) ? $"探险关卡 #{id}" : $"{name} (#{id})"));
+                        parsedPve.Add(new MapCatalogEntry
+                        {
+                            MapId = id,
+                            Name = string.IsNullOrEmpty(name) ? $"探险关卡 #{id}" : $"{name} (#{id})",
+                            Family = "pve",
+                            FileName = fileName,
+                            PlayerLimit = playerLimit,
+                            MinPoints = minPoints,
+                            Selectable = selectable,
+                            RequiresItemField = requiresItemField,
+                            IsAdventure = true
+                        });
                     }
                     else if (MapsById.TryGetValue(id, out var existing))
                     {
                         existing.Family = fam;
+                        existing.FileName = fileName;
+                        existing.PlayerLimit = playerLimit;
+                        existing.MinPoints = minPoints;
+                        existing.Selectable = selectable;
+                        existing.RequiresItemField = requiresItemField;
+                        if (string.IsNullOrEmpty(existing.Name) && !string.IsNullOrEmpty(name))
+                            existing.Name = name;
                     }
                     else
                     {
-                        AddMap(id, string.IsNullOrEmpty(name) ? $"地图#{id}" : name, true, fam);
+                        AddMap(id, string.IsNullOrEmpty(name) ? $"地图#{id}" : name, true, fam, playerLimit, minPoints, selectable, requiresItemField, fileName);
                     }
                 }
                 if (parsedPve.Count > 0)
@@ -333,11 +485,11 @@ namespace Qqtang.Core.State
                     AdventureMaps.Clear();
                     foreach (var p in parsedPve)
                     {
-                        var entry = new MapCatalogEntry { MapId = p.id, Name = p.name, Family = "pve", IsAdventure = true };
-                        AdventureMaps.Add(entry);
-                        MapsById[p.id] = entry;
+                        AdventureMaps.Add(p);
+                        MapsById[p.MapId] = p;
                     }
                 }
+                if (matched > 50) _mapDescLoaded = true;
             }
             catch { }
         }

@@ -125,7 +125,7 @@ namespace Qqtang.Core.Network
             var localEp = (IPEndPoint)_udp.Client.LocalEndPoint;
             var advertised = new LegacyUdpEndpoint
             {
-                IPv4 = new byte[] { 127, 0, 0, 1 },
+                IPv4 = ResolveAdvertisedIPv4(),
                 Port = (ushort)localEp.Port
             };
             uint pktNum = (uint)Interlocked.Increment(ref _udpPacketNumber);
@@ -133,10 +133,37 @@ namespace Qqtang.Core.Network
             await _udp.SendAsync(dgram, dgram.Length, _udpServerEndPoint).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// QQTPPP Type-1 rendezvous advertises the client's local interface endpoint. Use the IPv4 address of the
+        /// interface that actually carries the game TCP connection (loopback for a local server, the LAN address
+        /// for a remote one) instead of a hard-coded 127.0.0.1.
+        /// </summary>
+        private byte[] ResolveAdvertisedIPv4()
+        {
+            try
+            {
+                if (_tcp?.Client?.LocalEndPoint is IPEndPoint tcpLocal)
+                {
+                    IPAddress address = tcpLocal.Address;
+                    if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+                    if (address.AddressFamily == AddressFamily.InterNetwork && !address.Equals(IPAddress.Any))
+                        return address.GetAddressBytes();
+                }
+            }
+            catch (ObjectDisposedException) { }
+            catch (SocketException) { }
+            return new byte[] { 127, 0, 0, 1 };
+        }
+
+        /// <summary>Round-trip time of the last HELLO keep-alive in milliseconds (-1 until measured). Read-only UI telemetry.</summary>
+        public int LastHelloRttMs { get; private set; } = -1;
+
         public async Task SendHelloAsync(CancellationToken ct = default)
         {
             byte[] payload = GameRequestBuilder.BuildHelloPayload(Uin, NextClientTime());
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             await SendRequestAsync(GameCommands.Hello, 2, SectionId, payload, ct).ConfigureAwait(false);
+            LastHelloRttMs = (int)Math.Min(int.MaxValue, watch.ElapsedMilliseconds);
         }
 
         public async Task<RoomListResponseData> RefreshRoomListAsync(byte gameType = 0, byte gameMode = 0, CancellationToken ct = default)
@@ -174,7 +201,15 @@ namespace Qqtang.Core.Network
         public async Task SelectMapAsync(ushort roomId, ushort mapId, RoomGameType gameType = RoomGameType.CompetitiveNoItem, CancellationToken ct = default)
         {
             byte[] payload = GameRequestBuilder.BuildModifyRoomInfoPayload(Uin, NextClientTime(), mapId, gameType);
-            DecodedLocalPacket reply = await SendRequestAsync(GameCommands.ModifyRoomInfo, 3, roomId, payload, ct).ConfigureAwait(false);
+            DecodedLocalPacket reply;
+            try
+            {
+                reply = await SendRequestAsync(GameCommands.ModifyRoomInfo, 3, roomId, payload, ct, timeoutMs: 3500).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new InvalidOperationException($"服务端拒绝了地图 #{mapId}（请检查积分、房间人数或道具场模式要求）");
+            }
             var r = new BigEndianReader(reply.Payload);
             ushort res = r.ReadUInt16();
             if (res != 0) throw new InvalidOperationException($"SelectMap failed: result={res}");
@@ -222,7 +257,7 @@ namespace Qqtang.Core.Network
                 // Non-zero mode (1) + 4-byte logical address + 2-byte port tells server/AI native peer is ready.
                 var ep = ObservedUdpEndpoint.IPv4 != null && ObservedUdpEndpoint.Port != 0
                     ? ObservedUdpEndpoint
-                    : new LegacyUdpEndpoint { IPv4 = new byte[] { 127, 0, 0, 1 }, Port = (ushort)((IPEndPoint)_udp.Client.LocalEndPoint).Port };
+                    : new LegacyUdpEndpoint { IPv4 = ResolveAdvertisedIPv4(), Port = (ushort)((IPEndPoint)_udp.Client.LocalEndPoint).Port };
                 info = new byte[7];
                 info[0] = 1;
                 Buffer.BlockCopy(ep.IPv4, 0, info, 1, 4);
@@ -805,16 +840,31 @@ namespace Qqtang.Core.Network
 
             if (_udp != null && _udpServerEndPoint != null)
             {
-                var batch = new GameplayBatch
+                var entry = new GameplayBatchEntry { Index = ++_battleBatchIndex, Package = pkg };
+                byte[] encrypted;
+                lock (_redundancyLock)
                 {
-                    GameId = gameId,
-                    FirstIndex = 0,
-                    Entries = new List<GameplayBatchEntry>
+                    if (_redundancyGameId != gameId)
                     {
-                        new GameplayBatchEntry { Index = ++_battleBatchIndex, Package = pkg }
+                        _redundantEntries.Clear();
+                        _redundancyGameId = gameId;
                     }
-                };
-                byte[] encrypted = batch.EncodeEncrypted();
+                    var batch = new GameplayBatch { GameId = gameId, FirstIndex = 0 };
+                    // Oldest repeats first, then the new package: receivers apply each message once by its sequence.
+                    for (int i = 0; i < _redundantEntries.Count; i++)
+                    {
+                        batch.Entries.Add(_redundantEntries[i].Entry);
+                        _redundantEntries[i] = (_redundantEntries[i].Entry, _redundantEntries[i].RepeatsLeft - 1);
+                    }
+                    _redundantEntries.RemoveAll(e => e.RepeatsLeft <= 0);
+                    batch.Entries.Add(entry);
+                    if (ContainsKeyEvent(pkg))
+                    {
+                        _redundantEntries.Add((entry, RedundantRepeatsPerKeyPackage));
+                        while (_redundantEntries.Count > MaxRedundantKeyPackages) _redundantEntries.RemoveAt(0);
+                    }
+                    encrypted = batch.EncodeEncrypted();
+                }
                 uint pktNum = (uint)Interlocked.Increment(ref _udpPacketNumber);
                 byte[] dgram = QqtPppUdpCodec.EncodeMulticast(pktNum, PlayerId, Uin, peers, encrypted);
                 await _udp.SendAsync(dgram, dgram.Length, _udpServerEndPoint).ConfigureAwait(false);
@@ -832,11 +882,42 @@ namespace Qqtang.Core.Network
             }
         }
 
+        /// <summary>
+        /// UDP loss tolerance inside the native QQTPPP Type-2 vector: every package carrying a non-movement scene
+        /// event (bubble placement, explosion, hit, rescue/kill, pickup, item use ...) is repeated, with its original
+        /// batch index and message sequences, in the next two datagrams. PLAYER_MOVE needs no repeats because the
+        /// 150 ms heartbeat re-states the complete path. Receivers drop already-applied sequences
+        /// (<see cref="PeerMessageDeduplicator"/>). The TCP 0x0065 mirror is server accounting only and never repeats.
+        /// </summary>
+        public const int RedundantRepeatsPerKeyPackage = 2;
+        public const int MaxRedundantKeyPackages = 3;
+
+        private readonly object _redundancyLock = new object();
+        private readonly List<(GameplayBatchEntry Entry, int RepeatsLeft)> _redundantEntries = new List<(GameplayBatchEntry, int)>();
+        private uint _redundancyGameId;
+
+        private static bool ContainsKeyEvent(GameplayDataPackage pkg)
+        {
+            foreach (var m in pkg.Messages)
+                if (m.DataId != GameEventSchemas.PlayerMove) return true;
+            return false;
+        }
+
+        /// <summary>Drops the redundancy window, e.g. when a match ends, so no late repeats reach the next match.</summary>
+        public void ResetGameplayRedundancy()
+        {
+            lock (_redundancyLock)
+            {
+                _redundantEntries.Clear();
+                _redundancyGameId = 0;
+            }
+        }
+
         public bool TryDequeueTcpPacket(out DecodedLocalPacket packet) => _incomingTcp.TryDequeue(out packet);
         public bool TryDequeueUdpBatch(out GameplayBatch batch) => _incomingUdpBatches.TryDequeue(out batch);
         public bool TryDequeueDiagnostic(out string msg) => _diagnostics.TryDequeue(out msg);
 
-        private async Task<DecodedLocalPacket> SendRequestAsync(ushort command, ushort route, ushort sectionId, byte[] payload, CancellationToken ct)
+        private async Task<DecodedLocalPacket> SendRequestAsync(ushort command, ushort route, ushort sectionId, byte[] payload, CancellationToken ct, int timeoutMs = 10000)
         {
             var tcs = new TaskCompletionSource<DecodedLocalPacket>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pendingResponses[command] = tcs;
@@ -845,7 +926,7 @@ namespace Qqtang.Core.Network
                 await SendOneWayAsync(command, route, sectionId, payload, ct).ConfigureAwait(false);
                 using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+                    timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
                     using (timeoutCts.Token.Register(() => tcs.TrySetCanceled()))
                     {
                         return await tcs.Task.ConfigureAwait(false);

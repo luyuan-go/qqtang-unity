@@ -29,6 +29,8 @@ namespace Qqtang.UnityClient
         private int _height;
         private CellCollision[] _lastCellStates;
         private uint[] _lastCellElementIds;
+        private bool[] _lastCellRetiring;
+        private SpriteRenderer[] _retiringRenderers;
         private GameObject[] _cellSceneObjects;
         private readonly List<CanopyEntry> _canopies = new List<CanopyEntry>();
 
@@ -91,6 +93,9 @@ namespace Qqtang.UnityClient
             public float CurrPosX, CurrPosY;
             public bool PosInitialized;
             public float WalkCycleTime;
+            // Zero-GC nameplate: rebuilt only when the displayed HP / local flag actually changes.
+            public int NameplateHp = int.MinValue;
+            public int NameplateMaxHp = int.MinValue;
         }
 
         private sealed class BossVisual
@@ -208,6 +213,8 @@ namespace Qqtang.UnityClient
             _height = sim.Map.Height;
             _lastCellStates = new CellCollision[_width * _height];
             _lastCellElementIds = new uint[_width * _height];
+            _lastCellRetiring = new bool[_width * _height];
+            _retiringRenderers = new SpriteRenderer[_width * _height];
             _cellSceneObjects = new GameObject[_width * _height];
             _lastSimElapsedMs = uint.MaxValue;
 
@@ -639,21 +646,42 @@ namespace Qqtang.UnityClient
             _lastSimElapsedMs = sim.ElapsedMs;
             float alpha = Mathf.Clamp01(interpAlpha);
 
-            // 1. Sync destroyed or pushed blocks with shatter particles
+            // 1. Sync destroyed or pushed blocks with shatter particles.
+            //    A destroyed element keeps colliding for the native 500 ms CMapElem state-2 countdown: the break
+            //    starts visually at once and the sprite fades out until the cell actually retires.
             for (int i = 0; i < _lastCellStates.Length; i++)
             {
+                uint retireAt = sim.Map.Cells[i].RetireAtMs;
+                bool retiring = retireAt != 0;
+                if (retiring && !_lastCellRetiring[i])
+                {
+                    _lastCellRetiring[i] = true;
+                    SpawnShatterSparks(CellCenterWorld(i / _width, i % _width), new Color(0.95f, 0.80f, 0.40f), 7);
+                    _retiringRenderers[i] = _cellSceneObjects[i] != null ? _cellSceneObjects[i].GetComponentInChildren<SpriteRenderer>() : null;
+                }
+                if (retiring && _retiringRenderers[i] != null)
+                {
+                    float remain = retireAt > sim.ElapsedMs ? (retireAt - sim.ElapsedMs) / (float)Rule1BattleSimulation.MapDestructionMs : 0f;
+                    Color fade = _retiringRenderers[i].color;
+                    fade.a = Mathf.Clamp01(remain);
+                    _retiringRenderers[i].color = fade;
+                }
+
                 CellCollision curCol = sim.Map.Cells[i].Collision;
                 uint curElemId = sim.Map.Cells[i].MapElementId;
                 if (_lastCellStates[i] != curCol || _lastCellElementIds[i] != curElemId)
                 {
                     int r = i / _width, c = i % _width;
                     bool wasBreakable = _lastCellStates[i] == CellCollision.Breakable;
+                    bool alreadyShattered = _lastCellRetiring[i];
                     _lastCellStates[i] = curCol;
                     _lastCellElementIds[i] = curElemId;
+                    _lastCellRetiring[i] = retiring;
+                    _retiringRenderers[i] = null;
 
                     if (_cellSceneObjects[i] != null && curCol == CellCollision.Open)
                     {
-                        if (wasBreakable)
+                        if (wasBreakable && !alreadyShattered)
                             SpawnShatterSparks(CellCenterWorld(r, c), new Color(0.95f, 0.80f, 0.40f), 7);
                         Destroy(_cellSceneObjects[i]);
                         _cellSceneObjects[i] = null;
@@ -700,28 +728,32 @@ namespace Qqtang.UnityClient
                 }
                 vis.Root.SetActive(true);
 
+                // Remote actors render their native path position plus the fading correction offset
+                // (Core BlendRemoteCorrection); the local actor's offset is always zero.
+                float renderX = actor.PosX + actor.VisualOffsetX;
+                float renderY = actor.PosY + actor.VisualOffsetY;
                 if (!vis.PosInitialized)
                 {
-                    vis.PrevPosX = vis.CurrPosX = actor.PosX;
-                    vis.PrevPosY = vis.CurrPosY = actor.PosY;
+                    vis.PrevPosX = vis.CurrPosX = renderX;
+                    vis.PrevPosY = vis.CurrPosY = renderY;
                     vis.PosInitialized = true;
                 }
                 else if (simAdvanced)
                 {
-                    float dx = actor.PosX - vis.CurrPosX;
-                    float dy = actor.PosY - vis.CurrPosY;
+                    float dx = renderX - vis.CurrPosX;
+                    float dy = renderY - vis.CurrPosY;
                     if (dx * dx + dy * dy > 60f * 60f)
                     {
                         // Snap on respawn/teleport
-                        vis.PrevPosX = vis.CurrPosX = actor.PosX;
-                        vis.PrevPosY = vis.CurrPosY = actor.PosY;
+                        vis.PrevPosX = vis.CurrPosX = renderX;
+                        vis.PrevPosY = vis.CurrPosY = renderY;
                     }
                     else
                     {
                         vis.PrevPosX = vis.CurrPosX;
                         vis.PrevPosY = vis.CurrPosY;
-                        vis.CurrPosX = actor.PosX;
-                        vis.CurrPosY = actor.PosY;
+                        vis.CurrPosX = renderX;
+                        vis.CurrPosY = renderY;
                     }
                 }
 
@@ -825,15 +857,15 @@ namespace Qqtang.UnityClient
                 else vis.Body.color = Color.white;
 
                 // Nameplate text & ordering
-                if (vis.Nameplate != null)
+                if (vis.Nameplate != null && (vis.NameplateHp != actor.NativeHitPoints || vis.NameplateMaxHp != actor.MaxNativeHitPoints))
                 {
+                    // Rebuilt only when the displayed durability changes: no per-frame string allocation.
+                    vis.NameplateHp = actor.NativeHitPoints;
+                    vis.NameplateMaxHp = actor.MaxNativeHitPoints;
                     string hpStr = actor.MaxNativeHitPoints > 0 ? $" [{actor.NativeHitPoints}/{actor.MaxNativeHitPoints}]" : string.Empty;
                     string tag = actor.IsLocal ? $"★P{actor.PlayerId}{hpStr}" : $"P{actor.PlayerId}{hpStr}";
-                    if (vis.Nameplate.text != tag)
-                    {
-                        vis.Nameplate.text = tag;
-                        if (vis.NameplateShadow != null) vis.NameplateShadow.text = tag;
-                    }
+                    vis.Nameplate.text = tag;
+                    if (vis.NameplateShadow != null) vis.NameplateShadow.text = tag;
                     var mr = vis.Nameplate.GetComponent<MeshRenderer>();
                     if (mr != null) mr.sortingOrder = 9550;
                     if (vis.NameplateShadow != null)

@@ -71,12 +71,36 @@ namespace Qqtang.UnityClient
         private bool _isOfflineSolo;
         private bool _adventureDoorwaySent;
         private ushort _activeBattleMapId = 201;
-        private float _simAccumulatorMs;
         private float _helloTimer;
         private float _lobbyPollTimer;
 
+        // Battle clock: the scene clock is anchored to GAME_BEGIN receipt on a monotonic wall clock, so focus loss,
+        // frame hitches or arena loading never shift this client's shared scene clock against its peers.
+        private readonly System.Diagnostics.Stopwatch _battleClock = new System.Diagnostics.Stopwatch();
+        /// <summary>Fixed simulation update (the native FUN_005cf9b8 0x19 ms movement quantum).</summary>
+        private const uint BattleFixedStepMs = 25;
+        /// <summary>Catch-up cap per rendered frame; a longer stall is caught up over the following frames.</summary>
+        private const int MaxBattleStepsPerFrame = 8;
+        /// <summary>Upper bound for frame-time driven (non-simulation) effects.</summary>
+        private const float MaxFrameDeltaSeconds = 0.1f;
+        private long _battleClockLagMs;
+
+        // Original-style 4-way input: the most recently pressed held direction wins, releasing it falls back.
+        private readonly List<BattleDirection> _moveKeyStack = new List<BattleDirection>(4);
+        private bool _bombPressPending;
+
+        // Exactly-once application of QQTPPP messages (the sender repeats recent key packages for loss tolerance).
+        private readonly PeerMessageDeduplicator _peerDedupe = new PeerMessageDeduplicator();
+        private readonly List<(uint schemaId, byte[] body)> _framePeerEvents = new List<(uint, byte[])>();
+        private readonly List<(ushort schemaId, byte[] body)> _frameTcpEvents = new List<(ushort, byte[])>();
+        private bool _battleTrafficClosed = true;
+
         private void Awake()
         {
+            // Two local clients side by side must both keep simulating and sending while unfocused.
+            Application.runInBackground = true;
+            Application.targetFrameRate = 60;
+
             _session = new QqtangSessionClient();
             _store = new ClientStateStore();
             _catalogs = new StaticCatalogs();
@@ -183,6 +207,9 @@ namespace Qqtang.UnityClient
             _store.OnNextMapStageReceived += StartBattle;
             _store.OnGameOverReceived += over =>
             {
+                // No gameplay packet may follow the authoritative GAME_OVER (server: room_fast_packet_rejected).
+                CloseBattleTraffic();
+                if (_sim != null) _sim.ApplyRemoteMessage(0, GameEventSchemas.NotifyGameOver, Array.Empty<byte>());
                 PlaySettlementAudio(over, _store.PlayerId);
                 SetScreen(ClientScreenState.Settlement);
                 _battleView.ShowSettlement(over, isOfflineSolo: false);
@@ -263,13 +290,13 @@ namespace Qqtang.UnityClient
 
             if (_toastTimer > 0f)
             {
-                _toastTimer -= Time.deltaTime;
+                _toastTimer -= Mathf.Min(Time.deltaTime, MaxFrameDeltaSeconds);
                 if (_toastTimer <= 0f) _toastPanel.gameObject.SetActive(false);
             }
 
             if (_session.IsConnected && _screen != ClientScreenState.Login)
             {
-                _helloTimer += Time.deltaTime;
+                _helloTimer += Mathf.Min(Time.deltaTime, MaxFrameDeltaSeconds);
                 if (_helloTimer >= 15f)
                 {
                     _helloTimer = 0f;
@@ -278,7 +305,7 @@ namespace Qqtang.UnityClient
 
                 if (_screen == ClientScreenState.MainShell && _activeTab == MainTab.Lobby)
                 {
-                    _lobbyPollTimer += Time.deltaTime;
+                    _lobbyPollTimer += Mathf.Min(Time.deltaTime, MaxFrameDeltaSeconds);
                     if (_lobbyPollTimer >= 6f)
                     {
                         _lobbyPollTimer = 0f;
@@ -290,6 +317,7 @@ namespace Qqtang.UnityClient
             // Detect unexpected server disconnect in online screens -> cleanly return to Login
             if (!_isOfflineSolo && _screen != ClientScreenState.Login && !_session.IsConnected)
             {
+                CloseBattleTraffic();
                 _store.ResetAll();
                 _sim = null;
                 SetScreen(ClientScreenState.Login);
@@ -345,11 +373,34 @@ namespace Qqtang.UnityClient
                 {
                     foreach (var entry in batch.Entries)
                     {
+                        if (entry.Package == null || entry.Package.GameId != _sim.GameId) continue;
                         foreach (var msg in entry.Package.Messages)
-                            _sim.ApplyRemoteMessage(entry.Package.PlayerId, msg.DataId, msg.Data);
+                        {
+                            if (_peerDedupe.TryAccept(entry.Package.PlayerId, msg.Sequence))
+                                _sim.ApplyRemoteMessage(entry.Package.PlayerId, msg.DataId, msg.Data);
+                        }
                     }
                 }
             }
+        }
+
+        private void ResetBattleInputAndTraffic()
+        {
+            _moveKeyStack.Clear();
+            _bombPressPending = false;
+            _battleClockLagMs = 0;
+            _peerDedupe.Reset();
+            _framePeerEvents.Clear();
+            _frameTcpEvents.Clear();
+            _session?.ResetGameplayRedundancy();
+        }
+
+        private void CloseBattleTraffic()
+        {
+            _battleTrafficClosed = true;
+            _framePeerEvents.Clear();
+            _frameTcpEvents.Clear();
+            _session?.ResetGameplayRedundancy();
         }
 
         private void StepBattleFrame()
@@ -360,11 +411,16 @@ namespace Qqtang.UnityClient
                 _battleView.ToggleBattleChat();
 
             bool blockControls = _battleView.IsPauseOpen || _battleView.IsChatInputFocused;
-            BattleDirection kbMove = blockControls ? BattleDirection.None : ReadMoveInput();
+            UpdateMoveKeyStack(blockControls);
+            BattleDirection kbMove = _moveKeyStack.Count > 0 ? _moveKeyStack[_moveKeyStack.Count - 1] : BattleDirection.None;
             BattleDirection touchMove = blockControls ? BattleDirection.None : _battleView.TouchControls.ActiveDirection;
             BattleDirection moveInput = kbMove != BattleDirection.None ? kbMove : touchMove;
             bool touchBomb = !blockControls && _battleView.TouchControls.ConsumeBombPressed();
-            bool bombPressed = !blockControls && (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.J) || touchBomb);
+            // A press is latched until the next simulation update consumes it, so a key-down landing in a frame
+            // without a fixed step is never swallowed. Several presses inside one update collapse to one, like the
+            // native per-frame key sample.
+            if (!blockControls && (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.J) || touchBomb))
+                _bombPressPending = true;
 
             if (!blockControls)
             {
@@ -379,33 +435,35 @@ namespace Qqtang.UnityClient
                 if (Input.GetKeyDown(KeyCode.E)) TriggerBattleEmotion(1);
             }
 
-            _simAccumulatorMs += Time.deltaTime * 1000f;
-            const uint fixedStepMs = 25;
-            bool bombQueued = bombPressed;
-            while (_simAccumulatorMs >= fixedStepMs)
+            // Arbitrator relays (e.g. 0x0FAC -> 0x0FAD, bun get/put) produced while applying this frame's network
+            // messages must reach the outbox before the next Step starts a fresh one.
+            CollectSimOutgoing();
+
+            // Wall-clock anchored fixed step: the scene clock never drifts with deltaTime clamps or hitches; a stall is
+            // caught up at most MaxBattleStepsPerFrame updates per rendered frame.
+            long targetMs = _battleClock.ElapsedMilliseconds;
+            int steps = 0;
+            while (_sim.ElapsedMs + BattleFixedStepMs <= targetMs && steps < MaxBattleStepsPerFrame)
             {
-                _simAccumulatorMs -= fixedStepMs;
+                steps++;
                 if (_isOfflineSolo)
                 {
                     foreach (var entry in _offlineBots)
                     {
                         var (bMove, bBomb) = entry.bot.Decide(_sim);
-                        _sim.StepOfflineBot(entry.playerId, fixedStepMs, bMove, bBomb);
+                        _sim.StepOfflineBot(entry.playerId, BattleFixedStepMs, bMove, bBomb);
                     }
                 }
-                _sim.Step(fixedStepMs, moveInput, bombQueued);
+                bool placeBomb = _bombPressPending;
+                _bombPressPending = false;
+                _sim.Step(BattleFixedStepMs, moveInput, placeBomb);
+                CollectSimOutgoing();
+                PlayBattleAudioCues(_sim.ConsumeAudioCues());
 
-                PlayBattleAudioCues(_sim.StepAudioCues);
-
-                bombQueued = false;
-                if (!_isOfflineSolo)
+                if (!_isOfflineSolo && _store.GameType == RoomGameType.Adventure && _sim.AdventureDoorwayTriggered && !_adventureDoorwaySent)
                 {
-                    FlushOutgoingBattleEvents();
-                    if (_store.GameType == RoomGameType.Adventure && _sim.AdventureDoorwayTriggered && !_adventureDoorwaySent)
-                    {
-                        _adventureDoorwaySent = true;
-                        RequestAdventureNextMap();
-                    }
+                    _adventureDoorwaySent = true;
+                    RequestAdventureNextMap();
                 }
 
                 if (_isOfflineSolo && _sim.IsFinished && _sim.OfflineSettlement != null)
@@ -415,15 +473,54 @@ namespace Qqtang.UnityClient
                     _battleView.ShowSettlement(_sim.OfflineSettlement, isOfflineSolo: true);
                     return;
                 }
+                if (_sim.IsFinished) break;
             }
+            _battleClockLagMs = Math.Max(0L, targetMs - _sim.ElapsedMs);
+            // One QQTPPP datagram per rendered frame carries every event produced by this frame's updates
+            // (offline matches and closed battles discard the outbox inside FlushOutgoingBattleEvents).
+            FlushOutgoingBattleEvents();
 
             var activePet = !_isOfflineSolo ? _store.Pets.Find(p => p.IsActive) : null;
             _arenaView.HasActivePet = activePet != null;
             _arenaView.ActivePetTypeId = activePet != null ? activePet.PetTypeId : 0u;
             _arenaView.LocalBubbleStyleId = ResolveEquippedBubbleStyleId();
-            float interpAlpha = Mathf.Clamp01(_simAccumulatorMs / fixedStepMs);
+            float interpAlpha = Mathf.Clamp01((float)Math.Min(_battleClockLagMs, BattleFixedStepMs) / BattleFixedStepMs);
             _arenaView.SyncView(_sim, interpAlpha);
             _battleView.UpdateHud(_sim, _activeBattleMapId);
+        }
+
+        /// <summary>
+        /// Native-style last-pressed direction stack (WASD and arrow keys share it): a newly pressed direction takes
+        /// over immediately, releasing it falls back to the still-held previous direction.
+        /// </summary>
+        private void UpdateMoveKeyStack(bool blockControls)
+        {
+            if (blockControls)
+            {
+                _moveKeyStack.Clear();
+                return;
+            }
+            TrackDirectionKey(BattleDirection.Up, KeyCode.W, KeyCode.UpArrow);
+            TrackDirectionKey(BattleDirection.Down, KeyCode.S, KeyCode.DownArrow);
+            TrackDirectionKey(BattleDirection.Left, KeyCode.A, KeyCode.LeftArrow);
+            TrackDirectionKey(BattleDirection.Right, KeyCode.D, KeyCode.RightArrow);
+        }
+
+        private void TrackDirectionKey(BattleDirection dir, KeyCode primary, KeyCode secondary)
+        {
+            bool held = Input.GetKey(primary) || Input.GetKey(secondary);
+            bool pressed = Input.GetKeyDown(primary) || Input.GetKeyDown(secondary);
+            int index = _moveKeyStack.IndexOf(dir);
+            if (!held)
+            {
+                if (index >= 0) _moveKeyStack.RemoveAt(index);
+                return;
+            }
+            if (pressed || index < 0)
+            {
+                if (index >= 0) _moveKeyStack.RemoveAt(index);
+                _moveKeyStack.Add(dir);
+            }
         }
 
         private uint ResolveEquippedBubbleStyleId()
@@ -455,34 +552,55 @@ namespace Qqtang.UnityClient
             if ((cues & BattleAudioCue.Wave) != 0) _audio.PlaySfx("wave", 0.65f);
         }
 
-        private static BattleDirection ReadMoveInput()
+        /// <summary>Moves the simulation's pending wire events into this frame's outbox exactly once.</summary>
+        private void CollectSimOutgoing()
         {
-            if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) return BattleDirection.Up;
-            if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) return BattleDirection.Down;
-            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) return BattleDirection.Left;
-            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) return BattleDirection.Right;
-            return BattleDirection.None;
+            if (_sim == null) return;
+            if (_sim.OutgoingPeerEvents.Count > 0)
+            {
+                _framePeerEvents.AddRange(_sim.OutgoingPeerEvents);
+                _sim.OutgoingPeerEvents.Clear();
+            }
+            if (_sim.OutgoingTcpEvents.Count > 0)
+            {
+                _frameTcpEvents.AddRange(_sim.OutgoingTcpEvents);
+                _sim.OutgoingTcpEvents.Clear();
+            }
         }
+
+        private bool CanSendBattleTraffic() =>
+            !_isOfflineSolo && !_battleTrafficClosed && _sim != null && _screen == ClientScreenState.Battle &&
+            _session.IsConnected && _store.InRoom;
 
         private void FlushOutgoingBattleEvents()
         {
-            if (_sim.OutgoingPeerEvents.Count > 0 && _battlePeers.Count > 0)
+            CollectSimOutgoing();
+            if (!CanSendBattleTraffic())
             {
-                var copy = new List<(uint, byte[])>(_sim.OutgoingPeerEvents);
+                _framePeerEvents.Clear();
+                _frameTcpEvents.Clear();
+                return;
+            }
+            if (_framePeerEvents.Count > 0 && _battlePeers.Count > 0)
+            {
+                var copy = new List<(uint, byte[])>(_framePeerEvents);
                 bool mirrorTcp = false;
                 foreach (var ev in copy)
                     if (ev.Item1 != GameEventSchemas.PlayerMove) { mirrorTcp = true; break; }
                 _ = _session.SendPeerGameplayAsync(_sim.GameId, _sim.ElapsedMs, _battlePeers, copy, mirrorTcp);
             }
-            if (_sim.OutgoingTcpEvents.Count > 0)
-            {
-                foreach (var ev in _sim.OutgoingTcpEvents)
-                    _ = _session.SendGameEventTcpAsync(_store.RoomId, ev.schemaId, ev.body);
-            }
+            for (int i = 0; i < _frameTcpEvents.Count; i++)
+                _ = _session.SendGameEventTcpAsync(_store.RoomId, _frameTcpEvents[i].schemaId, _frameTcpEvents[i].body);
+            _framePeerEvents.Clear();
+            _frameTcpEvents.Clear();
         }
 
         private void StartBattle(GameBeginData begin)
         {
+            // Anchor the shared scene clock at GAME_BEGIN receipt, before map parsing and arena construction.
+            _battleClock.Restart();
+            ResetBattleInputAndTraffic();
+            _battleTrafficClosed = false;
             _isOfflineSolo = false;
             _adventureDoorwaySent = false;
             _offlineBots.Clear();
@@ -502,7 +620,6 @@ namespace Qqtang.UnityClient
             _sim.Initialize(begin, map, _session.PlayerId, freeRule);
             foreach (var m in _store.RoomMembers)
                 _sim.RegisterParticipantUin(m.Uin, m.PlayerId);
-            _simAccumulatorMs = 0f;
 
             _arenaView.BuildArena(_sim);
             SetScreen(ClientScreenState.Battle);
@@ -512,6 +629,7 @@ namespace Qqtang.UnityClient
         public void StartOfflineSoloMatch(byte playerRoleId, int botCount, OfflinePracticeMode mode = OfflinePracticeMode.Classic, ushort mapId = 201)
         {
             _audio.PlaySfx("ui-click", 0.6f);
+            _battleClock.Restart();
             _isOfflineSolo = true;
             _battlePeers.Clear();
             _offlineBots.Clear();
@@ -553,7 +671,8 @@ namespace Qqtang.UnityClient
             _sim = new Rule1BattleSimulation { IsOfflineSoloMode = true };
             _sim.Initialize(begin, map, localPlayerId: 1, usesFreeRule: false);
             _sim.ConfigureOfflineScenario(mode);
-            _simAccumulatorMs = 0f;
+            ResetBattleInputAndTraffic();
+            _battleTrafficClosed = true;
 
             _arenaView.BuildArena(_sim);
             SetScreen(ClientScreenState.Battle);
@@ -610,7 +729,8 @@ namespace Qqtang.UnityClient
             {
                 string fileName = null;
                 if (_mapFileById != null && _mapFileById.TryGetValue(mapId, out var mapped)) fileName = mapped;
-                else if (mapId == 201) fileName = "town01.map";
+                else if (mapId <= ushort.MaxValue && _catalogs.MapsById.TryGetValue((ushort)mapId, out var entry) && !string.IsNullOrEmpty(entry.FileName)) fileName = entry.FileName;
+                else if (mapId == 201) fileName = "town01_4.map";
                 if (!string.IsNullOrEmpty(fileName))
                 {
                     string full = Path.Combine(localMapsDir, fileName);
@@ -714,6 +834,7 @@ namespace Qqtang.UnityClient
                 SetScreen(ClientScreenState.Login);
                 return;
             }
+            CloseBattleTraffic();
             _store.ExitBattleToRoom();
             SetScreen(_store.InRoom ? ClientScreenState.Room : ClientScreenState.MainShell);
         }
@@ -785,7 +906,13 @@ namespace Qqtang.UnityClient
                 var enter = await _session.EnterRoomAsync(rid, _session.RoleId, password);
                 _store.ApplyEnterRoom(enter, name);
                 if (gameType == RoomGameType.CompetitiveNoItem || gameType == RoomGameType.CompetitiveItem)
-                    await _session.SelectMapAsync(rid, 201, gameType);
+                {
+                    uint myPoints = _store.GameInfo != null ? _store.GameInfo.Point : 0u;
+                    bool hasVip = _store.HasActiveItem(StaticCatalogs.VipCardItemId);
+                    ushort defaultMap = _catalogs.GetDefaultMapIdForRoomType(gameType, myPoints, hasVip);
+                    await _session.SelectMapAsync(rid, defaultMap, gameType);
+                    _store.ApplyLocalMapSelected(defaultMap);
+                }
                 SetScreen(ClientScreenState.Room);
             });
         }
@@ -830,6 +957,7 @@ namespace Qqtang.UnityClient
                 SetScreen(ClientScreenState.Login);
                 return;
             }
+            CloseBattleTraffic();
             await RunSafeAsync(async () =>
             {
                 if (_store.InRoom) await _session.LeaveRoomAsync(_store.RoomId);
@@ -843,8 +971,17 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
+                uint myPoints = _store.GameInfo != null ? _store.GameInfo.Point : 0u;
+                bool hasVip = _store.HasActiveItem(StaticCatalogs.VipCardItemId);
+                if (!_catalogs.ValidateCompetitiveMapSelection(mapId, _store.GameType, _store.RoomMembers.Count, myPoints, hasVip, out string rejectReason))
+                {
+                    ShowToast(rejectReason);
+                    return;
+                }
                 await _session.SelectMapAsync(_store.RoomId, mapId, _store.GameType);
-                ShowToast($"已切换地图: {_catalogs.GetMapName(mapId)}");
+                // Server broadcasts 0x0079 only to peers (excluding room owner), so confirm locally after 0x0078 succeeds.
+                _store.ApplyLocalMapSelected(mapId);
+                ShowToast($"已切换地图: {_catalogs.GetMapName(mapId)} (#{mapId})");
             });
         }
 
@@ -853,6 +990,17 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 await _session.ChangeRoomTypeAsync(_store.RoomId, next);
+                // Server broadcasts 0x0077 only to peers, so confirm locally after 0x0076 succeeds.
+                _store.ApplyLocalRoomTypeChanged(next);
+                if (next == RoomGameType.CompetitiveNoItem || next == RoomGameType.CompetitiveItem)
+                {
+                    uint myPoints = _store.GameInfo != null ? _store.GameInfo.Point : 0u;
+                    bool hasVip = _store.HasActiveItem(StaticCatalogs.VipCardItemId);
+                    ushort defaultMap = _catalogs.GetDefaultMapIdForRoomType(next, myPoints, hasVip);
+                    await _session.SelectMapAsync(_store.RoomId, defaultMap, next);
+                    _store.ApplyLocalMapSelected(defaultMap);
+                }
+                ShowToast($"房间模式已切换为: {LobbyAndNavView.ModeLabel(next)}");
             });
         }
 
@@ -861,6 +1009,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 await _session.ModifyRoomAsync(_store.RoomId, name, flag, password, _store.GameType, true, !string.IsNullOrEmpty(password));
+                _store.ApplyLocalRoomModified(name, flag);
                 ShowToast("房间设置已保存");
             });
         }

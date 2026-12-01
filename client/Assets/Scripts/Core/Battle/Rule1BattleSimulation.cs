@@ -184,10 +184,30 @@ namespace Qqtang.Core.Battle
         public byte MaxNativeHitPoints;
         public uint ActivePreparedPropId;
 
-        // Remote interpolation target
+        // Remote interpolation target (kept for API compatibility; native path playback drives PosX/PosY)
         public int TargetPosX;
         public int TargetPosY;
         public bool HasRemoteTarget;
+
+        // Native bubble pass state (actor +0x350, FUN_005cc7e4 / FUN_005d335c / FUN_005d33ab)
+        public bool NativePassCollisionValid;
+        public GridCell NativePassCollisionCell;
+        public uint NativePassCollisionStartedAt;
+        public uint NativePassCollisionLastAt;
+        public bool NativePassActive;
+        public uint NativePassStartedAt;
+        public uint NativePassDurationMs;
+
+        // Native 005ad322 previous coordinate: DiffGrid handlers (pickup/contact) fire only across a cell boundary.
+        public int PreviousPosX;
+        public int PreviousPosY;
+        public bool CrossedCellThisStep => PreviousPosX / Rule1BattleSimulation.CellSizePixels != PosX / Rule1BattleSimulation.CellSizePixels ||
+                                           PreviousPosY / Rule1BattleSimulation.CellSizePixels != PosY / Rule1BattleSimulation.CellSizePixels;
+
+        // Receiver-side PLAYER_MOVE path playback and render-only correction blending (remote actors)
+        public NativeRemoteMotion RemoteMotion;
+        public float VisualOffsetX;
+        public float VisualOffsetY;
 
         public bool IsInvulnerable(uint nowMs) => nowMs < ShieldActiveUntilMs;
         public bool IsTransformed => TransformationSceneId != 0;
@@ -248,10 +268,14 @@ namespace Qqtang.Core.Battle
         public uint BombId;
         public ushort OwnerId;
         public GridCell Cell;
-        public byte Power;
+        public byte Power; // arm reach in cells (PLAYER_USE_BOMB wire value is reach + 1)
         public uint PlacedAtMs;
         public uint ExplodeAtMs;
+        // Native state 3 (kick flight): the fuse keeps counting but FUN_005df7d0 detonates only after landing.
+        public uint FlightUntilMs;
         public bool RemoteOwned;
+
+        public uint EffectiveExplodeAtMs => FlightUntilMs > ExplodeAtMs ? FlightUntilMs : ExplodeAtMs;
     }
 
     public sealed class ActiveFlame
@@ -259,6 +283,9 @@ namespace Qqtang.Core.Battle
         public GridCell Cell;
         public ushort OwnerId;
         public uint ExpireAtMs;
+        // The native 0x0FA5 hit path runs once at the explosion instant; the remaining
+        // 500 ms is flame-object lifetime, not a repeating damage pulse (server actor_state.go:89).
+        public bool Impacting = true;
     }
 
     public sealed class FieldPickup
@@ -321,7 +348,7 @@ namespace Qqtang.Core.Battle
     /// Pure C# Rule-1 battle simulation aligned with server/internal/game/battleengine.
     /// Produces and consumes exact QQTang wire protocol battle events.
     /// </summary>
-    public sealed class Rule1BattleSimulation
+    public sealed partial class Rule1BattleSimulation
     {
         public const int CellSizePixels = 40;
         public const int ActorHalfSizePixels = 19;
@@ -425,10 +452,55 @@ namespace Qqtang.Core.Battle
         private bool _arbitratorGameOverSent;
         private ulong _deathDropRng = 0x9E3779B97F4A7C15UL;
         private ushort _pushSequence = 1;
-        private BattleDirection _lastSentMoveDir = BattleDirection.None;
-        private bool _lastSentMoving;
-        private uint _lastMoveBroadcastMs;
+        private LocalMoveProducerState _moveProducer;
         private readonly HashSet<(ushort owner, uint placedAt, byte r, byte c)> _seenRemoteBombs = new HashSet<(ushort, uint, byte, byte)>();
+        private readonly Dictionary<ushort, float> _peerClockLeadMs = new Dictionary<ushort, float>();
+        private readonly List<PlayerMoveEntryData> _moveEntryScratch = new List<PlayerMoveEntryData>(1);
+
+        /// <summary>
+        /// Native PLAYER_USE_BOMB "BombID" field is the bubble appearance code, not a running id.
+        /// 0xF20C7FFF is the ordinary bubble used by original 5.2 traces (server competitiveAIDefaultBombAppearance).
+        /// </summary>
+        public uint LocalBombAppearanceId { get; set; } = 0xF20C7FFFu;
+
+        /// <summary>
+        /// A non-arbitrator never commits a bubble explosion itself (0x0FA4 is the elected arbitrator's notification).
+        /// If that notification is lost, the bubble is detonated locally this long after its native fuse elapsed,
+        /// without emitting any wire event, so the scene cannot keep a stuck bubble.
+        /// </summary>
+        public const uint RemoteExplosionFallbackGraceMs = 1000;
+
+        /// <summary>FUN_005f3695 PLAYER_MOVE producer state (server competitiveAIMovementSampleWithIntent).</summary>
+        private struct LocalMoveProducerState
+        {
+            public bool Initialized;
+            public bool Moving;
+            public BattleDirection Direction;
+            public byte Speed;
+            public ushort Sequence;
+            public NativeMovementProjection Path;
+            public uint LastSentAt;
+            public int LastSentX, LastSentY;
+        }
+
+        /// <summary>Local actor snapshot at the start of a fixed step (the native input frame origin).</summary>
+        private struct LocalStepOrigin
+        {
+            public bool Valid;
+            public uint TimeMs;
+            public ActorLifeState State;
+            public MovementStatusKind Status;
+            public uint TransformationSceneId;
+            public int X, Y;
+            public NativeMovementProjection Path;
+            public byte Speed;
+        }
+
+        /// <summary>
+        /// Smoothed estimate of how far a peer's battle clock leads ours (PLAYER_MOVE TimeStamp minus our clock at
+        /// receipt; includes one-way latency). Read-only telemetry for HUD / diagnostics.
+        /// </summary>
+        public bool TryGetPeerClockLeadMs(ushort playerId, out float leadMs) => _peerClockLeadMs.TryGetValue(playerId, out leadMs);
         private readonly HashSet<(ushort schema, ushort playerId, uint time)> _seenBunActions = new HashSet<(ushort, ushort, uint)>();
         private readonly Dictionary<uint, ushort> _uinToPlayerId = new Dictionary<uint, ushort>();
 
@@ -561,6 +633,9 @@ namespace Qqtang.Core.Battle
             }
         }
 
+        /// <summary>Native bomb move animation duration (state 3); the bubble cannot detonate before landing.</summary>
+        public const uint BombFlightMs = 400;
+
         public bool TryKickAdjacentBomb(BattleDirection dir)
         {
             BattleActor local = LocalActor;
@@ -569,22 +644,45 @@ namespace Qqtang.Core.Battle
                 return false;
             var (dr, dc) = DirectionDelta(dir);
             GridCell from = new GridCell(local.CurrentCell.Row + dr, local.CurrentCell.Col + dc);
-            ActiveBomb bomb = Bombs.Find(b => b.Cell.Equals(from));
-            if (bomb == null) return false;
+            return TryKickBombAtCell(local, from, dir);
+        }
 
-            GridCell to = from;
-            while (true)
+        /// <summary>
+        /// movement.go kickBombDestination: probe from eight cells beyond the bubble back toward it and choose the
+        /// farthest cell without a static map element. Dynamic actors and bombs do not participate.
+        /// </summary>
+        private bool TryNativeKickDestination(GridCell source, BattleDirection dir, out GridCell target)
+        {
+            var (dr, dc) = DirectionDelta(dir);
+            target = source;
+            if (dr == 0 && dc == 0) return false;
+            for (int distance = 8; distance >= 1; distance--)
             {
-                GridCell next = new GridCell(to.Row + dr, to.Col + dc);
-                if (!Map.InBounds(next.Row, next.Col)) break;
-                if (Map.GetCell(next.Row, next.Col).Collision != CellCollision.Open) break;
-                if (HasBombAt(next)) break;
-                to = next;
+                var candidate = new GridCell(source.Row + dr * distance, source.Col + dc * distance);
+                if (!Map.InBounds(candidate.Row, candidate.Col)) continue;
+                var tile = Map.Cells[candidate.Row * Map.Width + candidate.Col];
+                if (tile.Collision == CellCollision.Open && !tile.MapElementOccupied && !tile.IsRetiring)
+                {
+                    target = candidate;
+                    return true;
+                }
             }
-            if (to.Equals(from)) return false;
+            return false;
+        }
+
+        private bool TryKickBombAtCell(BattleActor local, GridCell from, BattleDirection dir)
+        {
+            ActiveBomb bomb = null;
+            for (int i = 0; i < Bombs.Count; i++)
+            {
+                if (Bombs[i].Cell.Equals(from)) { bomb = Bombs[i]; break; }
+            }
+            if (bomb == null || !TryNativeKickDestination(from, dir, out GridCell to)) return false;
 
             bomb.Cell = to;
+            bomb.FlightUntilMs = ElapsedMs + BombFlightMs;
             StepAudioCues |= BattleAudioCue.BombKick;
+            if (!local.IsLocal) return true;
             if (NativeRule == 2) // KickBomb native rule speaks PlayerThrowBomb (0x1159)
             {
                 var kick = new KickBombActionData
@@ -739,24 +837,35 @@ namespace Qqtang.Core.Battle
             return true;
         }
 
+        /// <summary>
+        /// Immediate push of the element adjacent to the local actor (explicit API / tests). Ordinary movement
+        /// reaches the same push only after the native 22 px contact counter charges (ChargeMapElementPush).
+        /// </summary>
         public bool TryPushAdjacentMapElement(BattleDirection dir)
         {
             BattleActor local = LocalActor;
             if (local == null || local.State != ActorLifeState.Active || dir == BattleDirection.None) return false;
             var (dr, dc) = DirectionDelta(dir);
             GridCell src = new GridCell(local.CurrentCell.Row + dr, local.CurrentCell.Col + dc);
+            bool panda = TryGetTransformation(local.TransformationSceneId, out var td) && td.CanPushBreakable;
+            if (!IsPushableMapElement(src, panda) || !CanRequestMapElementPush(src, dir, panda)) return false;
+            return TryPushMapElementFrom(local, src, dir, panda);
+        }
+
+        /// <summary>Relocates one pushed element (movement.go relocateMapElement) and emits the native request.</summary>
+        private bool TryPushMapElementFrom(BattleActor actor, GridCell src, BattleDirection dir, bool pandaPredicate)
+        {
+            var (dr, dc) = DirectionDelta(dir);
             GridCell dst = new GridCell(src.Row + dr, src.Col + dc);
             if (!Map.InBounds(src.Row, src.Col) || !Map.InBounds(dst.Row, dst.Col)) return false;
-            var srcTile = Map.GetCell(src.Row, src.Col);
-            var dstTile = Map.GetCell(dst.Row, dst.Col);
-            bool pandaPush = TryGetTransformation(local.TransformationSceneId, out var td) && td.CanPushBreakable && srcTile.Collision == CellCollision.Breakable;
-            if ((!srcTile.Pushable && !pandaPush) || dstTile.Collision != CellCollision.Open || HasBombAt(dst)) return false;
+            var srcTile = Map.Cells[src.Row * Map.Width + src.Col];
 
             ApplyMapElementSlide(src, dst);
             StepAudioCues |= BattleAudioCue.WoodPush;
+            if (actor == null || !actor.IsLocal) return true;
             var req = new MoveMapElementEventData
             {
-                PlayerId = local.PlayerId,
+                PlayerId = actor.PlayerId,
                 ClientTime = ElapsedMs,
                 ElementId = srcTile.MapElementId != 0 ? srcTile.MapElementId : 1u,
                 Row = (ushort)src.Row,
@@ -764,34 +873,39 @@ namespace Qqtang.Core.Battle
                 Direction = ToNativeDirectionCode(dir),
                 Sequence = _pushSequence++
             };
-            OutgoingPeerEvents.Add((ExtendedGameEventSchemas.RequestMoveMapElement, req.MarshalRequest()));
-            OutgoingTcpEvents.Add((ExtendedGameEventSchemas.RequestMoveMapElement, req.MarshalRequest()));
+            byte[] body = req.MarshalRequest();
+            OutgoingPeerEvents.Add((ExtendedGameEventSchemas.RequestMoveMapElement, body));
+            OutgoingTcpEvents.Add((ExtendedGameEventSchemas.RequestMoveMapElement, body));
             return true;
         }
 
+        /// <summary>
+        /// Moves the complete map-element tile one cell (movement.go relocateMapElement): the destination receives
+        /// the element's gameplay state with a reset push counter, the source becomes plain open ground.
+        /// Ground/overlay visuals stay with their cells.
+        /// </summary>
         private void ApplyMapElementSlide(GridCell src, GridCell dst)
         {
             if (!Map.InBounds(src.Row, src.Col) || !Map.InBounds(dst.Row, dst.Col)) return;
             int si = src.Row * Map.Width + src.Col;
             int di = dst.Row * Map.Width + dst.Col;
             var s = Map.Cells[si];
-            var d = Map.Cells[di];
-            d.Collision = s.Collision;
-            d.FlamePassable = s.FlamePassable;
-            d.Pushable = s.Pushable;
-            d.MapElementOccupied = s.MapElementOccupied;
-            d.Durability = s.Durability;
-            d.MapElementId = s.MapElementId;
-            d.VisualSceneElementId = s.VisualSceneElementId;
-            s.Collision = CellCollision.Open;
-            s.FlamePassable = true;
-            s.Pushable = false;
-            s.MapElementOccupied = false;
-            s.Durability = 0;
-            s.MapElementId = 0;
-            s.VisualSceneElementId = 0;
+            var d = s;
+            d.VisualGroundElementId = Map.Cells[di].VisualGroundElementId;
+            d.VisualOverlayElementId = Map.Cells[di].VisualOverlayElementId;
+            d.PushCounter = 0;
+            d.RetireAtMs = 0;
+            d.ElementAnchorRow = dst.Row;
+            d.ElementAnchorCol = dst.Col;
+            s.ClearToOpenGround();
             Map.Cells[si] = s;
             Map.Cells[di] = d;
+            // Visible pickups resting on the moved element travel with it (relocateMapElement).
+            for (int i = 0; i < Pickups.Count; i++)
+            {
+                if (!Pickups[i].Consumed && Pickups[i].Cell.Equals(src))
+                    Pickups[i].Cell = dst;
+            }
         }
 
         public static RoleCombatProfile GetRoleProfile(byte roleId) =>
@@ -860,9 +974,8 @@ namespace Qqtang.Core.Battle
             _lastOnlineBaseDamageMs = 0;
             _arbitratorGameOverSent = false;
             _deathDropRng = (ulong)beginData.SpawnSeed ^ 0x9E3779B97F4A7C15UL;
-            _lastSentMoveDir = BattleDirection.None;
-            _lastSentMoving = false;
-            _lastMoveBroadcastMs = 0;
+            _moveProducer = default;
+            _peerClockLeadMs.Clear();
 
             GridCell[] spawns = ComputeNativeSpawns(beginData.SpawnSeed, usesFreeRule, Map.SpawnGroupA, Map.SpawnGroupB, beginData.Players);
             byte initDurability = Lifecycle == BattleLifecycleKind.NativeDurability ? (byte)4 : (byte)0;
@@ -882,6 +995,8 @@ namespace Qqtang.Core.Battle
                     SpawnCell = spawn,
                     PosX = px,
                     PosY = py,
+                    PreviousPosX = px,
+                    PreviousPosY = py,
                     TargetPosX = px,
                     TargetPosY = py,
                     BombCapacity = profile.BombCapacity,
@@ -935,6 +1050,9 @@ namespace Qqtang.Core.Battle
                         var cell = Map.Cells[idx];
                         cell.Collision = CellCollision.Open;
                         cell.FlamePassable = true;
+                        cell.NativeGridAttrSet = false;
+                        cell.MapElementOccupied = false;
+                        cell.Durability = 0;
                         Map.Cells[idx] = cell;
                     }
                 }
@@ -956,6 +1074,9 @@ namespace Qqtang.Core.Battle
                 var tile = Map.Cells[idx];
                 tile.Collision = CellCollision.Open;
                 tile.FlamePassable = true;
+                tile.NativeGridAttrSet = false;
+                tile.MapElementOccupied = false;
+                tile.Durability = 0;
                 Map.Cells[idx] = tile;
             }
             else if (mode == OfflinePracticeMode.SculptureDefense)
@@ -1096,35 +1217,38 @@ namespace Qqtang.Core.Battle
             BattleActor bot = GetActor(botPlayerId);
             if (bot == null || bot.IsLocal || bot.State != ActorLifeState.Active) return;
 
-            bool moving = moveInput != BattleDirection.None;
+            // step.go order: pass expiry, bubble placement at the pre-movement cell (+pass activation), movement.
+            ExpireNativePassState(bot);
+            BattleDirection dir = TransformLocalInput(bot, moveInput);
+            if (bot.MovementStatus == MovementStatusKind.ForcedSlide) dir = bot.Facing;
+            if (dir != BattleDirection.None) bot.Facing = dir;
+            if (placeBomb && TryPlaceBombForActor(bot, emitWire: false))
+                ActivateNativePassState(bot);
+
+            bot.PreviousPosX = bot.PosX;
+            bot.PreviousPosY = bot.PosY;
+            bool moving = dir != BattleDirection.None;
             if (moving)
             {
-                bot.Facing = moveInput;
-                ushort speedPx = SpeedPixelsPerSecondByRate[Math.Min((int)bot.SpeedRate, SpeedPixelsPerSecondByRate.Length - 1)];
-                uint num = speedPx * deltaMs + bot.MoveRemainder;
-                int dist = (int)Math.Min(40u, num / 1000u);
-                bot.MoveRemainder = num % 1000u;
-                if (dist > 0) MoveActorPixels(bot, moveInput, dist);
-            }
-            else
-            {
-                bot.MoveRemainder = 0;
+                bool moved = StepNativeActorMovement(bot, dir, deltaMs, allowInteraction: false);
+                if (!moved && bot.MovementStatus == MovementStatusKind.ForcedSlide)
+                    ClearMovementStatus(bot);
             }
             bot.Moving = moving;
-            if (placeBomb) TryPlaceBombForActor(bot, emitWire: false);
         }
 
-        private void TryPlaceBombForActor(BattleActor actor, bool emitWire)
+        /// <summary>bomb.go prospectiveBomb: open, element-free cell, empty, within effective capacity.</summary>
+        private bool TryPlaceBombForActor(BattleActor actor, bool emitWire)
         {
             GridCell cell = actor.CurrentCell;
-            if (!Map.InBounds(cell.Row, cell.Col)) return;
+            if (!Map.InBounds(cell.Row, cell.Col)) return false;
             var tile = Map.GetCell(cell.Row, cell.Col);
-            if (tile.Collision != CellCollision.Open || tile.MapElementOccupied) return;
-            if (HasBombAt(cell)) return;
+            if (tile.Collision != CellCollision.Open || tile.MapElementOccupied) return false;
+            if (HasBombAt(cell)) return false;
 
             int activeOwned = 0;
             foreach (var b in Bombs) if (b.OwnerId == actor.PlayerId) activeOwned++;
-            if (activeOwned >= actor.BombCapacity) return;
+            if (activeOwned >= GetEffectiveBombCapacity(actor)) return false;
 
             uint bombId = _nextBombId++;
             Bombs.Add(new ActiveBomb
@@ -1134,6 +1258,7 @@ namespace Qqtang.Core.Battle
                 Cell = cell,
                 Power = actor.BombPower,
                 PlacedAtMs = ElapsedMs,
+                // 005df7d0 requires a negative remaining fuse; zero is still armed.
                 ExplodeAtMs = ElapsedMs + BombFuseMs + 1,
                 RemoteOwned = false
             });
@@ -1144,30 +1269,55 @@ namespace Qqtang.Core.Battle
                 {
                     PlayerId = actor.PlayerId,
                     ClientTime = ElapsedMs,
-                    BombId = bombId,
+                    BombId = LocalBombAppearanceId,
                     Row = (byte)cell.Row,
                     Column = (byte)cell.Col,
-                    Power = actor.BombPower,
-                    Property = 0
+                    // PLAYER_USE_BOMB serializes the internal blast reach plus one (server policy.go:222).
+                    Power = (ushort)(actor.BombPower + 1),
+                    Property = (byte)(ElapsedMs < actor.SceneFourEffectExpiresAtMs ? 1 : 0)
                 };
                 OutgoingPeerEvents.Add((GameEventSchemas.PlayerUseBomb, msg.Marshal()));
             }
+            return true;
+        }
+
+        /// <summary>movement_status.go clearMovementStatus.</summary>
+        private static void ClearMovementStatus(BattleActor actor)
+        {
+            actor.MovementStatus = MovementStatusKind.None;
+            actor.MovementStatusExpiresAtMs = 0;
+            actor.ForcedSlideDirection = BattleDirection.None;
+            actor.MoveRemainder = 0;
+        }
+
+        /// <summary>
+        /// Returns and clears every audio cue raised since the last call, including cues raised by network messages
+        /// applied between fixed steps (Step itself no longer discards them).
+        /// </summary>
+        public BattleAudioCue ConsumeAudioCues()
+        {
+            BattleAudioCue cues = StepAudioCues;
+            StepAudioCues = BattleAudioCue.None;
+            return cues;
         }
 
         public void Step(uint deltaMs, BattleDirection localMoveInput, bool localPlaceBomb)
         {
+            // Callers must drain OutgoingPeerEvents/OutgoingTcpEvents (including relays produced by ApplyRemoteMessage)
+            // before stepping: each Step starts a fresh outbox.
             OutgoingPeerEvents.Clear();
             OutgoingTcpEvents.Clear();
-            StepAudioCues = BattleAudioCue.None;
             if (IsFinished) return;
 
+            uint stepStartMs = ElapsedMs;
             ElapsedMs += deltaMs;
 
-            // Expire old flames
+            // Expire old flames (the impact instant has already been consumed; the tail is visual lifetime)
             for (int i = Flames.Count - 1; i >= 0; i--)
             {
                 if (ElapsedMs >= Flames[i].ExpireAtMs) Flames.RemoveAt(i);
             }
+            StepMapRetirements();
 
             // Before RoundStartClockMs (3000ms Ready/Go), actors cannot act
             if (ElapsedMs >= RoundStartClockMs)
@@ -1178,30 +1328,249 @@ namespace Qqtang.Core.Battle
                 ResolveActionProjectiles();
                 ReleaseFieldObjectPassThrough();
 
-                // 1. Update local player movement & bomb placement (handling Demon reverse-controls & Banana forced slide)
+                // 1. Local actor input frame (server step.go order): pass expiry, facing, bubble placement at the
+                //    pre-movement cell (successful placement is the sole pass activation gate).
                 BattleActor local = LocalActor;
-                if (local != null && local.State == ActorLifeState.Active)
+                BattleDirection effectiveInput = BattleDirection.None;
+                var origin = default(LocalStepOrigin);
+                if (local != null)
                 {
-                    BattleDirection effectiveInput = TransformLocalInput(local, localMoveInput);
-                    StepLocalMovement(local, deltaMs, effectiveInput);
-                    if (localPlaceBomb) TryPlaceLocalBomb(local);
+                    ExpireNativePassState(local);
+                    if (local.State == ActorLifeState.Active)
+                    {
+                        effectiveInput = TransformLocalInput(local, localMoveInput);
+                        if (!IsOfflineSoloMode) origin = CaptureLocalStepOrigin(local, stepStartMs, effectiveInput);
+                        if (effectiveInput != BattleDirection.None) local.Facing = effectiveInput;
+                        if (localPlaceBomb && TryPlaceLocalBomb(local))
+                            ActivateNativePassState(local);
+                    }
                 }
 
-                // 2. Interpolate remote actors toward their advertised network target
+                // 2. Explosions run before world movement (0060e720) and hit only at their impact instant.
+                StepDueBombs();
+                if (local != null && local.State == ActorLifeState.Active)
+                    CheckLocalFlameHit(local);
+
+                // 3. World movement for the local actor (FUN_0060cac9 contact probe + FUN_005cfc10 displacement)
+                if (local != null)
+                {
+                    local.PreviousPosX = local.PosX;
+                    local.PreviousPosY = local.PosY;
+                    if (local.State == ActorLifeState.Active)
+                        StepLocalMovement(local, deltaMs, effectiveInput);
+                    ProduceLocalMovementSample(local, origin, effectiveInput);
+                }
+
+                // 4. Remote humans follow their authenticated PLAYER_MOVE paths on our scene clock.
                 for (int i = 0; i < Actors.Count; i++)
                 {
                     BattleActor actor = Actors[i];
-                    if (actor.IsLocal || actor.State == ActorLifeState.Dead) continue;
-                    StepRemoteActorInterpolation(actor, deltaMs);
+                    if (actor.IsLocal) continue;
+                    if (actor.RemoteMotion != null)
+                    {
+                        actor.PreviousPosX = actor.PosX;
+                        actor.PreviousPosY = actor.PosY;
+                        if (actor.State != ActorLifeState.Dead) AdvanceRemoteMotion(actor, ElapsedMs);
+                    }
+                    DecayVisualOffset(actor, deltaMs);
                 }
 
-                // 3. Explode due bombs (local or arbitrator-owned)
-                StepDueBombs();
-
-                // 4. Evaluate field object contacts (Trap 41 / Banana 42 / Glue 43), flame hits, pickups, trap/rescue/kill contact, oxygen timers & modes
+                // 5. Field object contacts (Trap 41 / Banana 42 / Glue 43), pickups, trap/rescue/kill contact, oxygen timers & modes
                 ResolveFieldObjectContacts();
                 StepCombatAndPickups(deltaMs);
+
+                // Cell-crossing (DiffGrid) evidence of bots/remotes is consumed by this step's handlers.
+                for (int i = 0; i < Actors.Count; i++)
+                {
+                    if (Actors[i].IsLocal) continue;
+                    Actors[i].PreviousPosX = Actors[i].PosX;
+                    Actors[i].PreviousPosY = Actors[i].PosY;
+                }
             }
+            else
+            {
+                for (int i = 0; i < Actors.Count; i++)
+                {
+                    if (!Actors[i].IsLocal && Actors[i].RemoteMotion != null && Actors[i].State != ActorLifeState.Dead)
+                        AdvanceRemoteMotion(Actors[i], ElapsedMs);
+                }
+            }
+
+            // The native hit path runs once per explosion; flames created before this point are now visual only.
+            for (int i = 0; i < Flames.Count; i++) Flames[i].Impacting = false;
+        }
+
+        /// <summary>
+        /// Destroyed map elements keep blocking movement and flames for the CMapElem state-2 countdown, then retire
+        /// into open ground and reveal their hidden contents (server native_scene_lifecycle.go expireMapRetirements).
+        /// </summary>
+        private void StepMapRetirements()
+        {
+            if (Map == null) return;
+            for (int i = 0; i < Map.Cells.Length; i++)
+            {
+                uint due = Map.Cells[i].RetireAtMs;
+                if (due == 0 || ElapsedMs < due) continue;
+                var tile = Map.Cells[i];
+                tile.ClearToOpenGround();
+                Map.Cells[i] = tile;
+                var cell = new GridCell(i / Map.Width, i % Map.Width);
+                foreach (var p in Pickups)
+                {
+                    if (p.Hidden && !p.Consumed && p.Cell.Equals(cell))
+                        p.Hidden = false;
+                }
+            }
+        }
+
+        /// <summary>Starts the native destruction countdown of one map element cell (no-op if already retiring).</summary>
+        private void BeginMapRetirement(int row, int col)
+        {
+            if (!Map.InBounds(row, col)) return;
+            int idx = row * Map.Width + col;
+            var tile = Map.Cells[idx];
+            if (tile.IsRetiring || tile.Collision == CellCollision.Open && !tile.MapElementOccupied) return;
+            tile.RetireAtMs = Math.Max(1u, ElapsedMs + MapDestructionMs);
+            Map.Cells[idx] = tile;
+        }
+
+        private LocalStepOrigin CaptureLocalStepOrigin(BattleActor local, uint stepStartMs, BattleDirection direction)
+        {
+            var origin = new LocalStepOrigin
+            {
+                Valid = true,
+                TimeMs = stepStartMs,
+                State = local.State,
+                Status = local.MovementStatus,
+                TransformationSceneId = local.TransformationSceneId,
+                X = local.PosX,
+                Y = local.PosY
+            };
+            bool moving = direction != BattleDirection.None;
+            BattleDirection sampleDirection = moving ? direction : local.Facing;
+            origin.Speed = GetEffectiveSpeedRate(local, sampleDirection);
+            origin.Path = moving
+                ? ProjectNativeMovement(local, direction)
+                : new NativeMovementProjection { EndX = local.PosX, EndY = local.PosY };
+            return origin;
+        }
+
+        /// <summary>
+        /// FUN_005f3695 PLAYER_MOVE producer (server competitiveAIMovementFrameSamples / SampleWithIntent):
+        /// a new inner Sequence on every key/speed boundary, an immediate flush whenever the collision path changes,
+        /// otherwise the exact 150 ms heartbeat. Ordinary samples are published at the step origin, where the key
+        /// was actually applied, so peers extrapolate the full new path.
+        /// </summary>
+        private void ProduceLocalMovementSample(BattleActor local, LocalStepOrigin origin, BattleDirection input)
+        {
+            if (local == null || local.State == ActorLifeState.Dead || IsOfflineSoloMode) return;
+            bool moving;
+            BattleDirection direction;
+            if (local.State != ActorLifeState.Active) { moving = false; direction = local.Facing; }
+            else if (local.MovementStatus == MovementStatusKind.ForcedSlide) { moving = true; direction = local.Facing; }
+            else if (input == BattleDirection.None) { moving = false; direction = local.Facing; }
+            else { moving = true; direction = local.Facing; }
+
+            ref var p = ref _moveProducer;
+            byte afterSpeed = GetEffectiveSpeedRate(local, direction);
+            bool useOrigin = origin.Valid && (!p.Initialized || p.LastSentAt < origin.TimeMs) &&
+                             origin.State == ActorLifeState.Active && local.State == ActorLifeState.Active &&
+                             origin.Status == local.MovementStatus && origin.TransformationSceneId == local.TransformationSceneId &&
+                             origin.Speed == afterSpeed;
+
+            uint sampleTime;
+            int sampleX, sampleY;
+            byte speed;
+            NativeMovementProjection path;
+            if (useOrigin)
+            {
+                sampleTime = origin.TimeMs;
+                sampleX = origin.X;
+                sampleY = origin.Y;
+                speed = origin.Speed;
+                path = moving ? origin.Path : new NativeMovementProjection { EndX = origin.X, EndY = origin.Y };
+            }
+            else
+            {
+                sampleTime = ElapsedMs;
+                sampleX = local.PosX;
+                sampleY = local.PosY;
+                speed = afterSpeed;
+                path = moving ? ProjectNativeMovement(local, direction) : new NativeMovementProjection { EndX = local.PosX, EndY = local.PosY };
+            }
+
+            bool boundary = !p.Initialized || moving != p.Moving || (moving && direction != p.Direction) || speed != p.Speed;
+            if (boundary) p.Sequence++;
+            // FUN_005f34ee retains the existing corner after the actor has passed it while the endpoint is unchanged.
+            if (moving && !boundary && path.EndX == p.Path.EndX && path.EndY == p.Path.EndY && !path.HasCorner)
+            {
+                path.HasCorner = p.Path.HasCorner;
+                path.CornerX = p.Path.CornerX;
+                path.CornerY = p.Path.CornerY;
+            }
+            bool pathChanged = !path.Equals(p.Path);
+            bool due = boundary || pathChanged || sampleTime - p.LastSentAt >= MovementHeartbeatMs;
+            if (!due || (!boundary && !pathChanged && p.LastSentAt == sampleTime && p.LastSentX == sampleX && p.LastSentY == sampleY))
+                return;
+
+            p.Initialized = true;
+            p.Moving = moving;
+            p.Direction = direction;
+            p.Speed = speed;
+            p.Path = path;
+            p.LastSentAt = sampleTime;
+            p.LastSentX = sampleX;
+            p.LastSentY = sampleY;
+            EmitLocalMoveSample(local, sampleTime, sampleX, sampleY, path, direction, moving, forced: false, speed);
+        }
+
+        /// <summary>
+        /// Native hit checkpoint (server competitiveAIHitMovementSample): 005acaab stops the actor and faces down,
+        /// then a forced (bit 5) stationary sample pins peers to the exact hit coordinate.
+        /// </summary>
+        private void EmitLocalHitCheckpoint(BattleActor local)
+        {
+            if (local == null || IsOfflineSoloMode) return;
+            ref var p = ref _moveProducer;
+            byte speed = GetEffectiveSpeedRate(local, BattleDirection.Down);
+            bool boundary = !p.Initialized || p.Moving || speed != p.Speed;
+            if (boundary) p.Sequence++;
+            p.Initialized = true;
+            p.Moving = false;
+            p.Direction = BattleDirection.Down;
+            p.Speed = speed;
+            p.Path = new NativeMovementProjection { EndX = local.PosX, EndY = local.PosY };
+            p.LastSentAt = ElapsedMs;
+            p.LastSentX = local.PosX;
+            p.LastSentY = local.PosY;
+            EmitLocalMoveSample(local, ElapsedMs, local.PosX, local.PosY, p.Path, BattleDirection.Down, moving: false, forced: true, speed);
+        }
+
+        private void EmitLocalMoveSample(BattleActor local, uint timeMs, int x, int y, NativeMovementProjection path,
+            BattleDirection direction, bool moving, bool forced, byte speed)
+        {
+            int maxX = Map.Width * CellSizePixels - 1, maxY = Map.Height * CellSizePixels - 1;
+            byte walk = ToNativeWalkByte(direction, moving, forced);
+            _moveEntryScratch.Clear();
+            _moveEntryScratch.Add(new PlayerMoveEntryData
+            {
+                PlayerId = local.PlayerId,
+                Move = new PlayerMoveSequenceData
+                {
+                    Sequence = _moveProducer.Sequence,
+                    TimeStamp = timeMs,
+                    CurrentPosX = (ushort)Clamp(x, 0, maxX),
+                    CurrentPosY = (ushort)Clamp(y, 0, maxY),
+                    CornerPosX = path.HasCorner ? (ushort)Clamp(path.CornerX, 0, maxX) : (ushort)0,
+                    CornerPosY = path.HasCorner ? (ushort)Clamp(path.CornerY, 0, maxY) : (ushort)0,
+                    EndPosX = (ushort)Clamp(path.EndX, 0, maxX),
+                    EndPosY = (ushort)Clamp(path.EndY, 0, maxY),
+                    WalkAndDirection = walk,
+                    Speed = speed
+                }
+            });
+            var moveMsg = new PlayerMoveMessage { PlayerId = local.PlayerId, SeqReply = 0, Entries = _moveEntryScratch };
+            OutgoingPeerEvents.Add((GameEventSchemas.PlayerMove, moveMsg.Marshal()));
         }
 
         private BattleDirection TransformLocalInput(BattleActor actor, BattleDirection raw)
@@ -1405,23 +1774,18 @@ namespace Qqtang.Core.Battle
                         {
                             EndTransformation(actor, emitWire: actor.IsLocal);
                         }
+                        else if (actor.IsLocal)
+                        {
+                            TrapLocalActor(actor);
+                        }
                         else
                         {
                             actor.State = ActorLifeState.Trapped;
                             actor.TrappedElapsedMs = 0;
                             actor.Moving = false;
+                            ClearMovementStatus(actor);
+                            actor.Facing = BattleDirection.Down;
                             StepAudioCues |= BattleAudioCue.Trapped;
-                            if (actor.IsLocal)
-                            {
-                                var hitMsg = new PlayerExplodedMessage
-                                {
-                                    PlayerId = actor.PlayerId, ClientTime = ElapsedMs,
-                                    PosX = (ushort)actor.PosX, PosY = (ushort)actor.PosY, IsAvatar = false
-                                };
-                                byte[] body = hitMsg.Marshal();
-                                OutgoingPeerEvents.Add((GameEventSchemas.PlayerBeExploded, body));
-                                OutgoingTcpEvents.Add((GameEventSchemas.PlayerBeExploded, body));
-                            }
                         }
                         consumed = true;
                         break;
@@ -1453,309 +1817,303 @@ namespace Qqtang.Core.Battle
         private void StepLocalMovement(BattleActor local, uint deltaMs, BattleDirection dir)
         {
             bool moving = dir != BattleDirection.None;
-            byte effectiveRate = GetEffectiveSpeedRate(local, dir);
             if (moving)
             {
-                local.Facing = dir;
-                ushort speedPx = SpeedPixelsPerSecondByRate[Math.Min((int)effectiveRate, SpeedPixelsPerSecondByRate.Length - 1)];
-                uint num = speedPx * deltaMs + local.MoveRemainder;
-                int dist = (int)Math.Min(40u, num / 1000u);
-                local.MoveRemainder = num % 1000u;
-                int prevX = local.PosX, prevY = local.PosY;
-                if (dist > 0) MoveActorPixels(local, dir, dist);
-                // Clear ForcedSlide when hitting a wall/bomb
-                if (local.MovementStatus == MovementStatusKind.ForcedSlide && dist > 0 && local.PosX == prevX && local.PosY == prevY)
-                {
-                    local.MovementStatus = MovementStatusKind.None;
-                    local.ForcedSlideDirection = BattleDirection.None;
-                }
-            }
-            else
-            {
-                local.MoveRemainder = 0;
+                bool forcedSlide = local.MovementStatus == MovementStatusKind.ForcedSlide;
+                bool moved = StepNativeActorMovement(local, dir, deltaMs, allowInteraction: true);
+                // step.go: a forced slide ends on the first update that cannot move.
+                if (!moved && forcedSlide && local.MovementStatus == MovementStatusKind.ForcedSlide)
+                    ClearMovementStatus(local);
             }
             local.Moving = moving;
-
-            bool stateChanged = moving != _lastSentMoving || (moving && dir != _lastSentMoveDir);
-            bool heartbeatDue = moving && (ElapsedMs - _lastMoveBroadcastMs >= 100);
-            if (stateChanged || heartbeatDue)
-            {
-                if (stateChanged) local.MoveSequence++;
-                _lastSentMoving = moving;
-                _lastSentMoveDir = dir;
-                _lastMoveBroadcastMs = ElapsedMs;
-
-                byte walk = ToNativeWalkByte(local.Facing, moving, local.MovementStatus == MovementStatusKind.ForcedSlide);
-                var moveMsg = new PlayerMoveMessage
-                {
-                    PlayerId = local.PlayerId,
-                    SeqReply = 0,
-                    Entries = new List<PlayerMoveEntryData>
-                    {
-                        new PlayerMoveEntryData
-                        {
-                            PlayerId = local.PlayerId,
-                            Move = new PlayerMoveSequenceData
-                            {
-                                Sequence = local.MoveSequence,
-                                TimeStamp = ElapsedMs,
-                                CurrentPosX = (ushort)Math.Max(0, local.PosX),
-                                CurrentPosY = (ushort)Math.Max(0, local.PosY),
-                                CornerPosX = 0,
-                                CornerPosY = 0,
-                                EndPosX = (ushort)Math.Max(0, local.PosX),
-                                EndPosY = (ushort)Math.Max(0, local.PosY),
-                                WalkAndDirection = walk,
-                                Speed = effectiveRate
-                            }
-                        }
-                    }
-                };
-                OutgoingPeerEvents.Add((GameEventSchemas.PlayerMove, moveMsg.Marshal()));
-            }
         }
 
-        private void StepRemoteActorInterpolation(BattleActor actor, uint deltaMs)
+        /// <summary>bomb.go prospectiveBomb for the local producer (FUN_005b08e0) + native 0x0FA3 wire fields.</summary>
+        private bool TryPlaceLocalBomb(BattleActor local)
         {
-            if (!actor.HasRemoteTarget) return;
-            int dx = actor.TargetPosX - actor.PosX;
-            int dy = actor.TargetPosY - actor.PosY;
-            if (dx == 0 && dy == 0) return;
-
-            ushort speedPx = SpeedPixelsPerSecondByRate[Math.Min((int)actor.SpeedRate, SpeedPixelsPerSecondByRate.Length - 1)];
-            int maxStep = Math.Max(1, (int)(speedPx * deltaMs / 1000u) + 2);
-            if (Math.Abs(dx) <= maxStep) actor.PosX = actor.TargetPosX;
-            else actor.PosX += Math.Sign(dx) * maxStep;
-
-            if (Math.Abs(dy) <= maxStep) actor.PosY = actor.TargetPosY;
-            else actor.PosY += Math.Sign(dy) * maxStep;
-        }
-
-        private void MoveActorPixels(BattleActor actor, BattleDirection dir, int distance)
-        {
-            int dx = dir == BattleDirection.Right ? 1 : (dir == BattleDirection.Left ? -1 : 0);
-            int dy = dir == BattleDirection.Down ? 1 : (dir == BattleDirection.Up ? -1 : 0);
-
-            int startX = actor.PosX;
-            int startY = actor.PosY;
-            int maxX = Map.Width * CellSizePixels - 1;
-            int maxY = Map.Height * CellSizePixels - 1;
-
-            int candX = Clamp(startX + dx * distance, ActorHalfSizePixels, maxX - ActorHalfSizePixels);
-            int candY = Clamp(startY + dy * distance, ActorHalfSizePixels, maxY - ActorHalfSizePixels);
-
-            if (IsPositionWalkable(actor, startX, startY, candX, candY, dir))
-            {
-                actor.PosX = candX;
-                actor.PosY = candY;
-                return;
-            }
-
-            if (actor.IsLocal && (TryKickAdjacentBomb(dir) || TryPushAdjacentMapElement(dir)))
-                return;
-
-            // Corner slide assistance (6px tolerance like native FUN_005cfc10)
-            if (dx != 0)
-            {
-                int cellCenterY = (startY / CellSizePixels) * CellSizePixels + CellSizePixels / 2;
-                int offset = cellCenterY - startY;
-                if (offset != 0 && Math.Abs(offset) <= CornerSlideTolerancePixels * 3)
-                {
-                    int slideY = startY + Math.Sign(offset) * Math.Min(distance, Math.Abs(offset));
-                    if (IsPositionWalkable(actor, startX, startY, startX, slideY, offset > 0 ? BattleDirection.Down : BattleDirection.Up))
-                        actor.PosY = slideY;
-                }
-            }
-            else if (dy != 0)
-            {
-                int cellCenterX = (startX / CellSizePixels) * CellSizePixels + CellSizePixels / 2;
-                int offset = cellCenterX - startX;
-                if (offset != 0 && Math.Abs(offset) <= CornerSlideTolerancePixels * 3)
-                {
-                    int slideX = startX + Math.Sign(offset) * Math.Min(distance, Math.Abs(offset));
-                    if (IsPositionWalkable(actor, startX, startY, slideX, startY, offset > 0 ? BattleDirection.Right : BattleDirection.Left))
-                        actor.PosX = slideX;
-                }
-            }
-        }
-
-        private bool IsPositionWalkable(BattleActor actor, int oldX, int oldY, int newX, int newY, BattleDirection dir)
-        {
-            bool flyOverStatic = TryGetTransformation(actor.TransformationSceneId, out var td) && td.TraverseStaticTerrain;
-            GridCell oldCell = new GridCell(oldY / CellSizePixels, oldX / CellSizePixels);
-            GridCell newCell = new GridCell(newY / CellSizePixels, newX / CellSizePixels);
-            if (!flyOverStatic && dir != BattleDirection.None && !newCell.Equals(oldCell) && Map.InBounds(oldCell.Row, oldCell.Col))
-            {
-                if (!Map.GetCell(oldCell.Row, oldCell.Col).PlayerExitPassable(dir))
-                    return false;
-            }
-            int minCol = (newX - ActorHalfSizePixels) / CellSizePixels;
-            int maxCol = (newX + ActorHalfSizePixels) / CellSizePixels;
-            int minRow = (newY - ActorHalfSizePixels) / CellSizePixels;
-            int maxRow = (newY + ActorHalfSizePixels) / CellSizePixels;
-
-            for (int r = minRow; r <= maxRow; r++)
-            {
-                for (int c = minCol; c <= maxCol; c++)
-                {
-                    if (!Map.InBounds(r, c)) return false;
-                    var cell = Map.GetCell(r, c);
-                    if (!flyOverStatic && cell.Collision != CellCollision.Open) return false;
-
-                    // Dynamic bomb collision: allow leaving the bomb cell we are already standing on, block entering another bomb cell
-                    var gc = new GridCell(r, c);
-                    if (!gc.Equals(oldCell) && HasBombAt(gc)) return false;
-                }
-            }
+            if (!TryPlaceBombForActor(local, emitWire: true)) return false;
+            StepAudioCues |= BattleAudioCue.BombPlace;
             return true;
         }
 
-        private void TryPlaceLocalBomb(BattleActor local)
+        // ------------------------------------------------------------------
+        // Native explosion (bomb.go explodeDueBombsMatching + native_scene_lifecycle.go)
+        // ------------------------------------------------------------------
+
+        private readonly Dictionary<uint, (GridCell cell, byte power)> _bombRegistrations = new Dictionary<uint, (GridCell, byte)>();
+        private readonly Dictionary<uint, List<uint>> _bombLinks = new Dictionary<uint, List<uint>>();
+        private readonly List<uint> _bombIdScratch = new List<uint>();
+        private readonly List<ActiveBomb> _explodeQueue = new List<ActiveBomb>();
+        private readonly HashSet<uint> _explodeScheduled = new HashSet<uint>();
+        private readonly HashSet<uint> _explodeDone = new HashSet<uint>();
+        private readonly HashSet<GridCell> _blastCleared = new HashSet<GridCell>();
+        private readonly HashSet<GridCell> _blastWallSeen = new HashSet<GridCell>();
+        private readonly HashSet<GridCell> _blastObjectSeen = new HashSet<GridCell>();
+        private readonly List<GridCell> _blastWalls = new List<GridCell>();
+        private readonly List<GridCell> _blastObjects = new List<GridCell>();
+        private static readonly BattleDirection[] BlastDirections = { BattleDirection.Up, BattleDirection.Right, BattleDirection.Down, BattleDirection.Left };
+
+        private ActiveBomb FindBombById(uint bombId)
         {
-            GridCell cell = local.CurrentCell;
-            if (!Map.InBounds(cell.Row, cell.Col)) return;
-            var tile = Map.GetCell(cell.Row, cell.Col);
-            if (tile.Collision != CellCollision.Open || tile.MapElementOccupied) return;
-            if (HasBombAt(cell)) return;
-
-            int activeOwned = 0;
-            foreach (var b in Bombs) if (b.OwnerId == local.PlayerId) activeOwned++;
-            if (activeOwned >= GetEffectiveBombCapacity(local)) return;
-
-            uint bombId = _nextBombId++;
-            Bombs.Add(new ActiveBomb
-            {
-                BombId = bombId,
-                OwnerId = local.PlayerId,
-                Cell = cell,
-                Power = local.BombPower,
-                PlacedAtMs = ElapsedMs,
-                ExplodeAtMs = ElapsedMs + BombFuseMs + 1,
-                RemoteOwned = false
-            });
-            StepAudioCues |= BattleAudioCue.BombPlace;
-
-            var msg = new PlayerUseBombMessage
-            {
-                PlayerId = local.PlayerId,
-                ClientTime = ElapsedMs,
-                BombId = bombId,
-                Row = (byte)cell.Row,
-                Column = (byte)cell.Col,
-                Power = local.BombPower,
-                Property = (byte)(ElapsedMs < local.SceneFourEffectExpiresAtMs ? 0x40 : 0)
-            };
-            OutgoingPeerEvents.Add((GameEventSchemas.PlayerUseBomb, msg.Marshal()));
+            for (int i = 0; i < Bombs.Count; i++)
+                if (Bombs[i].BombId == bombId) return Bombs[i];
+            return null;
         }
 
+        /// <summary>
+        /// native_scene_lifecycle.go syncNativeBombLinks: every bubble registers its chain relation once (and again
+        /// after its cell or power changes). Explosions expand only this saved relation, so a route opened later
+        /// never invents a new chain edge.
+        /// </summary>
+        private void SyncNativeBombLinks()
+        {
+            if (_bombRegistrations.Count == 0 && Bombs.Count == 0) return;
+            _bombIdScratch.Clear();
+            foreach (var kv in _bombRegistrations)
+            {
+                var alive = FindBombById(kv.Key);
+                if (alive != null && alive.Cell.Equals(kv.Value.cell) && alive.Power == kv.Value.power) continue;
+                _bombIdScratch.Add(kv.Key);
+            }
+            for (int i = 0; i < _bombIdScratch.Count; i++)
+            {
+                uint stale = _bombIdScratch[i];
+                _bombRegistrations.Remove(stale);
+                _bombLinks.Remove(stale);
+                foreach (var links in _bombLinks.Values) links.Remove(stale);
+            }
+            for (int i = 0; i < Bombs.Count; i++)
+            {
+                ActiveBomb b = Bombs[i];
+                if (_bombRegistrations.ContainsKey(b.BombId)) continue;
+                _bombIdScratch.Clear();
+                foreach (uint id in _bombRegistrations.Keys) _bombIdScratch.Add(id);
+                _bombIdScratch.Sort();
+                _bombRegistrations[b.BombId] = (b.Cell, b.Power);
+                for (int k = 0; k < _bombIdScratch.Count; k++)
+                {
+                    ActiveBomb other = FindBombById(_bombIdScratch[k]);
+                    if (other == null) continue;
+                    if (NativeBombCanChain(b, other)) AddBombLink(b.BombId, other.BombId);
+                    if (NativeBombCanChain(other, b)) AddBombLink(other.BombId, b.BombId);
+                }
+            }
+        }
+
+        private void AddBombLink(uint root, uint linked)
+        {
+            if (!_bombLinks.TryGetValue(root, out var list))
+            {
+                list = new List<uint>(2);
+                _bombLinks[root] = list;
+            }
+            list.Add(linked);
+        }
+
+        private bool NativeBombCanChain(ActiveBomb from, ActiveBomb to)
+        {
+            if (from.Cell.Equals(to.Cell)) return true;
+            BattleDirection direction;
+            int distance;
+            if (from.Cell.Row == to.Cell.Row)
+            {
+                distance = to.Cell.Col - from.Cell.Col;
+                direction = BattleDirection.Right;
+                if (distance < 0) { distance = -distance; direction = BattleDirection.Left; }
+            }
+            else if (from.Cell.Col == to.Cell.Col)
+            {
+                distance = to.Cell.Row - from.Cell.Row;
+                direction = BattleDirection.Down;
+                if (distance < 0) { distance = -distance; direction = BattleDirection.Up; }
+            }
+            else
+            {
+                return false;
+            }
+            return distance <= NativeBlastReach(from, direction);
+        }
+
+        /// <summary>
+        /// 005d476f (server nativeBlastReach): the next cell's registered bubble is checked before the static
+        /// exit/entry flame flags; destructible endpoints are included, indestructible ones are not.
+        /// </summary>
+        private int NativeBlastReach(ActiveBomb bomb, BattleDirection direction)
+        {
+            var (dr, dc) = DirectionDelta(direction);
+            if (dr == 0 && dc == 0) return 0;
+            BattleCell previous = Map.GetCell(bomb.Cell.Row, bomb.Cell.Col);
+            BattleDirection reverse = BattleCell.OppositeDirection(direction);
+            for (int distance = 1; distance <= bomb.Power; distance++)
+            {
+                int r = bomb.Cell.Row + dr * distance, c = bomb.Cell.Col + dc * distance;
+                if (!Map.InBounds(r, c)) return distance - 1;
+                var cell = new GridCell(r, c);
+                for (int i = 0; i < Bombs.Count; i++)
+                {
+                    if (Bombs[i].Cell.Equals(cell) && _bombRegistrations.ContainsKey(Bombs[i].BombId))
+                        return distance;
+                }
+                var tile = Map.Cells[r * Map.Width + c];
+                if (!previous.FlamePassableIn(reverse)) return distance - 1;
+                if (!tile.FlamePassableIn(direction))
+                    return tile.Durability > 0 ? distance : distance - 1;
+                previous = tile;
+            }
+            return bomb.Power;
+        }
+
+        /// <summary>
+        /// Only the elected arbitrator commits explosions and publishes 0x0FA4 (server competitiveAIArbitratorNotification).
+        /// Other clients render the arbitrator's notification; a bubble whose notification never arrived is detonated
+        /// silently after <see cref="RemoteExplosionFallbackGraceMs"/>.
+        /// </summary>
         private void StepDueBombs()
         {
-            // Only detonate locally when we are arbitrator or for locally owned bombs
-            var due = new Queue<ActiveBomb>();
-            var scheduledIds = new HashSet<uint>();
-            foreach (var b in Bombs)
+            if (Bombs.Count == 0) return;
+            bool authority = IsOfflineSoloMode || LocalPlayerId == ArbitratorPlayerId;
+            SyncNativeBombLinks();
+            _explodeQueue.Clear();
+            _explodeScheduled.Clear();
+            for (int i = 0; i < Bombs.Count; i++)
             {
-                if (b.ExplodeAtMs <= ElapsedMs && (!b.RemoteOwned || LocalPlayerId == ArbitratorPlayerId))
+                ActiveBomb b = Bombs[i];
+                uint due = b.EffectiveExplodeAtMs;
+                if (!authority) due += RemoteExplosionFallbackGraceMs;
+                if (due <= ElapsedMs && _explodeScheduled.Add(b.BombId))
+                    _explodeQueue.Add(b);
+            }
+            if (_explodeQueue.Count == 0) return;
+            ExplodeQueuedBombs(emitWire: authority);
+        }
+
+        /// <summary>Explodes every queued root plus its saved chain links in one native batch.</summary>
+        private void ExplodeQueuedBombs(bool emitWire)
+        {
+            // 005d4937 expands the saved relation before calculating any current blast bounds.
+            for (int cursor = 0; cursor < _explodeQueue.Count; cursor++)
+            {
+                if (!_bombLinks.TryGetValue(_explodeQueue[cursor].BombId, out var links)) continue;
+                for (int k = 0; k < links.Count; k++)
                 {
-                    due.Enqueue(b);
-                    scheduledIds.Add(b.BombId);
+                    if (_explodeScheduled.Contains(links[k])) continue;
+                    ActiveBomb linked = FindBombById(links[k]);
+                    if (linked == null) continue;
+                    _explodeScheduled.Add(links[k]);
+                    _explodeQueue.Add(linked);
                 }
             }
-            if (due.Count == 0) return;
 
-            var explodeMsg = new BombExplodeMessage { PlayerId = LocalPlayerId, ClientTime = ElapsedMs };
-            var destroyedWalls = new HashSet<GridCell>();
+            var explodeMsg = emitWire ? new BombExplodeMessage { PlayerId = LocalPlayerId, ClientTime = ElapsedMs } : null;
+            _explodeDone.Clear();
+            _blastCleared.Clear();
+            _blastWallSeen.Clear();
+            _blastObjectSeen.Clear();
+            _blastWalls.Clear();
+            _blastObjects.Clear();
 
-            while (due.Count > 0)
+            for (int q = 0; q < _explodeQueue.Count; q++)
             {
-                ActiveBomb bomb = due.Dequeue();
-                byte rMin = (byte)bomb.Cell.Row, rMax = (byte)bomb.Cell.Row;
-                byte cMin = (byte)bomb.Cell.Col, cMax = (byte)bomb.Cell.Col;
-                AddFlame(bomb.Cell, bomb.OwnerId);
-
-                int[] dr = { -1, 1, 0, 0 };
-                int[] dc = { 0, 0, -1, 1 };
-                for (int d = 0; d < 4; d++)
+                ActiveBomb bomb = _explodeQueue[q];
+                if (!_explodeDone.Add(bomb.BombId)) continue;
+                int rMin = bomb.Cell.Row, rMax = bomb.Cell.Row, cMin = bomb.Cell.Col, cMax = bomb.Cell.Col;
+                MarkBlastCell(bomb.Cell, bomb.OwnerId, isCenter: true);
+                for (int d = 0; d < BlastDirections.Length; d++)
                 {
-                    for (int step = 1; step <= bomb.Power; step++)
+                    BattleDirection direction = BlastDirections[d];
+                    var (dr, dc) = DirectionDelta(direction);
+                    int reach = NativeBlastReach(bomb, direction);
+                    for (int distance = 1; distance <= reach; distance++)
                     {
-                        int nr = bomb.Cell.Row + dr[d] * step;
-                        int nc = bomb.Cell.Col + dc[d] * step;
-                        if (!Map.InBounds(nr, nc)) break;
-                        var tile = Map.GetCell(nr, nc);
-                        var targetCell = new GridCell(nr, nc);
-
-                        if (tile.Collision == CellCollision.Solid) break;
-                        if (tile.Collision == CellCollision.Breakable)
-                        {
-                            if (destroyedWalls.Add(targetCell))
-                            {
-                                BreakWall(targetCell, explodeMsg);
-                            }
-                            break;
-                        }
-
-                        AddFlame(targetCell, bomb.OwnerId);
-                        if (nr < rMin) rMin = (byte)nr;
-                        if (nr > rMax) rMax = (byte)nr;
-                        if (nc < cMin) cMin = (byte)nc;
-                        if (nc > cMax) cMax = (byte)nc;
-
-                        // Chain detonation
-                        foreach (var other in Bombs)
-                        {
-                            if (!scheduledIds.Contains(other.BombId) && other.Cell.Equals(targetCell))
-                            {
-                                scheduledIds.Add(other.BombId);
-                                due.Enqueue(other);
-                            }
-                        }
-                        if (!tile.FlamePassable) break;
+                        var cell = new GridCell(bomb.Cell.Row + dr * distance, bomb.Cell.Col + dc * distance);
+                        MarkBlastCell(cell, bomb.OwnerId, isCenter: false);
+                        if (cell.Row < rMin) rMin = cell.Row;
+                        if (cell.Row > rMax) rMax = cell.Row;
+                        if (cell.Col < cMin) cMin = cell.Col;
+                        if (cell.Col > cMax) cMax = cell.Col;
                     }
                 }
-
-                explodeMsg.Bombs.Add(new ExplodedBombEntry
+                if (explodeMsg != null)
                 {
-                    PlayerId = bomb.OwnerId,
-                    ClientTime = bomb.PlacedAtMs,
-                    BombId = (byte)Math.Max(1u, bomb.BombId & 0xFFu),
-                    Row = (byte)bomb.Cell.Row,
-                    Column = (byte)bomb.Cell.Col,
-                    RowMin = rMin,
-                    RowMax = rMax,
-                    ColumnMin = cMin,
-                    ColumnMax = cMax
-                });
-            }
-
-            Bombs.RemoveAll(b => scheduledIds.Contains(b.BombId));
-            StepAudioCues |= BattleAudioCue.BombExplode;
-            if (destroyedWalls.Count > 0) StepAudioCues |= BattleAudioCue.WoodBreak;
-
-            // Burn exposed ground pickups caught in flames (excluding walls just opened in this tick) -> 0x0FBF
-            var burnedItems = new ItemsExplodedEventData { PlayerId = LocalPlayerId, Time = ElapsedMs };
-            foreach (var p in Pickups)
-            {
-                if (p.Hidden || p.Consumed || destroyedWalls.Contains(p.Cell)) continue;
-                if (HasFlameAt(p.Cell))
-                {
-                    p.Consumed = true;
-                    burnedItems.Items.Add((p.SceneId, (byte)p.Cell.Row, (byte)p.Cell.Col));
+                    explodeMsg.Bombs.Add(new ExplodedBombEntry
+                    {
+                        PlayerId = bomb.OwnerId,
+                        ClientTime = bomb.PlacedAtMs,
+                        BombId = (byte)Math.Max(1u, bomb.BombId & 0xFFu),
+                        Row = (byte)bomb.Cell.Row,
+                        Column = (byte)bomb.Cell.Col,
+                        RowMin = (byte)rMin,
+                        RowMax = (byte)rMax,
+                        ColumnMin = (byte)cMin,
+                        ColumnMax = (byte)cMax
+                    });
                 }
             }
-            if (burnedItems.Items.Count > 0 && LocalPlayerId == ArbitratorPlayerId)
+
+            // Native FA4 computes the entire batch against the old static layers, then commits objects and walls.
+            ItemsExplodedEventData burnedItems = null;
+            for (int i = 0; i < _blastObjects.Count; i++)
+            {
+                GridCell cell = _blastObjects[i];
+                foreach (var p in Pickups)
+                {
+                    if (p.Hidden || p.Consumed || !p.Cell.Equals(cell)) continue;
+                    p.Consumed = true;
+                    if (emitWire)
+                    {
+                        if (burnedItems == null) burnedItems = new ItemsExplodedEventData { PlayerId = LocalPlayerId, Time = ElapsedMs };
+                        burnedItems.Items.Add((p.SceneId, (byte)cell.Row, (byte)cell.Col));
+                    }
+                }
+                for (int f = FieldObjects.Count - 1; f >= 0; f--)
+                {
+                    if (FieldObjects[f].Cell.Equals(cell) && (FieldObjects[f].ActionId == 42 || FieldObjects[f].ActionId == 43))
+                        FieldObjects.RemoveAt(f);
+                }
+            }
+            bool brokeWall = false;
+            for (int i = 0; i < _blastWalls.Count; i++)
+                brokeWall |= BreakWall(_blastWalls[i], explodeMsg);
+
+            for (int i = Bombs.Count - 1; i >= 0; i--)
+            {
+                if (_explodeDone.Contains(Bombs[i].BombId) || _blastCleared.Contains(Bombs[i].Cell))
+                    Bombs.RemoveAt(i);
+            }
+            SyncNativeBombLinks();
+            StepAudioCues |= BattleAudioCue.BombExplode;
+            if (brokeWall) StepAudioCues |= BattleAudioCue.WoodBreak;
+
+            if (!emitWire) return;
+            if (burnedItems != null && burnedItems.Items.Count > 0)
             {
                 byte[] burnBody = burnedItems.Marshal();
                 OutgoingPeerEvents.Add((ModeEventSchemas.NotifyItemExploded, burnBody));
                 OutgoingTcpEvents.Add((ModeEventSchemas.NotifyItemExploded, burnBody));
             }
-
             byte[] body = explodeMsg.Marshal();
             OutgoingPeerEvents.Add((GameEventSchemas.NotifyBombExplode, body));
             OutgoingTcpEvents.Add((GameEventSchemas.NotifyBombExplode, body));
         }
 
-        private void BreakWall(GridCell cell, BombExplodeMessage explodeMsg)
+        /// <summary>bomb.go blastCells/blastBatch.hit: flame on every blast cell, walls by durability, objects on empty ground.</summary>
+        private void MarkBlastCell(GridCell cell, ushort ownerId, bool isCenter)
+        {
+            _blastCleared.Add(cell);
+            AddFlame(cell, ownerId);
+            if (!Map.InBounds(cell.Row, cell.Col)) return;
+            var tile = Map.Cells[cell.Row * Map.Width + cell.Col];
+            if (!isCenter && tile.Durability > 0 && !tile.IsRetiring && _blastWallSeen.Add(cell))
+                _blastWalls.Add(cell);
+            if (tile.Collision == CellCollision.Open && !tile.MapElementOccupied && _blastObjectSeen.Add(cell))
+                _blastObjects.Add(cell);
+        }
+
+        /// <summary>
+        /// bomb.go commitBlastBatch for one wall cell: decrement durability or start the 500 ms CMapElem retirement.
+        /// Returns true when a wall entered its destruction countdown.
+        /// </summary>
+        private bool BreakWall(GridCell cell, BombExplodeMessage explodeMsg)
         {
             int idx = cell.Row * Map.Width + cell.Col;
             var tile = Map.Cells[idx];
@@ -1763,29 +2121,90 @@ namespace Qqtang.Core.Battle
             {
                 tile.Durability--;
                 Map.Cells[idx] = tile;
+                return false;
+            }
+            if (explodeMsg != null)
+            {
+                ushort elemId = (ushort)(tile.MapElementId != 0 ? tile.MapElementId : 1);
+                explodeMsg.MapElems.Add(new ExplodedMapElementEntry
+                {
+                    MapElementId = elemId,
+                    Row = (byte)cell.Row,
+                    Column = (byte)cell.Col
+                });
+            }
+            BeginMapRetirement(cell.Row, cell.Col);
+            return true;
+        }
+
+        /// <summary>
+        /// Native hit path for the local actor (FUN_005d3ec1 / 0x0FA5): compares the actor's centre cell with
+        /// flames at their impact instant only. The +/-19 body overlapping a flame from the adjacent cell is the
+        /// original game's 半身 safe position.
+        /// </summary>
+        private void CheckLocalFlameHit(BattleActor local)
+        {
+            if (local == null || local.State != ActorLifeState.Active || local.IsInvulnerable(ElapsedMs)) return;
+            if (!HasImpactingFlameAt(local.CurrentCell)) return;
+            if (local.IsTransformed)
+            {
+                EndTransformation(local, emitWire: true);
+                StepAudioCues |= BattleAudioCue.Damage;
                 return;
             }
-            ushort elemId = (ushort)(tile.MapElementId != 0 ? tile.MapElementId : 1);
-            explodeMsg.MapElems.Add(new ExplodedMapElementEntry
+            if (Lifecycle == BattleLifecycleKind.NativeDurability && local.NativeHitPoints > 0)
             {
-                MapElementId = elemId,
-                Row = (byte)cell.Row,
-                Column = (byte)cell.Col
-            });
-
-            tile.Collision = CellCollision.Open;
-            tile.FlamePassable = true;
-            tile.MapElementOccupied = false;
-            tile.Durability = 0;
-            tile.VisualSceneElementId = 0;
-            Map.Cells[idx] = tile;
-
-            // Reveal any hidden pickup at this cell
-            foreach (var p in Pickups)
-            {
-                if (p.Hidden && !p.Consumed && p.Cell.Equals(cell))
-                    p.Hidden = false;
+                local.NativeHitPoints--;
+                local.ShieldActiveUntilMs = ElapsedMs + 1500;
+                StepAudioCues |= BattleAudioCue.Damage;
+                var harmed = new EntityHarmedEventData
+                {
+                    ObjectId = local.PlayerId, Time = ElapsedMs,
+                    PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY),
+                    IsAvatar = false, LossHp = 0
+                };
+                byte[] hBody = harmed.Marshal();
+                OutgoingPeerEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
+                OutgoingTcpEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
+                if (local.NativeHitPoints == 0)
+                {
+                    local.State = ActorLifeState.Dead;
+                    StepAudioCues |= BattleAudioCue.Eliminated;
+                    var dieMsg = new PlayerDeathMessage
+                    {
+                        PlayerId = local.PlayerId, ClientTime = ElapsedMs,
+                        PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY)
+                    };
+                    byte[] dBody = dieMsg.Marshal();
+                    OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
+                    OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
+                }
+                return;
             }
+            TrapLocalActor(local);
+        }
+
+        /// <summary>resetActorOnHit + trap: stop, clear the movement modifier, face down, publish 0x0FA5 and the hit checkpoint.</summary>
+        private void TrapLocalActor(BattleActor local)
+        {
+            local.State = ActorLifeState.Trapped;
+            local.TrappedElapsedMs = 0;
+            local.Moving = false;
+            ClearMovementStatus(local);
+            local.Facing = BattleDirection.Down;
+            StepAudioCues |= BattleAudioCue.Trapped;
+            var hitMsg = new PlayerExplodedMessage
+            {
+                PlayerId = local.PlayerId,
+                ClientTime = ElapsedMs,
+                PosX = (ushort)Math.Max(0, local.PosX),
+                PosY = (ushort)Math.Max(0, local.PosY),
+                IsAvatar = false
+            };
+            byte[] body = hitMsg.Marshal();
+            OutgoingPeerEvents.Add((GameEventSchemas.PlayerBeExploded, body));
+            OutgoingTcpEvents.Add((GameEventSchemas.PlayerBeExploded, body));
+            EmitLocalHitCheckpoint(local);
         }
 
         private void StepCombatAndPickups(uint deltaMs)
@@ -1793,65 +2212,12 @@ namespace Qqtang.Core.Battle
             BattleActor local = LocalActor;
             if (local == null) return;
 
-            // 1. Local flame hit check -> strips transformation OR decrements NativeDurability (Rules 7/8) OR Traps (0x0FA5)
-            if (local.State == ActorLifeState.Active && !local.IsInvulnerable(ElapsedMs) && HasFlameAt(local.CurrentCell))
-            {
-                if (local.IsTransformed)
-                {
-                    EndTransformation(local, emitWire: true);
-                    StepAudioCues |= BattleAudioCue.Damage;
-                }
-                else if (Lifecycle == BattleLifecycleKind.NativeDurability && local.NativeHitPoints > 0)
-                {
-                    local.NativeHitPoints--;
-                    local.ShieldActiveUntilMs = ElapsedMs + 1500;
-                    StepAudioCues |= BattleAudioCue.Damage;
-                    var harmed = new EntityHarmedEventData
-                    {
-                        ObjectId = local.PlayerId, Time = ElapsedMs,
-                        PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY),
-                        IsAvatar = false, LossHp = 0
-                    };
-                    byte[] hBody = harmed.Marshal();
-                    OutgoingPeerEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
-                    OutgoingTcpEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
-                    if (local.NativeHitPoints == 0)
-                    {
-                        local.State = ActorLifeState.Dead;
-                        StepAudioCues |= BattleAudioCue.Eliminated;
-                        var dieMsg = new PlayerDeathMessage
-                        {
-                            PlayerId = local.PlayerId, ClientTime = ElapsedMs,
-                            PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY)
-                        };
-                        byte[] dBody = dieMsg.Marshal();
-                        OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
-                        OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
-                    }
-                }
-                else
-                {
-                    local.State = ActorLifeState.Trapped;
-                    local.TrappedElapsedMs = 0;
-                    local.Moving = false;
-                    StepAudioCues |= BattleAudioCue.Trapped;
-                    var hitMsg = new PlayerExplodedMessage
-                    {
-                        PlayerId = local.PlayerId,
-                        ClientTime = ElapsedMs,
-                        PosX = (ushort)local.PosX,
-                        PosY = (ushort)local.PosY,
-                        IsAvatar = false
-                    };
-                    byte[] body = hitMsg.Marshal();
-                    OutgoingPeerEvents.Add((GameEventSchemas.PlayerBeExploded, body));
-                    OutgoingTcpEvents.Add((GameEventSchemas.PlayerBeExploded, body));
-                }
-            }
+            // 1. Flame hits were sampled once at the explosion instant before movement (CheckLocalFlameHit).
 
-            // 2. Local pickup collection (blocked if Duck transformation cannot collect items)
+            // 2. Local pickup collection (blocked if Duck transformation cannot collect items).
+            //    FUN_0060c518 runs from the DiffGrid handler only when the actor centre crosses into a new cell.
             bool localCanCollect = !TryGetTransformation(local.TransformationSceneId, out var localTd) || localTd.CanCollectItems;
-            if (local.State == ActorLifeState.Active && localCanCollect)
+            if (local.State == ActorLifeState.Active && localCanCollect && local.CrossedCellThisStep)
             {
                 GridCell lc = local.CurrentCell;
                 foreach (var pickup in Pickups)
@@ -1882,13 +2248,14 @@ namespace Qqtang.Core.Battle
                 }
             }
 
-            // 3. Contact rescue/kill with trapped actors
-            if (local.State == ActorLifeState.Active)
+            // 3. Contact rescue/kill with trapped actors: rule-1 producer 0060c148 tests both coordinate deltas
+            //    strictly against 41.0, and only when the active actor crossed a cell boundary (server actor_state.go).
+            if (local.State == ActorLifeState.Active && local.CrossedCellThisStep)
             {
                 foreach (var other in Actors)
                 {
                     if (other.PlayerId == local.PlayerId || other.State != ActorLifeState.Trapped) continue;
-                    if (Math.Abs(local.PosX - other.PosX) <= 28 && Math.Abs(local.PosY - other.PosY) <= 28)
+                    if (IsNativeContact(local, other))
                     {
                         var inter = new PlayerInteractionMessage
                         {
@@ -2008,21 +2375,7 @@ namespace Qqtang.Core.Battle
                     }
                     else
                     {
-                        local.State = ActorLifeState.Trapped;
-                        local.TrappedElapsedMs = 0;
-                        local.Moving = false;
-                        StepAudioCues |= BattleAudioCue.Trapped;
-                        if (!IsOfflineSoloMode)
-                        {
-                            var hitMsg = new PlayerExplodedMessage
-                            {
-                                PlayerId = local.PlayerId, ClientTime = ElapsedMs,
-                                PosX = (ushort)local.PosX, PosY = (ushort)local.PosY, IsAvatar = false
-                            };
-                            byte[] hBody = hitMsg.Marshal();
-                            OutgoingPeerEvents.Add((GameEventSchemas.PlayerBeExploded, hBody));
-                            OutgoingTcpEvents.Add((GameEventSchemas.PlayerBeExploded, hBody));
-                        }
+                        TrapLocalActor(local);
                     }
                 }
 
@@ -2336,6 +2689,8 @@ namespace Qqtang.Core.Battle
                 over.Results.Add(entry);
             }
             OutgoingTcpEvents.Add((GameEventSchemas.NotifyGameOver, over.Marshal()));
+            // The conclusion is final: no further scene update (heartbeat, explosion, ...) may trail GAME_OVER.
+            IsFinished = true;
         }
 
         private List<FieldPickup> ScatterDeathDrops(BattleActor victim)
@@ -2390,7 +2745,7 @@ namespace Qqtang.Core.Battle
             foreach (var actor in Actors)
             {
                 if (actor.IsLocal || actor.State == ActorLifeState.Dead) continue;
-                if (actor.State == ActorLifeState.Active && !actor.IsInvulnerable(ElapsedMs) && HasFlameAt(actor.CurrentCell))
+                if (actor.State == ActorLifeState.Active && !actor.IsInvulnerable(ElapsedMs) && HasImpactingFlameAt(actor.CurrentCell))
                 {
                     if (Lifecycle == BattleLifecycleKind.NativeDurability && actor.NativeHitPoints > 0)
                     {
@@ -2403,14 +2758,17 @@ namespace Qqtang.Core.Battle
                         actor.State = ActorLifeState.Trapped;
                         actor.TrappedElapsedMs = 0;
                         actor.Moving = false;
+                        ClearMovementStatus(actor);
+                        actor.Facing = BattleDirection.Down;
                     }
                 }
-                if (actor.State == ActorLifeState.Active)
+                if (actor.State == ActorLifeState.Active && actor.CrossedCellThisStep)
                 {
                     GridCell ac = actor.CurrentCell;
+                    bool botCanCollect = !TryGetTransformation(actor.TransformationSceneId, out var botTd) || botTd.CanCollectItems;
                     foreach (var p in Pickups)
                     {
-                        if (!p.Hidden && !p.Consumed && p.Cell.Equals(ac))
+                        if (botCanCollect && !p.Hidden && !p.Consumed && p.Cell.Equals(ac))
                         {
                             p.Consumed = true;
                             ApplyPickupEffect(actor, p.SceneId, p.Cell);
@@ -2419,7 +2777,7 @@ namespace Qqtang.Core.Battle
                     foreach (var other in Actors)
                     {
                         if (other.PlayerId == actor.PlayerId || other.State != ActorLifeState.Trapped) continue;
-                        if (Math.Abs(actor.PosX - other.PosX) <= 28 && Math.Abs(actor.PosY - other.PosY) <= 28)
+                        if (IsNativeContact(actor, other))
                         {
                             if (other.TeamId == actor.TeamId) { other.State = ActorLifeState.Active; other.TrappedElapsedMs = 0; actor.RescueCount++; }
                             else { other.State = ActorLifeState.Dead; actor.KillCount++; ScatterDeathDrops(other); }
@@ -2592,59 +2950,87 @@ namespace Qqtang.Core.Battle
                     {
                         BattleActor actor = GetActor(entry.PlayerId);
                         if (actor == null || actor.IsLocal) continue;
-                        actor.PosX = entry.Move.CurrentPosX;
-                        actor.PosY = entry.Move.CurrentPosY;
-                        actor.TargetPosX = entry.Move.EndPosX;
-                        actor.TargetPosY = entry.Move.EndPosY;
-                        actor.HasRemoteTarget = true;
-                        actor.Moving = (entry.Move.WalkAndDirection & 0x10) != 0;
-                        actor.Facing = FromNativeWalkByte(entry.Move.WalkAndDirection);
-                        if (entry.Move.Speed > 0 && entry.Move.Speed < SpeedPixelsPerSecondByRate.Length)
-                            actor.SpeedRate = entry.Move.Speed;
+                        var m = entry.Move;
+                        ObservePeerClock(entry.PlayerId, m.TimeStamp);
+                        ReconcileRemoteMovementPath(actor, new NativeRemoteMove
+                        {
+                            Sequence = m.Sequence,
+                            TimeMs = m.TimeStamp,
+                            CurrentX = m.CurrentPosX,
+                            CurrentY = m.CurrentPosY,
+                            CornerX = m.CornerPosX,
+                            CornerY = m.CornerPosY,
+                            EndX = m.EndPosX,
+                            EndY = m.EndPosY,
+                            Direction = FromNativeWalkByte(m.WalkAndDirection),
+                            Speed = m.Speed,
+                            Moving = (m.WalkAndDirection & 0x10) != 0,
+                            Forced = (m.WalkAndDirection & 0x20) != 0
+                        });
                     }
                     break;
 
                 case GameEventSchemas.PlayerUseBomb:
                 case GameEventSchemas.NotifyPlayerUseBomb:
+                {
                     var placed = PlayerUseBombMessage.Parse(body);
                     var key = (placed.PlayerId, placed.ClientTime, placed.Row, placed.Column);
                     if (!_seenRemoteBombs.Add(key)) return;
+                    if (!Map.InBounds(placed.Row, placed.Column)) return;
+                    // The remote 0x0FA3 consumer (FUN_006084bf) does not repeat the occupancy check, and the fuse runs
+                    // on the shared scene clock from the producer's ClientTime. Clamp only clearly impossible clocks.
+                    uint nativeExplodeAt = placed.ClientTime + BombFuseMs + 1;
+                    uint explodeAt = Math.Max(ElapsedMs, Math.Min(nativeExplodeAt, ElapsedMs + BombFuseMs + 1));
                     Bombs.Add(new ActiveBomb
                     {
                         BombId = _nextBombId++,
                         OwnerId = placed.PlayerId,
                         Cell = new GridCell(placed.Row, placed.Column),
-                        Power = (byte)Math.Max(1, (int)placed.Power),
+                        // PLAYER_USE_BOMB carries the blast reach plus one.
+                        Power = (byte)Math.Max(1, Math.Min(255, (int)placed.Power - 1)),
                         PlacedAtMs = placed.ClientTime,
-                        ExplodeAtMs = Math.Max(ElapsedMs, placed.ClientTime) + BombFuseMs + 1,
+                        ExplodeAtMs = explodeAt,
                         RemoteOwned = true
                     });
+                    SyncNativeBombLinks();
                     break;
+                }
 
                 case GameEventSchemas.NotifyBombExplode:
+                {
                     var exploded = BombExplodeMessage.Parse(body);
                     foreach (var b in exploded.Bombs)
                     {
-                        Bombs.RemoveAll(x => x.Cell.Row == b.Row && x.Cell.Col == b.Column);
+                        // Every bubble on the exploded cross is cleared (exploded or destroyed) exactly as on the arbitrator.
+                        for (int i = Bombs.Count - 1; i >= 0; i--)
+                        {
+                            var bc = Bombs[i].Cell;
+                            bool onColumn = bc.Col == b.Column && bc.Row >= b.RowMin && bc.Row <= b.RowMax;
+                            bool onRow = bc.Row == b.Row && bc.Col >= b.ColumnMin && bc.Col <= b.ColumnMax;
+                            if (onColumn || onRow) Bombs.RemoveAt(i);
+                        }
                         for (int r = b.RowMin; r <= b.RowMax; r++) AddFlame(new GridCell(r, b.Column), b.PlayerId);
-                        for (int c = b.ColumnMin; c <= b.ColumnMax; c++) AddFlame(new GridCell(b.Row, c), b.PlayerId);
+                        for (int c = b.ColumnMin; c <= b.ColumnMax; c++)
+                            if (c != b.Column) AddFlame(new GridCell(b.Row, c), b.PlayerId);
                     }
+                    bool brokeWall = false;
                     foreach (var me in exploded.MapElems)
                     {
                         if (!Map.InBounds(me.Row, me.Column)) continue;
-                        int idx = me.Row * Map.Width + me.Column;
-                        var tile = Map.Cells[idx];
-                        tile.Collision = CellCollision.Open;
-                        tile.FlamePassable = true;
-                        tile.MapElementOccupied = false;
-                        tile.Durability = 0;
-                        tile.VisualSceneElementId = 0;
-                        Map.Cells[idx] = tile;
-                        foreach (var p in Pickups)
-                            if (p.Hidden && !p.Consumed && p.Cell.Row == me.Row && p.Cell.Col == me.Column)
-                                p.Hidden = false;
+                        BeginMapRetirement(me.Row, me.Column);
+                        brokeWall = true;
                     }
+                    foreach (var it in exploded.Items)
+                    {
+                        foreach (var p in Pickups)
+                            if (!p.Hidden && !p.Consumed && p.Cell.Row == it.Row && p.Cell.Col == it.Column)
+                                p.Consumed = true;
+                    }
+                    SyncNativeBombLinks();
+                    StepAudioCues |= BattleAudioCue.BombExplode;
+                    if (brokeWall) StepAudioCues |= BattleAudioCue.WoodBreak;
                     break;
+                }
 
                 case GameEventSchemas.PlayerBeExploded:
                 case GameEventSchemas.NotifyPlayerExploded:
@@ -2652,8 +3038,14 @@ namespace Qqtang.Core.Battle
                     var hitActor = GetActor(hit.PlayerId);
                     if (hitActor != null && hitActor.State == ActorLifeState.Active)
                     {
+                        // resetActorOnHit: stop path playback, clear the movement modifier and face down.
+                        StopRemoteMotion(hitActor);
                         hitActor.State = ActorLifeState.Trapped;
                         hitActor.TrappedElapsedMs = 0;
+                        hitActor.Moving = false;
+                        hitActor.MovementStatus = MovementStatusKind.None;
+                        hitActor.MovementStatusExpiresAtMs = 0;
+                        hitActor.Facing = BattleDirection.Down;
                         hitActor.PosX = hit.PosX;
                         hitActor.PosY = hit.PosY;
                     }
@@ -2784,7 +3176,10 @@ namespace Qqtang.Core.Battle
                     var mb = MoveBombEventData.Parse(body);
                     var bomb = Bombs.Find(b => b.Cell.Row == mb.FromRow && b.Cell.Col == mb.FromCol);
                     if (bomb != null && Map.InBounds(mb.ToRow, mb.ToCol))
+                    {
                         bomb.Cell = new GridCell(mb.ToRow, mb.ToCol);
+                        bomb.FlightUntilMs = ElapsedMs + BombFlightMs;
+                    }
                     break;
                 }
 
@@ -2810,12 +3205,17 @@ namespace Qqtang.Core.Battle
                     var rActor = GetActor(rel.PlayerId);
                     if (rActor != null)
                     {
+                        StopRemoteMotion(rActor);
                         rActor.State = ActorLifeState.Active;
                         rActor.TrappedElapsedMs = 0;
                         rActor.PosX = rel.Col * CellSizePixels + CellSizePixels / 2;
                         rActor.PosY = rel.Row * CellSizePixels + CellSizePixels / 2;
+                        rActor.PreviousPosX = rActor.PosX;
+                        rActor.PreviousPosY = rActor.PosY;
                         rActor.TargetPosX = rActor.PosX;
                         rActor.TargetPosY = rActor.PosY;
+                        rActor.NativePassActive = false;
+                        rActor.NativePassCollisionValid = false;
                         rActor.ShieldActiveUntilMs = ElapsedMs + 2000;
                     }
                     break;
@@ -3125,6 +3525,7 @@ namespace Qqtang.Core.Battle
                         if (bomb != null && Map.InBounds(kick.DestRow, kick.DestCol))
                         {
                             bomb.Cell = new GridCell(kick.DestRow, kick.DestCol);
+                            bomb.FlightUntilMs = ElapsedMs + BombFlightMs;
                             StepAudioCues |= BattleAudioCue.BombKick;
                         }
                     }
@@ -3247,6 +3648,14 @@ namespace Qqtang.Core.Battle
                         uint elemId = QqTea.ReadUInt32BE(el, 4);
                         tile.Collision = CellCollision.Breakable;
                         tile.FlamePassable = false;
+                        tile.NativeGridAttr = 0;
+                        tile.NativeGridAttrSet = false;
+                        tile.RetireAtMs = 0;
+                        tile.PushCounter = 0;
+                        tile.ElementWidth = 1;
+                        tile.ElementHeight = 1;
+                        tile.ElementAnchorRow = (short)r;
+                        tile.ElementAnchorCol = (short)c;
                         tile.MapElementOccupied = true;
                         tile.Pushable = true;
                         tile.Durability = 1;
@@ -3263,17 +3672,7 @@ namespace Qqtang.Core.Battle
                     foreach (var el in exp.Elements)
                     {
                         if (el == null || el.Length < 2) continue;
-                        int r = el[0], c = el[1];
-                        if (!Map.InBounds(r, c)) continue;
-                        int idx = r * Map.Width + c;
-                        var tile = Map.Cells[idx];
-                        tile.Collision = CellCollision.Open;
-                        tile.FlamePassable = true;
-                        tile.MapElementOccupied = false;
-                        tile.Pushable = false;
-                        tile.Durability = 0;
-                        tile.VisualSceneElementId = 0;
-                        Map.Cells[idx] = tile;
+                        BeginMapRetirement(el[0], el[1]);
                     }
                     StepAudioCues |= BattleAudioCue.WoodBreak;
                     break;
@@ -3285,6 +3684,7 @@ namespace Qqtang.Core.Battle
                     var ka = GetActor(kn.PlayerId);
                     if (ka != null && ka.State != ActorLifeState.Dead)
                     {
+                        StopRemoteMotion(ka);
                         ka.PosX = kn.PosX;
                         ka.PosY = kn.PosY;
                         if (ka.NativeHitPoints > 0) ka.NativeHitPoints--;
@@ -3324,6 +3724,7 @@ namespace Qqtang.Core.Battle
                         var aa = GetActor(aff.playerId);
                         if (aa != null && aa.State != ActorLifeState.Dead)
                         {
+                            StopRemoteMotion(aa);
                             aa.PosX = (int)aff.posX;
                             aa.PosY = (int)aff.posY;
                             aa.TargetPosX = aa.PosX;
@@ -3380,6 +3781,7 @@ namespace Qqtang.Core.Battle
                 case 3:
                     actor.BasicPickupDelta[2]++;
                     actor.SpeedRate = (byte)Math.Min(actor.MaxSpeedRate, actor.SpeedRate + 1);
+                    actor.MoveRemainder = 0; // pickup.go: a speed attribute change restarts the fractional accumulator
                     return;
                 case 4: actor.SceneFourEffectExpiresAtMs = Math.Max(actor.SceneFourEffectExpiresAtMs, ElapsedMs + 30_000u); return;
                 case 5:
@@ -3473,6 +3875,32 @@ namespace Qqtang.Core.Battle
             for (int i = 0; i < Flames.Count; i++)
                 if (Flames[i].Cell.Equals(cell)) return true;
             return false;
+        }
+
+        /// <summary>Flames still at their explosion instant (the only moment the native hit path samples actors).</summary>
+        private bool HasImpactingFlameAt(GridCell cell)
+        {
+            for (int i = 0; i < Flames.Count; i++)
+                if (Flames[i].Impacting && Flames[i].Cell.Equals(cell)) return true;
+            return false;
+        }
+
+        /// <summary>Rule-1 contact producer 0060c148: both coordinate deltas strictly inside 41.0 px.</summary>
+        private static bool IsNativeContact(BattleActor actor, BattleActor target)
+        {
+            int dx = actor.PosX - target.PosX, dy = actor.PosY - target.PosY;
+            return dx > -41 && dx < 41 && dy > -41 && dy < 41;
+        }
+
+        /// <summary>Smoothed (1/8 EMA) lead of a peer's scene clock over ours, sampled from PLAYER_MOVE TimeStamp.</summary>
+        private void ObservePeerClock(ushort playerId, uint peerTimeMs)
+        {
+            if (playerId == 0 || ElapsedMs == 0) return;
+            float sample = (float)((long)peerTimeMs - ElapsedMs);
+            if (_peerClockLeadMs.TryGetValue(playerId, out float lead))
+                _peerClockLeadMs[playerId] = lead + (sample - lead) * 0.125f;
+            else
+                _peerClockLeadMs[playerId] = sample;
         }
 
         public static byte ToNativeWalkByte(BattleDirection dir, bool moving, bool forced)

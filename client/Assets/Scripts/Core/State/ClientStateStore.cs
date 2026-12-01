@@ -221,6 +221,29 @@ namespace Qqtang.Core.State
             NotifyChanged();
         }
 
+        public void ApplyLocalMapSelected(ushort mapId)
+        {
+            if (!InRoom) return;
+            MapId = mapId;
+            NotifyChanged();
+        }
+
+        public void ApplyLocalRoomTypeChanged(RoomGameType gameType)
+        {
+            if (!InRoom) return;
+            GameType = gameType;
+            MapId = 0; // Server resets room map to random when game type changes
+            NotifyChanged();
+        }
+
+        public void ApplyLocalRoomModified(string name, RoomPropertyFlag flag)
+        {
+            if (!InRoom) return;
+            if (!string.IsNullOrEmpty(name)) RoomName = name;
+            RoomFlag = (byte)flag;
+            NotifyChanged();
+        }
+
         public void ExitBattleToRoom()
         {
             InBattle = false;

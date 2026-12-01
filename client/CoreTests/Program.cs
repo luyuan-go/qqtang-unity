@@ -28,6 +28,7 @@ namespace Qqtang.Core.Tests
                 TestGameplayBatchRoundTrip();
                 TestPhase4CodecsAndProgression();
                 TestRule1SimulationMechanics();
+                NativeParityTests.RunAll(Pass);
                 TestAuthenticBattleItemsAndTransformations();
                 TestOfflineSoloAiAndBossMechanics();
                 TestPhase5NativeModesAndCodecs();
@@ -59,6 +60,35 @@ namespace Qqtang.Core.Tests
         {
             _passed++;
             Console.WriteLine($"[PASS] {name}");
+        }
+
+        /// <summary>
+        /// Places the local actor on an open neighbour of <paramref name="target"/> and walks it across the cell
+        /// boundary. Returns every TCP event produced on the way (each Step clears the simulation's outbox).
+        /// </summary>
+        private static List<(ushort schemaId, byte[] body)> WalkLocalInto(Rule1BattleSimulation sim, GridCell target)
+        {
+            var tcp = new List<(ushort schemaId, byte[] body)>();
+            var local = sim.LocalActor;
+            var options = new (int dr, int dc, BattleDirection dir)[]
+            {
+                (0, -1, BattleDirection.Right), (0, 1, BattleDirection.Left), (-1, 0, BattleDirection.Down), (1, 0, BattleDirection.Up)
+            };
+            foreach (var (dr, dc, dir) in options)
+            {
+                int r = target.Row + dr, c = target.Col + dc;
+                if (!sim.Map.InBounds(r, c) || sim.Map.GetCell(r, c).Collision != CellCollision.Open) continue;
+                if (sim.Bombs.Any(b => b.Cell.Row == r && b.Cell.Col == c)) continue;
+                local.PosX = c * 40 + 20;
+                local.PosY = r * 40 + 20;
+                for (int i = 0; i < 80 && !local.CurrentCell.Equals(target); i++)
+                {
+                    sim.Step(25, dir, false);
+                    tcp.AddRange(sim.OutgoingTcpEvents);
+                }
+                if (local.CurrentCell.Equals(target)) return tcp;
+            }
+            throw new Exception($"Could not walk the local actor into {target}");
         }
 
         private static void TestQqTeaRoundTrip()
@@ -285,8 +315,12 @@ namespace Qqtang.Core.Tests
             Assert(sim.Projectiles.Count == 0 && sim.Bombs.Count == 0, "Dart projectile should detonate target bomb after 1000ms");
 
             // 3. Transformation 115 (Axe Gang -> grants 9 axes) & 110 (Demon -> reversed controls) + 30s expiry + 3s protection
-            sim.Pickups.Add(new FieldPickup { SceneId = 115, Cell = p1.CurrentCell, Hidden = false });
+            //    Native pickups fire from the DiffGrid handler only when the actor centre enters the item cell.
+            GridCell axeCell = p1.CurrentCell;
+            sim.Pickups.Add(new FieldPickup { SceneId = 115, Cell = axeCell, Hidden = false });
             sim.Step(25, BattleDirection.None, false);
+            Assert(!p1.IsTransformed, "A pickup under a standing actor must wait for a native cell entry");
+            WalkLocalInto(sim, axeCell);
             Assert(p1.IsTransformed && p1.TransformationSceneId == 115 && p1.AxeCount == 9, "Transformation 115 must grant 9 axes");
             sim.Step(30_050, BattleDirection.None, false);
             Assert(!p1.IsTransformed && p1.AxeCount == 0 && p1.IsInvulnerable(sim.ElapsedMs), "Transformation expiry must strip axes and grant 3s protection");
@@ -439,14 +473,18 @@ namespace Qqtang.Core.Tests
             Assert(sim4.RoundDurationMs == 180_000u && sim4.Lifecycle == BattleLifecycleKind.TimedRespawn, "Rule 4 should be 180s TimedRespawn");
             Assert(sim4.ScheduledPickups.Count == 1 && sim4.ScheduledPickups[0].DueMs >= 60_000u, "Delayed scheduled pickup not queued");
             sim4.LocalActor.PosX = 20; sim4.LocalActor.PosY = 20; // (0,0)
-            sim4.Map.Cells[0].NativeGridAttr = 15 & ~1u; // Block Right exit from (0,0)
+            // Native source exit (FUN_005cfc10 direction|0x80): leaving Right queries the reverse (Left = 2) mask bit.
+            sim4.Map.Cells[0].NativeGridAttr = 0x0F0F;
             sim4.Map.Cells[0].NativeGridAttrSet = true;
-            sim4.Map.Cells[0].NativePlayerExitAttr = 15 & ~1u;
+            sim4.Map.Cells[0].NativePlayerExitAttr = 15 & ~2u;
             sim4.Map.Cells[0].NativePlayerExitAttrSet = true;
             sim4.Step(3000, BattleDirection.None, false);
             int startX = sim4.LocalActor.PosX;
             for (int i = 0; i < 8; i++) sim4.Step(50, BattleDirection.Right, false);
-            Assert(sim4.LocalActor.CurrentCell.Col == 0 && sim4.LocalActor.PosX >= startX, "Directional exit attr should block moving right out of (0,0)");
+            Assert(sim4.LocalActor.CurrentCell.Col == 0 && sim4.LocalActor.PosX == startX, "Directional exit attr should block moving right out of (0,0)");
+            for (int i = 0; i < 4; i++) sim4.Step(50, BattleDirection.Down, false);
+            Assert(sim4.LocalActor.PosY > 20, "Down exit (reverse Up mask set) must stay open");
+            sim4.LocalActor.PosX = 20; sim4.LocalActor.PosY = 20;
             sim4.LocalActor.State = ActorLifeState.Dead;
             sim4.LocalActor.RespawnAtMs = sim4.ElapsedMs + 100;
             sim4.Step(120, BattleDirection.None, false);
@@ -538,6 +576,27 @@ namespace Qqtang.Core.Tests
                 var fileMap = MapDataLoader.LoadMapFilenamesFromMapDescPy(mapDescPath);
                 Assert(fileMap.Count >= 300, $"Expected mapDesc.py filename map >= 300, got {fileMap.Count}");
                 Assert(catalogs.AdventureMaps.Count >= 40, $"Expected >=40 PVE adventure maps, got {catalogs.AdventureMaps.Count}");
+                Assert(catalogs.MapsById.TryGetValue(801, out var m801) && m801.Family == "bun" && m801.MinPoints == 200 && !m801.RequiresItemField,
+                    $"Expected map 801 (抢包子01) to be bun/200pts/no-item, got fam={m801?.Family} pts={m801?.MinPoints} item={m801?.RequiresItemField}");
+                Assert(catalogs.MapsById.TryGetValue(806, out var m806) && m806.Family == "bun" && m806.MinPoints == 6000,
+                    $"Expected map 806 (抢包子06) to require 6000 pts, got {m806?.MinPoints}");
+                Assert(catalogs.MapsById.TryGetValue(820, out var m820) && m820.Family == "bun" && m820.RequiresItemField,
+                    "Expected map 820 to require CompetitiveItem field");
+
+                Assert(catalogs.ValidateCompetitiveMapSelection(801, RoomGameType.CompetitiveNoItem, 2, 5020, false, out _),
+                    "Map 801 should be selectable at 5020 points in CompetitiveNoItem");
+                Assert(!catalogs.ValidateCompetitiveMapSelection(806, RoomGameType.CompetitiveNoItem, 2, 5020, false, out string r806) && r806.Contains("6000"),
+                    $"Map 806 should be rejected at 5020 points, got: {r806}");
+                Assert(!catalogs.ValidateCompetitiveMapSelection(820, RoomGameType.CompetitiveNoItem, 2, 5020, false, out string r820) && r820.Contains("道具场"),
+                    $"Map 820 should require item field, got: {r820}");
+                Assert(catalogs.ValidateCompetitiveMapSelection(820, RoomGameType.CompetitiveItem, 2, 5020, false, out _),
+                    "Map 820 should be valid in CompetitiveItem");
+
+                var storeCheck = new ClientStateStore();
+                storeCheck.ApplyEnterRoom(new EnterRoomResponseData { ResultId = 0, RoomId = 1, MapId = 201, GameType = RoomGameType.CompetitiveNoItem }, "Test");
+                int vBefore = storeCheck.StateVersion;
+                storeCheck.ApplyLocalMapSelected(801);
+                Assert(storeCheck.MapId == 801 && storeCheck.StateVersion > vBefore, "ApplyLocalMapSelected must update MapId and bump StateVersion");
             }
             Pass($"StaticCatalogs (maps={catalogs.Maps.Count}, pve={catalogs.AdventureMaps.Count}, items={catalogs.ItemsById.Count}, recipes={catalogs.CombineRecipes.Count}, pets={catalogs.PetsByTypeId.Count}, shop={catalogs.ShopCommodities.Count})");
         }
@@ -585,7 +644,17 @@ namespace Qqtang.Core.Tests
                 $"Expected Layer 2 ground=195 and Layer 1 scene>50 in town01_4.map, got ground={groundCount}, scene={sceneCount}");
             Assert(parsed.Cells[0].VisualGroundElementId == 3002 || parsed.Cells[0].VisualGroundElementId == 3003,
                 $"Expected cell 0 VisualGroundElementId to be Layer 2 tile (3002/3003), got {parsed.Cells[0].VisualGroundElementId}");
-            Pass($"Real .map parser ({elements.Count} elements, {parsed.Width}x{parsed.Height}, L2 ground={groundCount}, L1 scene={sceneCount}, 4x2 offset OK)");
+
+            string bunMapPath = Path.Combine(Path.GetDirectoryName(mapPath), "bun01_8.map");
+            if (File.Exists(bunMapPath))
+            {
+                var bunParsed = MapDataLoader.ParseMapBytes(801, File.ReadAllBytes(bunMapPath), elements);
+                int bunGround = bunParsed.VisualObjects.Count(v => v.Layer == 2);
+                int bunScene = bunParsed.VisualObjects.Count(v => v.Layer == 1);
+                Assert(bunParsed.NativeRule == 3 && bunParsed.Width == 15 && bunParsed.Height == 13 && bunGround > 100 && bunScene > 50,
+                    $"Unexpected bun01_8.map parse: rule={bunParsed.NativeRule}, {bunParsed.Width}x{bunParsed.Height}, L2={bunGround}, L1={bunScene}");
+            }
+            Pass($"Real .map parser ({elements.Count} elements, {parsed.Width}x{parsed.Height}, L2 ground={groundCount}, L1 scene={sceneCount}, 4x2 offset + bun01_8 rule=3 OK)");
         }
 
         private static readonly Random PortRng = new Random();
@@ -613,7 +682,7 @@ namespace Qqtang.Core.Tests
         {
             string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
             string serverDir = Path.Combine(repoRoot, "server");
-            string clientPatchedRoot = @"C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched";
+            string clientPatchedRoot = ResolveOriginalClientRoot();
             if (!Directory.Exists(clientPatchedRoot))
             {
                 Console.WriteLine("[SKIP] Live Go server E2E (QQTang-Local/runtime/client-patched not found)");
@@ -638,7 +707,20 @@ namespace Qqtang.Core.Tests
                     UseShellExecute = false
                 });
                 build.WaitForExit();
-                Assert(build.ExitCode == 0, "go build ./cmd/qqt-server failed: " + build.StandardError.ReadToEnd());
+                if (build.ExitCode != 0)
+                {
+                    // The server module may pin a newer Go toolchain than the one installed offline. Fall back to the
+                    // prebuilt local runtime binary of the same unmodified server/ tree (isolated config/db below).
+                    string buildError = build.StandardError.ReadToEnd();
+                    string prebuilt = Path.Combine(repoRoot, "local-runtime", "qqt-server.exe");
+                    Assert(File.Exists(prebuilt), "go build ./cmd/qqt-server failed and no prebuilt local-runtime/qqt-server.exe: " + buildError);
+                    File.Copy(prebuilt, serverExe, true);
+                    Console.WriteLine("[INFO] go build unavailable (" + buildError.Split('\n')[0].Trim() + "); using prebuilt local-runtime/qqt-server.exe");
+                }
+
+                // The local runtime pairs the server with a v848-matching legacy client tree (Commodity.ini catalog check).
+                string legacyClient = Path.Combine(repoRoot, "local-runtime", "legacy-client");
+                string serverClientRoot = Directory.Exists(legacyClient) ? legacyClient : clientPatchedRoot;
 
                 // 2. Write isolated test server config on ephemeral port
                 int gamePort = FindFreeTcpPort();
@@ -651,7 +733,7 @@ namespace Qqtang.Core.Tests
                 string cfgJson = $@"{{
   ""capture_root"": ""{EscapeJson(Path.Combine(tempDir, "captures"))}"",
   ""log_file"": ""{EscapeJson(logPath)}"",
-  ""client_root"": ""{EscapeJson(clientPatchedRoot)}"",
+  ""client_root"": ""{EscapeJson(serverClientRoot)}"",
   ""competitive_map_rules_path"": ""{EscapeJson(Path.Combine(serverDir, "data", "qqt_competitive_map_rules.json"))}"",
   ""database_path"": ""{EscapeJson(dbPath)}"",
   ""seed_uin"": 1000001,
@@ -1008,9 +1090,11 @@ namespace Qqtang.Core.Tests
                     await c1.SendGameEventTcpAsync(advRoomId, GameEventSchemas.NotifyPlayerDie, die.Marshal());
                 }
                 // Verify TCP NotifyPlayerGetItem (0x0FAF) pickup crediting & golden doorway auto-trigger
-                advSim.Pickups.Add(new FieldPickup { SceneId = sampleDropItem ?? 1u, Cell = advSim.LocalActor.CurrentCell, Hidden = false });
-                advSim.Step(25, BattleDirection.None, false);
-                var advPickupEv = advSim.OutgoingTcpEvents.FirstOrDefault(e => e.schemaId == GameEventSchemas.NotifyPlayerGetItem);
+                // Native pickups fire when the actor centre enters the item cell (DiffGrid), so walk onto the loot.
+                GridCell lootCell = advSim.LocalActor.CurrentCell;
+                advSim.Pickups.Add(new FieldPickup { SceneId = sampleDropItem ?? 1u, Cell = lootCell, Hidden = false });
+                var walkTcp = WalkLocalInto(advSim, lootCell);
+                var advPickupEv = walkTcp.FirstOrDefault(e => e.schemaId == GameEventSchemas.NotifyPlayerGetItem);
                 Assert(advPickupEv.body != null, "Adventure Arbitrator did not emit TCP 0x0FAF NotifyPlayerGetItem");
                 await c1.SendGameEventTcpAsync(advRoomId, advPickupEv.schemaId, advPickupEv.body);
                 Assert(advSim.AdventureDoorwayActive, "Adventure doorway did not activate after clearing all NPCs");

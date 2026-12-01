@@ -81,33 +81,110 @@ namespace Qqtang.Core.Battle
     {
         public CellCollision Collision;
         public bool FlamePassable;
+        // Full native GridAttr: player traversal bits 0..3, flame bits 8..11 (005ef1aa / 005ef20f).
         public uint NativeGridAttr;
         public bool NativeGridAttrSet;
+        // FUN_005cfc10 queries only the serialized layer-zero object at the actor origin.
         public uint NativePlayerExitAttr;
         public bool NativePlayerExitAttrSet;
         public bool MapElementOccupied;
+        // Native push producers (FUN_0060cac9): normal actors use canMove&2, the panda avatar uses LifeTime>=0.
         public bool Pushable;
+        public bool PandaPushable;
+        // CMapElem +0x2c contact counter: each 50 ms contact pulse adds two; rule 1 moves the element above 12.
+        public byte PushCounter;
+        public byte ElementWidth;
+        public byte ElementHeight;
+        public short ElementAnchorRow;
+        public short ElementAnchorCol;
+        // CMapElem state-2 countdown (005ef2cf): a destroyed element keeps blocking movement and flames
+        // until this scene clock, then retires into open ground (server native_scene_lifecycle.go).
+        public uint RetireAtMs;
         public byte Durability;
         public uint MapElementId;
         public int VisualGroundElementId;
         public int VisualSceneElementId;
         public int VisualOverlayElementId;
 
+        public bool IsRetiring => RetireAtMs != 0;
+
         /// <summary>
-        /// Exact native directional exit predicate (bit 0=Right, 1=Up, 2=Left, 3=Down)
-        /// matching server/internal/game/battleengine/movement.go:82-84.
+        /// Native destination predicate CMapElem+0x2c (server types.go Tile.PlayerPassable).
+        /// Cells without a native GridAttr fall back to the any-direction collision summary.
+        /// </summary>
+        public bool PlayerPassable(BattleDirection dir)
+        {
+            if (!NativeGridAttrSet) return Collision == CellCollision.Open;
+            return (NativeGridAttr & NativeTraversalBit(dir)) != 0;
+        }
+
+        /// <summary>
+        /// Native source-cell exit query: FUN_005cfc10 ORs the direction with 0x80, which the
+        /// layer-zero object evaluates against the reverse direction mask (server types.go Tile.PlayerExitPassable).
+        /// Callers only apply it when <see cref="NativeGridAttrSet"/> is true, exactly like movement.go:82.
         /// </summary>
         public bool PlayerExitPassable(BattleDirection dir)
         {
-            if (!NativeGridAttrSet && !NativePlayerExitAttrSet) return true;
-            uint attr = NativePlayerExitAttrSet ? NativePlayerExitAttr : NativeGridAttr;
+            BattleDirection reverse = OppositeDirection(dir);
+            if (NativePlayerExitAttrSet) return (NativePlayerExitAttr & NativeTraversalBit(reverse)) != 0;
+            return PlayerPassable(reverse);
+        }
+
+        /// <summary>Native flame predicate CMapElem+0x30 (server types.go Tile.FlamePassableIn).</summary>
+        public bool FlamePassableIn(BattleDirection dir)
+        {
+            if (!NativeGridAttrSet) return FlamePassable;
+            return (NativeGridAttr & (NativeTraversalBit(dir) << 8)) != 0;
+        }
+
+        /// <summary>
+        /// Replaces every gameplay field with retired open ground (server: Tile{Kind: CellOpen, FlamePassable: true})
+        /// while keeping the ground/overlay visual layers.
+        /// </summary>
+        public void ClearToOpenGround()
+        {
+            Collision = CellCollision.Open;
+            FlamePassable = true;
+            NativeGridAttr = 0;
+            NativeGridAttrSet = false;
+            NativePlayerExitAttr = 0;
+            NativePlayerExitAttrSet = false;
+            MapElementOccupied = false;
+            Pushable = false;
+            PandaPushable = false;
+            PushCounter = 0;
+            ElementWidth = 0;
+            ElementHeight = 0;
+            ElementAnchorRow = 0;
+            ElementAnchorCol = 0;
+            RetireAtMs = 0;
+            Durability = 0;
+            MapElementId = 0;
+            VisualSceneElementId = 0;
+        }
+
+        /// <summary>Native traversal bit (server types.go nativeTraversalBit): Right=8, Up=4, Left=2, Down=1.</summary>
+        public static uint NativeTraversalBit(BattleDirection dir)
+        {
             switch (dir)
             {
-                case BattleDirection.Right: return (attr & 1u) != 0;
-                case BattleDirection.Up: return (attr & 2u) != 0;
-                case BattleDirection.Left: return (attr & 4u) != 0;
-                case BattleDirection.Down: return (attr & 8u) != 0;
-                default: return true;
+                case BattleDirection.Right: return 8u;
+                case BattleDirection.Up: return 4u;
+                case BattleDirection.Left: return 2u;
+                case BattleDirection.Down: return 1u;
+                default: return 15u;
+            }
+        }
+
+        public static BattleDirection OppositeDirection(BattleDirection dir)
+        {
+            switch (dir)
+            {
+                case BattleDirection.Up: return BattleDirection.Down;
+                case BattleDirection.Down: return BattleDirection.Up;
+                case BattleDirection.Left: return BattleDirection.Right;
+                case BattleDirection.Right: return BattleDirection.Left;
+                default: return BattleDirection.None;
             }
         }
     }
@@ -322,11 +399,13 @@ namespace Qqtang.Core.Battle
 
             for (int i = 0; i < cellCount; i++)
             {
+                // server/internal/game/mapdata/competitive_battlefield.go:215 initial open cell.
                 map.Cells[i] = new BattleCell
                 {
                     Collision = CellCollision.Open,
                     FlamePassable = true,
-                    NativePlayerExitAttr = 15
+                    NativePlayerExitAttr = 15,
+                    NativePlayerExitAttrSet = true
                 };
             }
 
@@ -373,10 +452,19 @@ namespace Qqtang.Core.Battle
 
                         if (elements == null || !elements.TryGetValue((uint)raw, out var def))
                         {
-                            if (layer == 0) map.Cells[idx].NativePlayerExitAttr = 0;
-                            map.Cells[idx].Collision = CellCollision.Solid;
-                            map.Cells[idx].MapElementOccupied = true;
-                            map.Cells[idx].FlamePassable = false;
+                            // competitive_battlefield.go:243 unknown element: solid anchor cell, no native GridAttr.
+                            BattleCell previous = map.Cells[idx];
+                            map.Cells[idx] = new BattleCell
+                            {
+                                Collision = CellCollision.Solid,
+                                MapElementOccupied = true,
+                                FlamePassable = false,
+                                NativePlayerExitAttr = layer == 0 ? 0u : previous.NativePlayerExitAttr,
+                                NativePlayerExitAttrSet = true,
+                                VisualGroundElementId = previous.VisualGroundElementId,
+                                VisualSceneElementId = previous.VisualSceneElementId,
+                                VisualOverlayElementId = previous.VisualOverlayElementId
+                            };
                             continue;
                         }
 
@@ -389,24 +477,40 @@ namespace Qqtang.Core.Battle
                                 int tidx = tr * (int)width + tc;
                                 uint attr = def.GridAttrs[Math.Min(lr * def.Width + lc, def.GridAttrs.Length - 1)];
 
-                                BattleCell projected = map.Cells[tidx];
-                                projected.MapElementOccupied = true;
-                                projected.FlamePassable = (attr & 0xF00u) != 0;
-                                projected.NativeGridAttr = attr;
-                                projected.NativeGridAttrSet = true;
-                                if (layer == 0)
+                                // FUN_005d839c is last-writer-wins: every footprint cell receives a fresh projection
+                                // (competitive_battlefield.go:265). Only the visual layer ids survive.
+                                BattleCell previous = map.Cells[tidx];
+                                var projected = new BattleCell
                                 {
-                                    projected.NativePlayerExitAttr = attr;
-                                    projected.NativePlayerExitAttrSet = true;
-                                }
-                                projected.Durability = def.LifeTime > 0 ? (byte)Math.Min(255, def.LifeTime) : (byte)0;
+                                    MapElementOccupied = true,
+                                    FlamePassable = (attr & 0xF00u) != 0,
+                                    NativeGridAttr = attr,
+                                    NativeGridAttrSet = true,
+                                    NativePlayerExitAttr = layer == 0 ? attr : previous.NativePlayerExitAttr,
+                                    NativePlayerExitAttrSet = true,
+                                    Collision = CellCollision.Open,
+                                    VisualGroundElementId = previous.VisualGroundElementId,
+                                    VisualSceneElementId = previous.VisualSceneElementId,
+                                    VisualOverlayElementId = previous.VisualOverlayElementId
+                                };
+                                // LifeTime is independent of traversal: walkable grass may still be destructible.
+                                if (def.LifeTime > 0) projected.Durability = (byte)Math.Min(255, def.LifeTime);
                                 if ((attr & 0xFu) == 0)
                                     projected.Collision = def.LifeTime > 0 ? CellCollision.Breakable : CellCollision.Solid;
-                                else
-                                    projected.Collision = CellCollision.Open;
-                                if (def.LifeTime > 0 || (def.CanMove & 2u) != 0)
+                                // FUN_005d8900 only moves 1x1 elements; normal actors need canMove&2, panda needs LifeTime>=0.
+                                bool movableSize = def.Width == 1 && def.Height == 1;
+                                bool normalPushable = movableSize && (attr & 0xFu) == 0 && (def.CanMove & 2u) != 0;
+                                bool pandaPushable = movableSize && (attr & 0xFu) == 0 && def.LifeTime >= 0;
+                                if (normalPushable || pandaPushable || def.LifeTime > 0)
+                                {
                                     projected.MapElementId = def.Id;
-                                projected.Pushable = (def.CanMove & 2u) != 0;
+                                    projected.Pushable = normalPushable;
+                                    projected.PandaPushable = pandaPushable;
+                                    projected.ElementWidth = (byte)Math.Min(255, Math.Max(1, def.Width));
+                                    projected.ElementHeight = (byte)Math.Min(255, Math.Max(1, def.Height));
+                                    projected.ElementAnchorRow = (short)row;
+                                    projected.ElementAnchorCol = (short)col;
+                                }
                                 map.Cells[tidx] = projected;
                             }
                         }
