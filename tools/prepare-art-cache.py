@@ -2,9 +2,10 @@
 """Prepare local Unity StreamingAssets art, motion, UI skin, audio, metadata & map cache (ZERO images committed to Git).
 
 Priority order for every visual asset:
-  1. New Daoist-chibi replacement PNG from local E:\\work\\qqtang-daoist-remake
-     (or GitHub raw URL of luhailong-java/qqtang-daoist-remake).
-  2. Original QQTang client .img / data/object.pkg fallback decoded locally from QQTang-Local.
+  1. New Daoist-chibi replacement PNG from local companion repo `qqtang-daoist-remake`
+     (auto-discovered via $QQTANG_DAOIST_ART_DIR, sibling directories, or GitHub raw URL).
+  2. Original QQTang client .img / data/object.pkg fallback decoded locally from $QQTANG_ORIG_CLIENT_DIR
+     or ~/Downloads/.../QQTang-Local/runtime/client-patched.
   3. Unity runtime procedural fallback if neither is cached locally.
 
 All outputs go to gitignored directories:
@@ -19,6 +20,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import json
+import os
 import re
 import shutil
 import struct
@@ -39,14 +41,38 @@ REMAKE_RAW_BASE = (
     "luhailong-java/qqtang-daoist-remake/codex/initial-public"
 )
 
-DEFAULT_LOCAL_REMAKE_CANDIDATES = [
-    Path(r"E:\work\qqtang-daoist-remake"),
-]
 
-DEFAULT_ORIGINAL_CLIENT_CANDIDATES = [
-    Path(r"C:\Users\luyua\Downloads\ABDM\Compressed\QQTang-Local\QQTang-Local\runtime\client-patched"),
-    Path(r"C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched"),
-]
+def _discover_default_remake_candidates() -> List[Path]:
+    candidates: List[Path] = []
+    env_dir = os.environ.get("QQTANG_DAOIST_ART_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+    repo_root = Path(__file__).resolve().parents[1]
+    candidates.append(repo_root.parent / "qqtang-daoist-remake")
+    candidates.append(repo_root / "art")
+    for letter in "DEFGC":
+        drive_root = Path(f"{letter}:/")
+        if drive_root.exists():
+            candidates.append(drive_root / "work" / "qqtang-daoist-remake")
+    return candidates
+
+
+def _discover_default_original_client_candidates() -> List[Path]:
+    candidates: List[Path] = []
+    env_dir = os.environ.get("QQTANG_ORIG_CLIENT_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+    home = Path.home()
+    candidates.extend([
+        home / "Downloads" / "ABDM" / "Compressed" / "QQTang-Local" / "QQTang-Local" / "runtime" / "client-patched",
+        home / "Downloads" / "QQTang-Local" / "QQTang-Local" / "runtime" / "client-patched",
+        home / "Downloads" / "QQTang-Local" / "runtime" / "client-patched",
+    ])
+    return candidates
+
+
+DEFAULT_LOCAL_REMAKE_CANDIDATES = _discover_default_remake_candidates()
+DEFAULT_ORIGINAL_CLIENT_CANDIDATES = _discover_default_original_client_candidates()
 
 CORE_DAOIST_ASSETS: Dict[str, str] = {
     # 4 starter roles idle 4-dir
@@ -148,8 +174,12 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "ui/victory": "assets/ui/results/victory.png",
     "ui/defeat": "assets/ui/results/defeat.png",
     "ui/draw": "assets/ui/results/draw.png",
-    # Full Daoist 9-Slice UI Kit (frames, cards, plaques, buttons)
+    # Full Daoist 9-Slice UI Kit (frames, cards, plaques, buttons) + Spring Festival v6 Hero Art
     "ui/window_frame": "assets/ui/window-frame.png",
+    "ui/window_frame_spring": "assets/ui/spring-festival-v6/window_frame_spring.png",
+    "ui/dialog_frame_spring": "assets/ui/spring-festival-v5/dialog/master-v1.png",
+    "ui/login_bg_spring": "assets/ui/spring-festival-v6/login_bg_spring.png",
+    "ui/lobby_room_bg_spring": "assets/ui/spring-festival-v6/lobby_room_bg_spring.png",
     "ui/paper_card": "assets/ui/paper-card.png",
     "ui/title_plaque": "assets/ui/title-plaque.png",
     "ui/primary_normal": "assets/ui/primary-normal.png",

@@ -69,11 +69,16 @@ namespace Qqtang.UnityClient.UI
             var shopHdr = UiFactory.CreateEmpty(ShopRoot, "ShopHdr");
             UiFactory.AddHLayout(shopHdr.gameObject, 8f, 0, 0);
             UiFactory.SetLayout(shopHdr.gameObject, prefH: 36f);
-            _shopStatus = UiFactory.CreateText(shopHdr, "灵葫商城 (糖币直购)", 16, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(_shopStatus.gameObject, prefW: 240f, prefH: 34f);
+            _shopStatus = UiFactory.CreateText(shopHdr, "灵葫商城 (糖币直购 · 0数值)", 16, UiFactory.AccentGold, FontStyle.Bold);
+            UiFactory.SetLayout(_shopStatus.gameObject, prefW: 255f, prefH: 34f);
             _shopSearch = UiFactory.CreateInputField(shopHdr, "搜索商品名称或ID...", "");
             _shopSearch.onValueChanged.AddListener(_ => RefreshShop());
             UiFactory.CreateButton(shopHdr, "同步目录", () => _ctx.App.RequestQueryShopCatalog(), UiFactory.AccentCeladon, fontSize: 13, width: 88f, height: 32f);
+
+            var pledgeBanner = UiFactory.CreatePanel(ShopRoot, "FairPlayPledge", new Color(0.92f, 0.96f, 0.91f, 0.96f), UiFactory.AccentCeladon);
+            UiFactory.SetLayout(pledgeBanner.gameObject, prefH: 26f);
+            var pledgeTxt = UiFactory.CreateText(pledgeBanner, "良心公约：不肝不氪、绝不卖数值（combat_bonus = 0）· 明码标价纯外观直购 · 永不过期通行证 · 随时畅玩", 12, UiFactory.AccentCeladon, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.Stretch(pledgeTxt.rectTransform, 8f, 2f, 8f, 2f);
 
             var shopFilters = UiFactory.CreateEmpty(ShopRoot, "ShopFilters");
             UiFactory.AddHLayout(shopFilters.gameObject, 6f, 0, 0);

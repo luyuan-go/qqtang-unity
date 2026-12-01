@@ -127,6 +127,9 @@ namespace Qqtang.UnityClient
         public Sprite GetLogoSprite() => GetOptionalUiSprite("ui/logo");
         public Sprite GetResultCrestSprite(string kind) => GetOptionalUiSprite($"ui/{kind}"); // victory | defeat | draw
         public Sprite GetUiIconSprite(string key) => GetOptionalUiSprite(key);
+        public Sprite GetLoginBgSprite() => GetOptionalUiSprite("ui/login_bg_spring");
+        public Sprite GetLobbyRoomBgSprite() => GetOptionalUiSprite("ui/lobby_room_bg_spring");
+        public Sprite GetSpringWindowFrameSprite() => GetOptionalUiSprite("ui/window_frame_spring");
 
         public Sprite GetSlicedUiSprite(string key, Vector4 borderPx)
         {

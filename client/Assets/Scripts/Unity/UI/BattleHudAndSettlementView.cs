@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using Qqtang.Core.Battle;
 using Qqtang.Core.Protocol;
 using Qqtang.Core.State;
@@ -21,6 +22,7 @@ namespace Qqtang.UnityClient.UI
         public readonly RectTransform TreasureModal;
 
         private readonly Text _timerText;
+        private readonly Text _pingText;
         private readonly Text _mapAndArtText;
         private readonly Text _participantsText;
         private readonly Text _localStatsText;
@@ -28,6 +30,21 @@ namespace Qqtang.UnityClient.UI
         private readonly Text _readyBannerText;
         private readonly Text _bossTalkBanner;
         private readonly Button _nextStageBtn;
+
+        // Zero-GC dirty-tracking state for UpdateHud (avoid per-frame string allocations & Canvas rebuilds)
+        private readonly StringBuilder _hudSb = new StringBuilder(256);
+        private uint _lastTotalSec = uint.MaxValue;
+        private ushort _lastMapId = ushort.MaxValue;
+        private uint _lastNativeRule = uint.MaxValue;
+        private bool _lastOfflineFlag;
+        private string _lastArtTag;
+        private int _lastReadyPhase = int.MinValue;
+        private bool _lastAdvCleared;
+        private string _lastBossSpeech;
+        private long _lastParticipantsHash = long.MinValue;
+        private long _lastLocalStatsHash = long.MinValue;
+        private long _lastHotbarHash = long.MinValue;
+        private int _lastPingKey = int.MinValue;
 
         // In-battle mini chat
         private readonly RectTransform _miniChatFeed;
@@ -69,10 +86,13 @@ namespace Qqtang.UnityClient.UI
 
             _timerText = UiFactory.CreateText(topBar, "04:00", 22, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.AddTextShadow(_timerText.gameObject, new Color(0f, 0f, 0f, 0.7f));
-            UiFactory.SetLayout(_timerText.gameObject, prefW: 84f, prefH: 34f);
+            UiFactory.SetLayout(_timerText.gameObject, prefW: 78f, prefH: 34f);
+
+            _pingText = UiFactory.CreateText(topBar, "延迟 --", 12, new Color(0.72f, 0.94f, 0.80f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.SetLayout(_pingText.gameObject, prefW: 86f, prefH: 34f);
 
             _mapAndArtText = UiFactory.CreateText(topBar, "地图 | 道风 2.5D", 13, UiFactory.TextOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.SetLayout(_mapAndArtText.gameObject, prefW: 250f, prefH: 34f);
+            UiFactory.SetLayout(_mapAndArtText.gameObject, prefW: 230f, prefH: 34f);
 
             _participantsText = UiFactory.CreateText(topBar, "", 12, new Color(0.84f, 0.92f, 0.88f, 1f), TextAnchor.MiddleCenter);
             UiFactory.SetLayout(_participantsText.gameObject, flexW: 1f, prefH: 34f);
@@ -164,13 +184,11 @@ namespace Qqtang.UnityClient.UI
             }, UiFactory.AccentDanger, fontSize: 14, height: 42f);
             PauseModal.gameObject.SetActive(false);
 
-            // --- SETTLEMENT OVERLAY (ornate 9-slice Daoist window_frame + crest) ---
+            // --- SETTLEMENT OVERLAY (Spring Festival Daoist window shell + crest) ---
             SettlementRoot = UiFactory.CreatePanel(parent, "SettlementOverlay", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(SettlementRoot);
-            var sCard = UiFactory.CreateWindowFrame(SettlementRoot, "SettlementCard");
-            sCard.anchorMin = sCard.anchorMax = sCard.pivot = new Vector2(0.5f, 0.5f);
-            sCard.sizeDelta = new Vector2(650f, 460f);
-            UiFactory.AddVLayout(sCard.gameObject, 10f, 32, 24);
+            var sCard = UiFactory.CreateSpringShellFrame(SettlementRoot, "SettlementCard", new Vector2(760f, 520f), "对 局 结 算", out _);
+            UiFactory.AddVLayout(sCard.gameObject, 8f, 12, 8);
 
             var crestGo = new GameObject("ResultCrest", typeof(RectTransform), typeof(Image));
             crestGo.transform.SetParent(sCard, false);
@@ -249,6 +267,16 @@ namespace Qqtang.UnityClient.UI
             }
             else
             {
+                _lastTotalSec = uint.MaxValue;
+                _lastMapId = ushort.MaxValue;
+                _lastNativeRule = uint.MaxValue;
+                _lastArtTag = null;
+                _lastReadyPhase = int.MinValue;
+                _lastBossSpeech = null;
+                _lastParticipantsHash = long.MinValue;
+                _lastLocalStatsHash = long.MinValue;
+                _lastHotbarHash = long.MinValue;
+                _lastPingKey = int.MinValue;
                 TouchControls.RefreshVisibility();
             }
         }
@@ -322,95 +350,263 @@ namespace Qqtang.UnityClient.UI
         public void UpdateHud(Rule1BattleSimulation sim, ushort mapId)
         {
             if (sim == null) return;
+
+            // 1. Timer (dirty-checked by integer second -> ZERO per-frame allocation)
             uint remainMs = sim.RoundDurationMs > sim.ElapsedMs ? sim.RoundDurationMs - sim.ElapsedMs : 0;
             uint totalSec = remainMs / 1000;
-            _timerText.text = $"{totalSec / 60:00}:{totalSec % 60:00}";
-
-            string artTag = _ctx.Art.GetResolvedSource("characters/role_0_S");
-            string artLabel = artTag == "daoist" ? "道风 2.5D" : (artTag == "original" ? "原版兜底" : "程序渲染");
-            string ruleTag = RuleDisplayName(sim.NativeRule);
-            string modePrefix = sim.IsOfflineSoloMode ? "[演武] " : $"[{ruleTag}] ";
-            _mapAndArtText.text = $"{modePrefix}{_ctx.Catalogs.GetMapName(mapId)} ({mapId}) · {artLabel}";
-
-            if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs)
+            if (totalSec != _lastTotalSec)
             {
-                uint sec = (Rule1BattleSimulation.RoundStartClockMs - sim.ElapsedMs + 999) / 1000;
-                _readyBannerText.text = sec > 0 ? $"准备 {sec}" : "开 战 !";
-                _readyBannerText.gameObject.SetActive(true);
-            }
-            else if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs + 800)
-            {
-                _readyBannerText.text = "开 战 !";
-                _readyBannerText.gameObject.SetActive(true);
-            }
-            else
-            {
-                _readyBannerText.gameObject.SetActive(false);
+                _lastTotalSec = totalSec;
+                _hudSb.Clear();
+                uint mins = totalSec / 60;
+                uint secs = totalSec % 60;
+                if (mins < 10) _hudSb.Append('0');
+                _hudSb.Append(mins).Append(':');
+                if (secs < 10) _hudSb.Append('0');
+                _hudSb.Append(secs);
+                _timerText.text = _hudSb.ToString();
             }
 
-            string summary = string.Empty;
-            foreach (var a in sim.Actors)
+            // 2. Live Network RTT / Peer Clock Lead telemetry (dirty-checked -> ZERO per-frame allocation)
+            int rttMs = sim.IsOfflineSoloMode ? -2 : (_ctx.Session != null ? _ctx.Session.LastHelloRttMs : -1);
+            int leadRounded = int.MinValue;
+            if (!sim.IsOfflineSoloMode)
             {
-                string st = a.State == ActorLifeState.Active ? "战" : (a.State == ActorLifeState.Trapped ? "泡" : "亡");
-                summary += $"[队{a.TeamId} P{a.PlayerId}:{st}] ";
-            }
-            string bossSpeech = string.Empty;
-            foreach (var boss in sim.Bosses)
-            {
-                if (boss.Alive)
+                for (int i = 0; i < sim.Actors.Count; i++)
                 {
-                    summary += $"| BOSS:{boss.Hp}/{boss.MaxHp} ";
-                    if (!string.IsNullOrEmpty(boss.SpeechText) && sim.ElapsedMs < boss.SpeechExpireMs)
-                        bossSpeech = $"[BOSS] {boss.SpeechText}";
+                    var a = sim.Actors[i];
+                    if (!a.IsLocal && sim.TryGetPeerClockLeadMs(a.PlayerId, out float leadMs))
+                    {
+                        leadRounded = Mathf.RoundToInt(leadMs);
+                        break;
+                    }
                 }
             }
+            int pingKey = (rttMs * 10007) ^ (leadRounded == int.MinValue ? 0x55AA : leadRounded);
+            if (pingKey != _lastPingKey && _pingText != null)
+            {
+                _lastPingKey = pingKey;
+                if (sim.IsOfflineSoloMode)
+                {
+                    _pingText.text = "单机演武";
+                    _pingText.color = new Color(0.62f, 0.94f, 0.80f, 1f);
+                }
+                else if (rttMs < 0)
+                {
+                    _pingText.text = leadRounded != int.MinValue ? $"同步 {leadRounded:+#;-#;0}ms" : "延迟 --";
+                    _pingText.color = new Color(0.84f, 0.92f, 0.88f, 1f);
+                }
+                else
+                {
+                    _hudSb.Clear();
+                    _hudSb.Append(rttMs).Append("ms");
+                    if (leadRounded != int.MinValue)
+                    {
+                        _hudSb.Append(' ');
+                        if (leadRounded >= 0) _hudSb.Append('+');
+                        _hudSb.Append(leadRounded);
+                    }
+                    _pingText.text = _hudSb.ToString();
+                    _pingText.color = rttMs <= 60
+                        ? new Color(0.48f, 0.96f, 0.68f, 1f)
+                        : (rttMs <= 140 ? UiFactory.GoldOnDark : new Color(1.00f, 0.50f, 0.44f, 1f));
+                }
+            }
+
+            // 3. Map & Art badge (dirty-checked)
+            string artTag = _ctx.Art.GetResolvedSource("characters/role_0_S");
+            if (mapId != _lastMapId || sim.NativeRule != _lastNativeRule || sim.IsOfflineSoloMode != _lastOfflineFlag || artTag != _lastArtTag)
+            {
+                _lastMapId = mapId;
+                _lastNativeRule = sim.NativeRule;
+                _lastOfflineFlag = sim.IsOfflineSoloMode;
+                _lastArtTag = artTag;
+                string artLabel = artTag == "daoist" ? "道风 2.5D" : (artTag == "original" ? "原版兜底" : "程序渲染");
+                string modePrefix = sim.IsOfflineSoloMode ? "[演武] " : $"[{RuleDisplayName(sim.NativeRule)}] ";
+                _mapAndArtText.text = $"{modePrefix}{_ctx.Catalogs.GetMapName(mapId)} ({mapId}) · {artLabel}";
+            }
+
+            // 4. Ready/Go countdown banner (dirty-checked by discrete phase)
+            int readyPhase;
+            if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs)
+                readyPhase = (int)((Rule1BattleSimulation.RoundStartClockMs - sim.ElapsedMs + 999) / 1000);
+            else if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs + 800)
+                readyPhase = 0;
+            else
+                readyPhase = -1;
+
+            if (readyPhase != _lastReadyPhase)
+            {
+                _lastReadyPhase = readyPhase;
+                if (readyPhase > 0)
+                {
+                    _readyBannerText.text = $"准备 {readyPhase}";
+                    _readyBannerText.gameObject.SetActive(true);
+                }
+                else if (readyPhase == 0)
+                {
+                    _readyBannerText.text = "开 战 !";
+                    _readyBannerText.gameObject.SetActive(true);
+                }
+                else
+                {
+                    _readyBannerText.gameObject.SetActive(false);
+                }
+            }
+
+            // 5. Participants + Boss + Bun + Tank Base summary (dirty-hash checked before building string)
+            long partHash = 17L;
+            for (int i = 0; i < sim.Actors.Count; i++)
+            {
+                var a = sim.Actors[i];
+                partHash = partHash * 31 + a.TeamId;
+                partHash = partHash * 31 + a.PlayerId;
+                partHash = partHash * 31 + (int)a.State;
+            }
+            string bossSpeech = string.Empty;
+            for (int i = 0; i < sim.Bosses.Count; i++)
+            {
+                var boss = sim.Bosses[i];
+                partHash = partHash * 31 + (boss.Alive ? 1 : 0);
+                if (boss.Alive)
+                {
+                    partHash = partHash * 31 + boss.Hp;
+                    partHash = partHash * 31 + boss.MaxHp;
+                    if (!string.IsNullOrEmpty(boss.SpeechText) && sim.ElapsedMs < boss.SpeechExpireMs)
+                        bossSpeech = boss.SpeechText;
+                }
+            }
+            partHash = partHash * 31 + sim.BunCarrierPlayerId;
+            foreach (var kv in sim.TeamBunScores)
+                partHash = partHash * 31 + (kv.Key * 1009 + kv.Value);
+            foreach (var kv in sim.TankBaseHpByTeam)
+                partHash = partHash * 31 + (kv.Key * 2027 + kv.Value);
+
             bool advCleared = !sim.IsOfflineSoloMode && _ctx.Store.GameType == RoomGameType.Adventure && sim.AllBossesDefeated;
             if (advCleared && string.IsNullOrEmpty(bossSpeech))
                 bossSpeech = "【探险清怪完成】走进金色传送门或点击下方按钮进入下一关（尾关将在 10 秒拾取保护后自动结算）";
-            _bossTalkBanner.text = bossSpeech;
-            _bossTalkBanner.gameObject.SetActive(!string.IsNullOrEmpty(bossSpeech));
-            _nextStageBtn.gameObject.SetActive(advCleared);
 
-            if (sim.BunCarrierPlayerId > 0)
+            if (bossSpeech != _lastBossSpeech || advCleared != _lastAdvCleared)
             {
-                summary += $"| 包子携带:P{sim.BunCarrierPlayerId} ";
+                _lastBossSpeech = bossSpeech;
+                _lastAdvCleared = advCleared;
+                bool hasSpeech = !string.IsNullOrEmpty(bossSpeech);
+                if (hasSpeech)
+                    _bossTalkBanner.text = bossSpeech.StartsWith("【") ? bossSpeech : $"[BOSS] {bossSpeech}";
+                _bossTalkBanner.gameObject.SetActive(hasSpeech);
+                _nextStageBtn.gameObject.SetActive(advCleared);
             }
-            else if (sim.TeamBunScores.Count > 0)
-            {
-                summary += "| 包子得分:";
-                foreach (var kv in sim.TeamBunScores) summary += $"队{kv.Key}={kv.Value} ";
-            }
-            if (sim.TankBaseHpByTeam.Count > 0)
-            {
-                summary += "| 基地HP:";
-                foreach (var kv in sim.TankBaseHpByTeam) summary += $"队{kv.Key}={kv.Value} ";
-            }
-            _participantsText.text = summary;
 
+            if (partHash != _lastParticipantsHash)
+            {
+                _lastParticipantsHash = partHash;
+                _hudSb.Clear();
+                for (int i = 0; i < sim.Actors.Count; i++)
+                {
+                    var a = sim.Actors[i];
+                    _hudSb.Append("[队").Append(a.TeamId).Append(" P").Append(a.PlayerId).Append(':')
+                          .Append(a.State == ActorLifeState.Active ? '战' : (a.State == ActorLifeState.Trapped ? '泡' : '亡'))
+                          .Append("] ");
+                }
+                for (int i = 0; i < sim.Bosses.Count; i++)
+                {
+                    var boss = sim.Bosses[i];
+                    if (boss.Alive)
+                        _hudSb.Append("| BOSS:").Append(boss.Hp).Append('/').Append(boss.MaxHp).Append(' ');
+                }
+                if (sim.BunCarrierPlayerId > 0)
+                {
+                    _hudSb.Append("| 包子携带:P").Append(sim.BunCarrierPlayerId).Append(' ');
+                }
+                else if (sim.TeamBunScores.Count > 0)
+                {
+                    _hudSb.Append("| 包子得分:");
+                    foreach (var kv in sim.TeamBunScores)
+                        _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
+                }
+                if (sim.TankBaseHpByTeam.Count > 0)
+                {
+                    _hudSb.Append("| 基地HP:");
+                    foreach (var kv in sim.TankBaseHpByTeam)
+                        _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
+                }
+                _participantsText.text = _hudSb.ToString();
+            }
+
+            // 6. Local stats & hotbar (dirty-hash checked -> ZERO per-frame allocation)
             var local = sim.LocalActor;
             if (local != null)
             {
-                string status = string.Empty;
-                if (local.MaxNativeHitPoints > 0) status += $" 命:{local.NativeHitPoints}/{local.MaxNativeHitPoints}";
-                if (local.IsInvulnerable(sim.ElapsedMs)) status += " [护盾]";
-                if ((local.PassiveEffects & PassiveFunctionEffectMask.Lightning) != 0) status += " [雷电]";
-                if ((local.PassiveEffects & PassiveFunctionEffectMask.SwordArc) != 0) status += " [剑气]";
-                if ((local.PassiveEffects & PassiveFunctionEffectMask.KickImpact) != 0) status += " [少林踢]";
-                if (local.MovementStatus == MovementStatusKind.ForcedSlide) status += " [冰滑]";
-                else if (local.MovementStatus == MovementStatusKind.Slow) status += " [胶水减速]";
-                else if (local.MovementStatus == MovementStatusKind.Fast) status += " [极速]";
-                if (Rule1BattleSimulation.TryGetTransformation(local.TransformationSceneId, out var td))
+                bool invuln = local.IsInvulnerable(sim.ElapsedMs);
+                uint transRemS = local.TransformationSceneId != 0 && local.TransformationExpiresAtMs > sim.ElapsedMs
+                    ? (local.TransformationExpiresAtMs - sim.ElapsedMs + 999) / 1000
+                    : 0u;
+                long statsHash = 17L;
+                statsHash = statsHash * 31 + local.BombCapacity;
+                statsHash = statsHash * 31 + local.MaxBombCapacity;
+                statsHash = statsHash * 31 + local.BombPower;
+                statsHash = statsHash * 31 + local.SpeedRate;
+                statsHash = statsHash * 31 + local.NativeHitPoints;
+                statsHash = statsHash * 31 + local.MaxNativeHitPoints;
+                statsHash = statsHash * 31 + (invuln ? 1 : 0);
+                statsHash = statsHash * 31 + (int)local.PassiveEffects;
+                statsHash = statsHash * 31 + (int)local.MovementStatus;
+                statsHash = statsHash * 31 + (long)local.TransformationSceneId;
+                statsHash = statsHash * 31 + transRemS;
+
+                if (statsHash != _lastLocalStatsHash)
                 {
-                    uint remS = local.TransformationExpiresAtMs > sim.ElapsedMs ? (local.TransformationExpiresAtMs - sim.ElapsedMs + 999) / 1000 : 0;
-                    status += $" [{td.DisplayName} {remS}s]";
+                    _lastLocalStatsHash = statsHash;
+                    _hudSb.Clear();
+                    _hudSb.Append("泡:").Append(local.BombCapacity).Append('/').Append(local.MaxBombCapacity)
+                          .Append(" 威:").Append(local.BombPower)
+                          .Append(" 速:").Append(local.SpeedRate);
+                    if (local.MaxNativeHitPoints > 0)
+                        _hudSb.Append(" 命:").Append(local.NativeHitPoints).Append('/').Append(local.MaxNativeHitPoints);
+                    if (invuln) _hudSb.Append(" [护盾]");
+                    if ((local.PassiveEffects & PassiveFunctionEffectMask.Lightning) != 0) _hudSb.Append(" [雷电]");
+                    if ((local.PassiveEffects & PassiveFunctionEffectMask.SwordArc) != 0) _hudSb.Append(" [剑气]");
+                    if ((local.PassiveEffects & PassiveFunctionEffectMask.KickImpact) != 0) _hudSb.Append(" [少林踢]");
+                    if (local.MovementStatus == MovementStatusKind.ForcedSlide) _hudSb.Append(" [冰滑]");
+                    else if (local.MovementStatus == MovementStatusKind.Slow) _hudSb.Append(" [胶水减速]");
+                    else if (local.MovementStatus == MovementStatusKind.Fast) _hudSb.Append(" [极速]");
+                    if (Rule1BattleSimulation.TryGetTransformation(local.TransformationSceneId, out var td))
+                        _hudSb.Append(" [").Append(td.DisplayName).Append(' ').Append(transRemS).Append("s]");
+                    _localStatsText.text = _hudSb.ToString();
                 }
-                _localStatsText.text = $"泡:{local.BombCapacity}/{local.MaxBombCapacity} 威:{local.BombPower} 速:{local.SpeedRate}{status}";
+
                 int projCount = local.AxeCount > 0 ? local.AxeCount : local.DartCount;
-                string projName = local.AxeCount > 0 ? "斧" : "镖";
-                _hotbarText.text = $"针×{local.NeedleCount} 陷×{local.TrapCount} 蕉×{local.BananaCount} 胶×{local.GlueCount} {projName}×{projCount} 遥×{local.RemoteDetonatorCount} | 杀:{local.KillCount} 救:{local.RescueCount} 糖:{local.MatchSugar}";
+                bool isAxe = local.AxeCount > 0;
+                long hotbarHash = 17L;
+                hotbarHash = hotbarHash * 31 + local.NeedleCount;
+                hotbarHash = hotbarHash * 31 + local.TrapCount;
+                hotbarHash = hotbarHash * 31 + local.BananaCount;
+                hotbarHash = hotbarHash * 31 + local.GlueCount;
+                hotbarHash = hotbarHash * 31 + projCount;
+                hotbarHash = hotbarHash * 31 + (isAxe ? 1 : 0);
+                hotbarHash = hotbarHash * 31 + local.RemoteDetonatorCount;
+                hotbarHash = hotbarHash * 31 + local.KillCount;
+                hotbarHash = hotbarHash * 31 + local.RescueCount;
+                hotbarHash = hotbarHash * 31 + local.MatchSugar;
+
+                if (hotbarHash != _lastHotbarHash)
+                {
+                    _lastHotbarHash = hotbarHash;
+                    _hudSb.Clear();
+                    _hudSb.Append("针×").Append(local.NeedleCount)
+                          .Append(" 陷×").Append(local.TrapCount)
+                          .Append(" 蕉×").Append(local.BananaCount)
+                          .Append(" 胶×").Append(local.GlueCount)
+                          .Append(' ').Append(isAxe ? '斧' : '镖').Append('×').Append(projCount)
+                          .Append(" 遥×").Append(local.RemoteDetonatorCount)
+                          .Append(" | 杀:").Append(local.KillCount)
+                          .Append(" 救:").Append(local.RescueCount)
+                          .Append(" 糖:").Append(local.MatchSugar);
+                    _hotbarText.text = _hudSb.ToString();
+                }
             }
 
-            // Refresh mini chat feed only when message count changes
+            // 7. Refresh mini chat feed only when message count changes
             var chat = _ctx.Store.RoomChat;
             if (!sim.IsOfflineSoloMode && chat.Count != _lastMiniChatCount)
             {
@@ -424,7 +620,9 @@ namespace Qqtang.UnityClient.UI
                     UiFactory.SetLayout(t.gameObject, prefH: 18f);
                 }
             }
-            _miniChatFeed.gameObject.SetActive(!sim.IsOfflineSoloMode && chat.Count > 0);
+            bool showMiniChat = !sim.IsOfflineSoloMode && chat.Count > 0;
+            if (_miniChatFeed.gameObject.activeSelf != showMiniChat)
+                _miniChatFeed.gameObject.SetActive(showMiniChat);
         }
 
         public void ShowSettlement(GameOverData over, bool isOfflineSolo = false)

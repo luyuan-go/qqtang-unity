@@ -30,18 +30,15 @@ namespace Qqtang.UnityClient.UI
             _ctx = ctx;
             Root = UiFactory.CreatePanel(parent, "LoginPanel", UiFactory.BgInkDeep);
             UiFactory.Stretch(Root);
+            UiFactory.AttachBackdropImage(Root, _ctx.Art.GetLoginBgSprite(), scrimAlpha: 0.08f);
 
-            // Centered ornate Daoist window-frame card (fits cleanly on 1280x720 desktop & mobile safe areas)
+            // Centered ornate Spring Festival Daoist window shell (fits cleanly on 1280x720 desktop & mobile safe areas)
             var safeWrap = UiFactory.CreateEmpty(Root, "SafeWrap");
             UiFactory.Stretch(safeWrap);
             safeWrap.gameObject.AddComponent<SafeAreaFitter>();
 
-            var card = UiFactory.CreateWindowFrame(safeWrap, "LoginCard");
-            card.anchorMin = new Vector2(0.5f, 0.5f);
-            card.anchorMax = new Vector2(0.5f, 0.5f);
-            card.pivot = new Vector2(0.5f, 0.5f);
-            card.sizeDelta = new Vector2(780f, 680f);
-            UiFactory.AddVLayout(card.gameObject, 7f, 34, 24);
+            var card = UiFactory.CreateSpringShellFrame(safeWrap, "LoginCard", new Vector2(920f, 695f), "灵葫大作战 · 新春道风版", out _);
+            UiFactory.AddVLayout(card.gameObject, 5f, 10, 4);
 
             // Header banner (Daoist logo sprite if cached, plus subtitle)
             var logoSprite = _ctx.Art.GetLogoSprite();
@@ -52,14 +49,14 @@ namespace Qqtang.UnityClient.UI
                 var lImg = logoGo.GetComponent<Image>();
                 lImg.sprite = logoSprite;
                 lImg.preserveAspect = true;
-                UiFactory.SetLayout(logoGo, prefH: 76f);
+                UiFactory.SetLayout(logoGo, prefH: 56f);
             }
             else
             {
-                UiFactory.CreateTitlePlaque(card, "灵葫大作战 · 2.5D 道风三端版", 22, 46f);
+                UiFactory.CreateTitlePlaque(card, "灵葫大作战 · 2.5D 道风三端版", 20, 40f);
             }
-            var sub = UiFactory.CreateText(card, "原版协议直连 Go 服务端 | 高清正交 2.5D 道风重制 · 支持 PC / 移动端触控 / 单机演武", 12, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
-            UiFactory.SetLayout(sub.gameObject, prefH: 20f);
+            var sub = UiFactory.CreateText(card, "原版 1:1 实时手感 | 不肝不氪·零数值加成·随时开黑 · 支持 PC / 移动端触控 / 单机演武", 12, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(sub.gameObject, prefH: 18f);
 
             // Server row
             var srvRow = UiFactory.CreateEmpty(card, "ServerRow");
@@ -138,12 +135,12 @@ namespace Qqtang.UnityClient.UI
             var offlineMapRow = UiFactory.CreateEmpty(card, "OfflineMapRow");
             UiFactory.AddHLayout(offlineMapRow.gameObject, 6f, 0, 0);
             UiFactory.SetLayout(offlineMapRow.gameObject, prefH: 28f);
-            _offlineMapLabel = UiFactory.CreateText(offlineMapRow, "离线地图: 包子01(201)", 12, UiFactory.AccentGold, FontStyle.Bold);
+            _offlineMapLabel = UiFactory.CreateText(offlineMapRow, "离线地图: 中国城01(201)", 12, UiFactory.AccentGold, FontStyle.Bold);
             UiFactory.SetLayout(_offlineMapLabel.gameObject, flexW: 1f, prefH: 26f);
-            UiFactory.CreateButton(offlineMapRow, "包子01", () => SelectOfflineMap(201, "包子01"), UiFactory.AccentMuted, fontSize: 11, width: 58f, height: 24f);
+            UiFactory.CreateButton(offlineMapRow, "中国城01", () => SelectOfflineMap(201, "中国城01"), UiFactory.AccentMuted, fontSize: 11, width: 64f, height: 24f);
             UiFactory.CreateButton(offlineMapRow, "水面01", () => SelectOfflineMap(1, "水面01"), UiFactory.AccentMuted, fontSize: 11, width: 58f, height: 24f);
-            UiFactory.CreateButton(offlineMapRow, "英雄01", () => SelectOfflineMap(101, "英雄01"), UiFactory.AccentMuted, fontSize: 11, width: 58f, height: 24f);
-            UiFactory.CreateButton(offlineMapRow, "抢包山", () => SelectOfflineMap(301, "抢包山01"), UiFactory.AccentMuted, fontSize: 11, width: 58f, height: 24f);
+            UiFactory.CreateButton(offlineMapRow, "野外01", () => SelectOfflineMap(101, "野外01"), UiFactory.AccentMuted, fontSize: 11, width: 58f, height: 24f);
+            UiFactory.CreateButton(offlineMapRow, "抢包子", () => SelectOfflineMap(801, "抢包子01"), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 11, width: 58f, height: 24f);
             UiFactory.CreateButton(offlineMapRow, "全部地图...", OpenOfflineMapModal, UiFactory.AccentGold, UiFactory.TextInk, fontSize: 11, width: 78f, height: 24f);
 
             var actionRow = UiFactory.CreateEmpty(card, "OfflineActions");
@@ -152,11 +149,11 @@ namespace Qqtang.UnityClient.UI
             UiFactory.CreateButton(actionRow, "离线 1v1", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 1, OfflinePracticeMode.Classic, _selectedOfflineMapId), UiFactory.AccentCeladon, fontSize: 12, width: 86f, height: 32f);
             UiFactory.CreateButton(actionRow, "离线 1v3", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 3, OfflinePracticeMode.Classic, _selectedOfflineMapId), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 12, width: 86f, height: 32f);
             UiFactory.CreateButton(actionRow, "单人BOSS", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 0, OfflinePracticeMode.BossRaid, _selectedOfflineMapId), UiFactory.AccentVermilion, fontSize: 12, width: 88f, height: 32f);
-            UiFactory.CreateButton(actionRow, "抢包山", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 1, OfflinePracticeMode.BunCapture, _selectedOfflineMapId), UiFactory.AccentCeladon, fontSize: 12, width: 72f, height: 32f);
-            UiFactory.CreateButton(actionRow, "雕塑攻防", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 1, OfflinePracticeMode.SculptureDefense, _selectedOfflineMapId), UiFactory.AccentMuted, fontSize: 12, width: 80f, height: 32f);
-            UiFactory.CreateButton(actionRow, "踢泡大战", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 1, OfflinePracticeMode.KickBomb, _selectedOfflineMapId), UiFactory.AccentCeladon, fontSize: 12, width: 80f, height: 32f);
-            UiFactory.CreateButton(actionRow, "机械世界", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 1, OfflinePracticeMode.MachineDodge, _selectedOfflineMapId), UiFactory.AccentVermilion, fontSize: 12, width: 80f, height: 32f);
-            UiFactory.CreateButton(actionRow, "推箱大战", () => _ctx.App.StartOfflineSoloMatch(_selectedRoleId, 1, OfflinePracticeMode.BoxPush, _selectedOfflineMapId), UiFactory.AccentMuted, fontSize: 12, width: 80f, height: 32f);
+            UiFactory.CreateButton(actionRow, "抢包山", () => LaunchOfflineMode(OfflinePracticeMode.BunCapture, 1, "bun", 801, "抢包子01"), UiFactory.AccentCeladon, fontSize: 12, width: 72f, height: 32f);
+            UiFactory.CreateButton(actionRow, "雕塑攻防", () => LaunchOfflineMode(OfflinePracticeMode.SculptureDefense, 1, "sculpture", 1201, "英雄传说01"), UiFactory.AccentMuted, fontSize: 12, width: 80f, height: 32f);
+            UiFactory.CreateButton(actionRow, "踢泡大战", () => LaunchOfflineMode(OfflinePracticeMode.KickBomb, 1, "bomb", 701, "踢炸弹01"), UiFactory.AccentCeladon, fontSize: 12, width: 80f, height: 32f);
+            UiFactory.CreateButton(actionRow, "机械世界", () => LaunchOfflineMode(OfflinePracticeMode.MachineDodge, 1, "machine", 1301, "机器01"), UiFactory.AccentVermilion, fontSize: 12, width: 80f, height: 32f);
+            UiFactory.CreateButton(actionRow, "推箱大战", () => LaunchOfflineMode(OfflinePracticeMode.BoxPush, 1, "box", 1402, "箱路"), UiFactory.AccentMuted, fontSize: 12, width: 80f, height: 32f);
 
             // Status bar
             _statusText = UiFactory.CreateText(card, "请先启动本地 Go 服务端 (tools/start-local-server.ps1)，再点击登录。", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
@@ -175,7 +172,7 @@ namespace Qqtang.UnityClient.UI
             var mTitle = UiFactory.CreateText(mTop, "选择离线演武地图（全 330+ 原版地图）", 16, UiFactory.AccentGold, FontStyle.Bold);
             UiFactory.SetLayout(mTitle.gameObject, flexW: 1f, prefH: 32f);
             UiFactory.CreateButton(mTop, "关闭", () => _offlineMapModal.gameObject.SetActive(false), UiFactory.AccentMuted, width: 68f, height: 30f);
-            _offlineMapSearch = UiFactory.CreateInputField(mCard, "按名称/分类/ID搜索（如：包子、水、机械、箱、201）...", "");
+            _offlineMapSearch = UiFactory.CreateInputField(mCard, "按名称/分类/ID搜索（如：抢包子、中国城、水面、机械、801）...", "");
             _offlineMapSearch.onValueChanged.AddListener(_ => PopulateOfflineMaps());
             var mScroll = UiFactory.CreateScrollView(mCard, "Maps", out _offlineMapListContent, spacing: 4f);
             UiFactory.SetLayout(mScroll.gameObject, flexW: 1f, flexH: 1f);
@@ -203,9 +200,11 @@ namespace Qqtang.UnityClient.UI
             int shown = 0;
             foreach (var m in _ctx.Catalogs.Maps)
             {
+                string famZh = StaticCatalogs.GetFamilyLabel(m.Family);
                 if (!string.IsNullOrEmpty(q) &&
                     m.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
                     (string.IsNullOrEmpty(m.Family) || m.Family.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
+                    (string.IsNullOrEmpty(famZh) || famZh.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
                     !m.MapId.ToString().Contains(q))
                     continue;
                 ushort id = m.MapId;
@@ -223,7 +222,7 @@ namespace Qqtang.UnityClient.UI
                     tImg.preserveAspect = true;
                     UiFactory.SetLayout(tGo, prefW: 42f, prefH: 32f);
                 }
-                string fam = !string.IsNullOrEmpty(m.Family) ? $" [{m.Family}]" : string.Empty;
+                string fam = !string.IsNullOrEmpty(famZh) ? $" [{famZh}]" : string.Empty;
                 var lbl = UiFactory.CreateText(row, $"#{id} {mName}{fam}", 13, id == _selectedOfflineMapId ? UiFactory.AccentGold : UiFactory.TextLight);
                 UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 28f);
                 UiFactory.CreateButton(row, "选用", () =>
@@ -240,6 +239,16 @@ namespace Qqtang.UnityClient.UI
             _selectedOfflineMapId = mapId;
             if (_offlineMapLabel != null)
                 _offlineMapLabel.text = $"离线地图: {name}({mapId})";
+        }
+
+        private void LaunchOfflineMode(OfflinePracticeMode mode, int bots, string preferredFamily, ushort defaultMapId, string defaultMapName)
+        {
+            // Keep the user's chosen map if it already belongs to this mode's family; otherwise auto-switch to the mode's native map.
+            bool matchesFamily = _ctx.Catalogs.MapsById.TryGetValue(_selectedOfflineMapId, out var cur) &&
+                                 string.Equals(cur.Family, preferredFamily, StringComparison.OrdinalIgnoreCase);
+            if (!matchesFamily)
+                SelectOfflineMap(defaultMapId, defaultMapName);
+            _ctx.App.StartOfflineSoloMatch(_selectedRoleId, bots, mode, _selectedOfflineMapId);
         }
 
         private void SelectRole(byte roleId)

@@ -96,19 +96,113 @@ namespace Qqtang.UnityClient.UI
         }
 
         /// <summary>
-        /// Creates an ornate 9-sliced Daoist jade-and-gold cloud window frame (for Login card & modals).
+        /// Adds a full-screen Daoist Spring Festival backdrop behind a root panel with a soft readability veil.
         /// </summary>
-        public static RectTransform CreateWindowFrame(Transform parent, string name)
+        public static void AttachBackdropImage(RectTransform parent, Sprite bgSprite, float scrimAlpha = 0.16f)
+        {
+            if (parent == null || bgSprite == null) return;
+            var rootImg = parent.GetComponent<Image>();
+            if (rootImg != null) rootImg.color = new Color(0.08f, 0.17f, 0.16f, 1f);
+
+            var bgGo = new GameObject("SpringBackdrop", typeof(RectTransform), typeof(Image));
+            bgGo.transform.SetParent(parent, false);
+            bgGo.transform.SetAsFirstSibling();
+            var bgRt = bgGo.GetComponent<RectTransform>();
+            Stretch(bgRt);
+            var bgImg = bgGo.GetComponent<Image>();
+            bgImg.sprite = bgSprite;
+            bgImg.preserveAspect = false;
+            bgImg.color = Color.white;
+            bgImg.raycastTarget = false;
+
+            if (scrimAlpha > 0.001f)
+            {
+                var scrimGo = new GameObject("BackdropScrim", typeof(RectTransform), typeof(Image));
+                scrimGo.transform.SetParent(parent, false);
+                scrimGo.transform.SetSiblingIndex(1);
+                var sRt = scrimGo.GetComponent<RectTransform>();
+                Stretch(sRt);
+                var sImg = scrimGo.GetComponent<Image>();
+                sImg.color = new Color(0.98f, 0.96f, 0.90f, scrimAlpha);
+                sImg.raycastTarget = false;
+            }
+        }
+
+        /// <summary>
+        /// Creates a flagship Spring Festival Daoist window shell (gpt-image-2.6-sunburst max window_frame_spring.png)
+        /// with a centered jade-gold Taiji plaque header and returns the safe inner content RectTransform.
+        /// </summary>
+        public static RectTransform CreateSpringShellFrame(Transform parent, string name, Vector2 outerSize, string plaqueTitle, out RectTransform shellRoot)
         {
             var go = new GameObject(name, typeof(RectTransform), typeof(Image));
             go.transform.SetParent(parent, false);
+            shellRoot = go.GetComponent<RectTransform>();
+            shellRoot.anchorMin = shellRoot.anchorMax = shellRoot.pivot = new Vector2(0.5f, 0.5f);
+            shellRoot.sizeDelta = outerSize;
+
             var img = go.GetComponent<Image>();
+            Sprite springShell = Art?.GetSpringWindowFrameSprite();
+            if (springShell != null)
+            {
+                img.sprite = springShell;
+                img.type = Image.Type.Simple;
+                img.preserveAspect = false;
+                img.color = Color.white;
+
+                if (!string.IsNullOrEmpty(plaqueTitle))
+                {
+                    var titleText = CreateText(shellRoot, plaqueTitle, 18, GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+                    AddTextShadow(titleText.gameObject, new Color(0.04f, 0.14f, 0.10f, 0.90f));
+                    var tRt = titleText.rectTransform;
+                    tRt.anchorMin = new Vector2(0.30f, 0.855f);
+                    tRt.anchorMax = new Vector2(0.70f, 0.950f);
+                    tRt.offsetMin = tRt.offsetMax = Vector2.zero;
+                }
+
+                var inner = CreateEmpty(shellRoot, "InnerContent");
+                inner.anchorMin = new Vector2(0.085f, 0.085f);
+                inner.anchorMax = new Vector2(0.915f, 0.825f);
+                inner.offsetMin = inner.offsetMax = Vector2.zero;
+                return inner;
+            }
+
+            // Fallback to standard 9-slice window frame if spring shell is not cached locally
             Sprite frame = Art?.GetSlicedUiSprite("ui/window_frame", new Vector4(72f, 72f, 72f, 72f));
             if (frame != null)
             {
                 img.sprite = frame;
                 img.type = Image.Type.Sliced;
                 img.pixelsPerUnitMultiplier = 2.6f;
+                img.color = Color.white;
+            }
+            else
+            {
+                img.color = BgSlateCard;
+                var outline = go.AddComponent<Outline>();
+                outline.effectColor = BorderGold;
+                outline.effectDistance = new Vector2(2f, -2f);
+            }
+
+            var fallbackInner = CreateEmpty(shellRoot, "InnerContent");
+            Stretch(fallbackInner, 28f, 24f, 28f, 24f);
+            return fallbackInner;
+        }
+
+        /// <summary>
+        /// Creates an ornate 9-sliced Daoist jade-and-gold cloud window frame (for modals).
+        /// </summary>
+        public static RectTransform CreateWindowFrame(Transform parent, string name)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(parent, false);
+            var img = go.GetComponent<Image>();
+            Sprite frame = Art?.GetSlicedUiSprite("ui/dialog_frame_spring", new Vector4(180f, 180f, 180f, 180f))
+                        ?? Art?.GetSlicedUiSprite("ui/window_frame", new Vector4(72f, 72f, 72f, 72f));
+            if (frame != null)
+            {
+                img.sprite = frame;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = frame.texture.width > 1000 ? 4.2f : 2.6f;
                 img.color = Color.white;
             }
             else

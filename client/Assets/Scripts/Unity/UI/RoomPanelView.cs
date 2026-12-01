@@ -26,17 +26,47 @@ namespace Qqtang.UnityClient.UI
         private readonly Text _primaryActionLabel;
 
         private readonly RectTransform _seatsGrid;
+        private readonly SeatSlotView[] _seatSlots = new SeatSlotView[8];
         private readonly RectTransform _rolesRow;
         private readonly RectTransform _chatContent;
         private readonly InputField _chatInput;
         private readonly Text _cardsStatusText;
+        private int _lastRoomChatCount = -1;
+
+        private sealed class SeatSlotView
+        {
+            public byte SeatId;
+            public RectTransform Card;
+            public Image CardBg;
+            public Outline CardOutline;
+            public GameObject OccupiedGroup;
+            public Text TeamTag;
+            public Text StateText;
+            public Image Portrait;
+            public Text NameText;
+            public Text RoleText;
+            public Text EmptyText;
+            public Button ActionButton;
+            public Text ActionLabel;
+            public Image ActionBg;
+
+            // Cached action state to avoid delegate/closure allocations on Refresh
+            public bool IsKickAction;
+            public ushort TargetPlayerId;
+            public uint TargetUin;
+            public bool NextLockState;
+            public byte LastPortraitRoleId = 255;
+            public byte LastPortraitTeamId = 255;
+        }
 
         // Map picker modal
         private readonly RectTransform _mapModal;
         private readonly Text _mapModalTitle;
         private readonly InputField _mapSearchInput;
+        private readonly RectTransform _mapFilterRow;
         private readonly RectTransform _mapListContent;
         private readonly Image _chatBgBanner;
+        private string _mapFamilyFilter = string.Empty;
 
         // Room settings modal
         private readonly RectTransform _settingsModal;
@@ -49,6 +79,7 @@ namespace Qqtang.UnityClient.UI
             _ctx = ctx;
             Root = UiFactory.CreatePanel(parent, "RoomPanel", UiFactory.BgInkDeep);
             UiFactory.Stretch(Root);
+            UiFactory.AttachBackdropImage(Root, _ctx.Art.GetLobbyRoomBgSprite(), scrimAlpha: 0.14f);
 
             var safeWrap = UiFactory.CreateEmpty(Root, "SafeWrap");
             UiFactory.Stretch(safeWrap);
@@ -63,7 +94,7 @@ namespace Qqtang.UnityClient.UI
             _roomTitleText = UiFactory.CreateText(header, "房间 #0", 18, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.SetLayout(_roomTitleText.gameObject, flexW: 1f, prefH: 36f);
 
-            _mapLabelText = UiFactory.CreateText(header, "地图: 包子01 (201)", 14, UiFactory.TextLight, TextAnchor.MiddleRight);
+            _mapLabelText = UiFactory.CreateText(header, "地图: 中国城01 (201)", 14, UiFactory.TextLight, TextAnchor.MiddleRight);
             UiFactory.SetLayout(_mapLabelText.gameObject, prefW: 170f, prefH: 36f);
             var mtGo = new GameObject("MapThumb", typeof(RectTransform), typeof(Image));
             mtGo.transform.SetParent(header, false);
@@ -98,6 +129,7 @@ namespace Qqtang.UnityClient.UI
             grid.padding = new RectOffset(12, 12, 12, 12);
             grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
             grid.constraintCount = 4;
+            BuildSeatSlotPool();
 
             // Team + Special Cards bar
             var controlsCard = UiFactory.CreatePanel(left, "ControlsCard", UiFactory.BgSlateCard, UiFactory.BorderSubtle);
@@ -179,17 +211,23 @@ namespace Qqtang.UnityClient.UI
             UiFactory.Stretch(_mapModal);
             var mCard = UiFactory.CreateWindowFrame(_mapModal, "Card");
             mCard.anchorMin = mCard.anchorMax = mCard.pivot = new Vector2(0.5f, 0.5f);
-            mCard.sizeDelta = new Vector2(560f, 540f);
-            UiFactory.AddVLayout(mCard.gameObject, 8f, 28, 24);
+            mCard.sizeDelta = new Vector2(680f, 560f);
+            UiFactory.AddVLayout(mCard.gameObject, 8f, 28, 22);
             var mTop = UiFactory.CreateEmpty(mCard, "Top");
             UiFactory.AddHLayout(mTop.gameObject, 8f, 0, 0);
             UiFactory.SetLayout(mTop.gameObject, prefH: 34f);
-            _mapModalTitle = UiFactory.CreateText(mTop, "选择地图", 17, UiFactory.AccentGold, FontStyle.Bold);
+            _mapModalTitle = UiFactory.CreateText(mTop, "选择地图", 16, UiFactory.AccentGold, FontStyle.Bold);
             UiFactory.SetLayout(_mapModalTitle.gameObject, flexW: 1f, prefH: 32f);
             UiFactory.CreateButton(mTop, "关闭", () => _mapModal.gameObject.SetActive(false), UiFactory.AccentMuted, width: 68f, height: 30f);
 
-            _mapSearchInput = UiFactory.CreateInputField(mCard, "按地图名称或ID搜索（如：包子、水面、201）...", "");
+            _mapSearchInput = UiFactory.CreateInputField(mCard, "按地图名称或ID搜索（如：抢包子、中国城、水面、801）...", "");
             _mapSearchInput.onValueChanged.AddListener(_ => PopulateMapList());
+
+            _mapFilterRow = UiFactory.CreateEmpty(mCard, "MapFilterRow");
+            UiFactory.AddHLayout(_mapFilterRow.gameObject, 4f, 0, 0);
+            UiFactory.SetLayout(_mapFilterRow.gameObject, prefH: 28f);
+            BuildMapFilterButtons();
+
             var mScroll = UiFactory.CreateScrollView(mCard, "Maps", out _mapListContent, spacing: 4f);
             UiFactory.SetLayout(mScroll.gameObject, flexW: 1f, flexH: 1f);
             _mapModal.gameObject.SetActive(false);
@@ -234,14 +272,14 @@ namespace Qqtang.UnityClient.UI
             bool isOwner = s.IsRoomOwner;
             string modeName = LobbyAndNavView.ModeLabel(s.GameType);
             _roomTitleText.text = $"房间 #{s.RoomId} · {s.RoomName}  [{modeName}]" + (isOwner ? " (房主)" : "");
-            _mapLabelText.text = $"地图: {_ctx.Catalogs.GetMapName(s.MapId)} ({s.MapId})";
+            _mapLabelText.text = s.MapId == 0 ? "地图: 随机地图" : $"地图: {_ctx.Catalogs.GetMapName(s.MapId)} ({s.MapId})";
             if (_mapThumbPreview != null)
             {
-                Sprite thumb = _ctx.Art.GetMapThumbSprite(s.MapId);
+                Sprite thumb = s.MapId > 0 ? _ctx.Art.GetMapThumbSprite(s.MapId) : null;
                 _mapThumbPreview.sprite = thumb;
                 _mapThumbPreview.gameObject.SetActive(thumb != null);
             }
-            _selectMapBtn.interactable = isOwner;
+            _selectMapBtn.interactable = isOwner && s.GameType != RoomGameType.Chat;
             _settingsBtn.interactable = isOwner;
             _modeCycleBtn.interactable = isOwner;
             _bgBtn.gameObject.SetActive(s.GameType == RoomGameType.Chat && isOwner);
@@ -273,79 +311,164 @@ namespace Qqtang.UnityClient.UI
                 _primaryActionBtn.GetComponent<Image>().color = ready ? new Color(0.76f, 0.78f, 0.74f, 1f) : Color.white;
             }
 
-            // 8 Seat Cards
-            UiFactory.ClearChildren(_seatsGrid);
+            // 8 Fixed Pooled Seat Cards (ZERO destroy/recreate thrashing on Refresh)
             for (byte seat = 1; seat <= 8; seat++)
             {
+                var slot = _seatSlots[seat - 1];
+                if (slot == null) continue;
                 var member = s.RoomMembers.Find(m => m.SeatId == seat);
                 var status = s.SeatStatus[seat - 1];
-                var card = UiFactory.CreatePanel(_seatsGrid, $"Seat_{seat}",
-                    member != null ? UiFactory.BgSlateLight : new Color(0.90f, 0.86f, 0.77f, 0.78f),
-                    member != null && member.PlayerId == s.PlayerId ? UiFactory.AccentGold : UiFactory.BorderSubtle);
-                UiFactory.AddVLayout(card.gameObject, 4f, 8, 6);
+
+                bool isSelf = member != null && member.PlayerId == s.PlayerId;
+                if (slot.CardBg != null && slot.CardBg.sprite == null)
+                    slot.CardBg.color = member != null ? UiFactory.BgSlateLight : new Color(0.90f, 0.86f, 0.77f, 0.78f);
+                else if (slot.CardBg != null)
+                    slot.CardBg.color = member != null ? (isSelf ? new Color(1.00f, 0.98f, 0.88f, 1f) : Color.white) : new Color(0.92f, 0.89f, 0.82f, 0.80f);
+                if (slot.CardOutline != null)
+                    slot.CardOutline.effectColor = isSelf ? UiFactory.AccentGold : UiFactory.BorderSubtle;
 
                 if (member != null)
                 {
-                    var top = UiFactory.CreateEmpty(card, "Top");
-                    UiFactory.AddHLayout(top.gameObject, 4f, 0, 0);
-                    UiFactory.SetLayout(top.gameObject, prefH: 20f);
-                    var teamTag = UiFactory.CreateText(top, $"队{member.TeamId}", 11, UiFactory.TeamBadgeColor(member.TeamId), FontStyle.Bold);
-                    UiFactory.SetLayout(teamTag.gameObject, prefW: 34f, prefH: 18f);
-                    string roleState = member.PlayerId == s.RoomOwnerId ? "房主" : (member.Status == 1 ? "已准备" : "未准备");
-                    var stTxt = UiFactory.CreateText(top, roleState, 11, member.Status == 1 || member.PlayerId == s.RoomOwnerId ? UiFactory.AccentGold : UiFactory.TextSubtle, TextAnchor.MiddleRight);
-                    UiFactory.SetLayout(stTxt.gameObject, flexW: 1f, prefH: 18f);
+                    slot.OccupiedGroup.SetActive(true);
+                    slot.EmptyText.gameObject.SetActive(false);
 
-                    var mid = UiFactory.CreateEmpty(card, "Mid");
-                    UiFactory.AddHLayout(mid.gameObject, 6f, 0, 0);
-                    UiFactory.SetLayout(mid.gameObject, prefH: 52f);
-                    var pGo = new GameObject("Portrait", typeof(RectTransform), typeof(Image));
-                    pGo.transform.SetParent(mid, false);
-                    var pImg = pGo.GetComponent<Image>();
-                    pImg.preserveAspect = true;
+                    slot.TeamTag.text = $"队{member.TeamId}";
+                    slot.TeamTag.color = UiFactory.TeamBadgeColor(member.TeamId);
+                    bool highlight = member.Status == 1 || member.PlayerId == s.RoomOwnerId;
+                    slot.StateText.text = member.PlayerId == s.RoomOwnerId ? "房主" : (member.Status == 1 ? "已准备" : "未准备");
+                    slot.StateText.color = highlight ? UiFactory.AccentGold : UiFactory.TextSubtle;
+
                     byte rId = member.GameInfo != null ? member.GameInfo.RoleId : (byte)1;
-                    pImg.sprite = _ctx.Art.GetRolePortraitSprite(rId, UiFactory.TeamBadgeColor(member.TeamId));
-                    UiFactory.SetLayout(pGo, prefW: 48f, prefH: 48f);
-
-                    var nameCol = UiFactory.CreateEmpty(mid, "Names");
-                    UiFactory.SetLayout(nameCol.gameObject, flexW: 1f, prefH: 48f);
-                    UiFactory.AddVLayout(nameCol.gameObject, 2f, 0, 0);
-                    var nTxt = UiFactory.CreateText(nameCol, member.Nickname, 13, UiFactory.TextLight, FontStyle.Bold);
-                    UiFactory.SetLayout(nTxt.gameObject, prefH: 20f);
-                    var rTxt = UiFactory.CreateText(nameCol, StaticCatalogs.GetRole(rId).DaoistName, 11, UiFactory.TextSubtle);
-                    UiFactory.SetLayout(rTxt.gameObject, prefH: 18f);
-
-                    if (isOwner && member.PlayerId != s.PlayerId)
+                    if (slot.LastPortraitRoleId != rId || slot.LastPortraitTeamId != member.TeamId)
                     {
-                        ushort tPid = member.PlayerId;
-                        uint tUin = member.Uin;
-                        UiFactory.CreateButton(card, "踢出房间", () => _ctx.App.RequestKickPlayer(tPid, tUin), UiFactory.AccentDanger, fontSize: 11, height: 24f);
+                        slot.LastPortraitRoleId = rId;
+                        slot.LastPortraitTeamId = member.TeamId;
+                        slot.Portrait.sprite = _ctx.Art.GetRolePortraitSprite(rId, UiFactory.TeamBadgeColor(member.TeamId));
+                    }
+                    slot.NameText.text = member.Nickname;
+                    slot.RoleText.text = StaticCatalogs.GetRole(rId).DaoistName;
+
+                    bool showKick = isOwner && member.PlayerId != s.PlayerId;
+                    slot.ActionButton.gameObject.SetActive(showKick);
+                    if (showKick)
+                    {
+                        slot.IsKickAction = true;
+                        slot.TargetPlayerId = member.PlayerId;
+                        slot.TargetUin = member.Uin;
+                        slot.ActionLabel.text = "踢出房间";
+                        if (slot.ActionBg != null)
+                            slot.ActionBg.color = new Color(0.95f, 0.56f, 0.54f, 1f);
                     }
                 }
                 else
                 {
+                    slot.OccupiedGroup.SetActive(false);
+                    slot.EmptyText.gameObject.SetActive(true);
+
                     bool locked = status == EnterRoomSeatStatus.Locked;
-                    var emptyTxt = UiFactory.CreateText(card, locked ? $"座位 {seat}\n[已锁定]" : $"座位 {seat}\n[空位]", 13,
-                        locked ? UiFactory.AccentVermilion : UiFactory.TextSubtle, TextAnchor.MiddleCenter);
-                    UiFactory.SetLayout(emptyTxt.gameObject, flexH: 1f);
+                    slot.EmptyText.text = locked ? $"座位 {seat}\n[已锁定]" : $"座位 {seat}\n[空位]";
+                    slot.EmptyText.color = locked ? UiFactory.AccentVermilion : UiFactory.TextSubtle;
+
+                    slot.ActionButton.gameObject.SetActive(isOwner);
                     if (isOwner)
                     {
-                        byte capturedSeat = seat;
-                        bool nextLock = !locked;
-                        UiFactory.CreateButton(card, locked ? "解锁座位" : "锁定座位", () => _ctx.App.RequestSetSeatStatus(capturedSeat, nextLock),
-                            UiFactory.AccentMuted, fontSize: 11, height: 24f);
+                        slot.IsKickAction = false;
+                        slot.NextLockState = !locked;
+                        slot.ActionLabel.text = locked ? "解锁座位" : "锁定座位";
+                        if (slot.ActionBg != null)
+                            slot.ActionBg.color = Color.white;
                     }
                 }
             }
 
-            // Room chat
-            UiFactory.ClearChildren(_chatContent);
-            foreach (var msg in s.RoomChat)
+            // Room chat (update only when count changes to avoid GC & scroll reset)
+            if (s.RoomChat.Count != _lastRoomChatCount)
             {
-                var line = UiFactory.CreateText(_chatContent,
-                    $"[{msg.Timestamp}] {msg.Sender}: {msg.Content}",
-                    13, msg.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
-                UiFactory.SetLayout(line.gameObject, prefH: 20f);
+                _lastRoomChatCount = s.RoomChat.Count;
+                UiFactory.ClearChildren(_chatContent);
+                foreach (var msg in s.RoomChat)
+                {
+                    var line = UiFactory.CreateText(_chatContent,
+                        $"[{msg.Timestamp}] {msg.Sender}: {msg.Content}",
+                        13, msg.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
+                    UiFactory.SetLayout(line.gameObject, prefH: 20f);
+                }
             }
+        }
+
+        private void BuildSeatSlotPool()
+        {
+            UiFactory.ClearChildren(_seatsGrid);
+            for (byte seat = 1; seat <= 8; seat++)
+            {
+                var card = UiFactory.CreatePanel(_seatsGrid, $"Seat_{seat}", UiFactory.BgSlateLight, UiFactory.BorderSubtle);
+                UiFactory.AddVLayout(card.gameObject, 4f, 8, 6);
+
+                var occupied = UiFactory.CreateEmpty(card, "Occupied");
+                UiFactory.SetLayout(occupied.gameObject, flexW: 1f, flexH: 1f);
+                UiFactory.AddVLayout(occupied.gameObject, 4f, 0, 0);
+
+                var top = UiFactory.CreateEmpty(occupied, "Top");
+                UiFactory.AddHLayout(top.gameObject, 4f, 0, 0);
+                UiFactory.SetLayout(top.gameObject, prefH: 20f);
+                var teamTag = UiFactory.CreateText(top, "队1", 11, UiFactory.TeamBadgeColor(1), FontStyle.Bold);
+                UiFactory.SetLayout(teamTag.gameObject, prefW: 34f, prefH: 18f);
+                var stTxt = UiFactory.CreateText(top, "未准备", 11, UiFactory.TextSubtle, TextAnchor.MiddleRight);
+                UiFactory.SetLayout(stTxt.gameObject, flexW: 1f, prefH: 18f);
+
+                var mid = UiFactory.CreateEmpty(occupied, "Mid");
+                UiFactory.AddHLayout(mid.gameObject, 6f, 0, 0);
+                UiFactory.SetLayout(mid.gameObject, prefH: 52f);
+                var pGo = new GameObject("Portrait", typeof(RectTransform), typeof(Image));
+                pGo.transform.SetParent(mid, false);
+                var pImg = pGo.GetComponent<Image>();
+                pImg.preserveAspect = true;
+                UiFactory.SetLayout(pGo, prefW: 48f, prefH: 48f);
+
+                var nameCol = UiFactory.CreateEmpty(mid, "Names");
+                UiFactory.SetLayout(nameCol.gameObject, flexW: 1f, prefH: 48f);
+                UiFactory.AddVLayout(nameCol.gameObject, 2f, 0, 0);
+                var nTxt = UiFactory.CreateText(nameCol, "", 13, UiFactory.TextLight, FontStyle.Bold);
+                UiFactory.SetLayout(nTxt.gameObject, prefH: 20f);
+                var rTxt = UiFactory.CreateText(nameCol, "", 11, UiFactory.TextSubtle);
+                UiFactory.SetLayout(rTxt.gameObject, prefH: 18f);
+
+                var emptyTxt = UiFactory.CreateText(card, $"座位 {seat}\n[空位]", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+                UiFactory.SetLayout(emptyTxt.gameObject, flexH: 1f);
+
+                var slot = new SeatSlotView
+                {
+                    SeatId = seat,
+                    Card = card,
+                    CardBg = card.GetComponent<Image>(),
+                    CardOutline = card.GetComponent<Outline>(),
+                    OccupiedGroup = occupied.gameObject,
+                    TeamTag = teamTag,
+                    StateText = stTxt,
+                    Portrait = pImg,
+                    NameText = nTxt,
+                    RoleText = rTxt,
+                    EmptyText = emptyTxt
+                };
+
+                var actionBtn = UiFactory.CreateButton(card, "锁定座位", () => OnSeatActionClicked(slot), UiFactory.AccentMuted, fontSize: 11, height: 24f);
+                slot.ActionButton = actionBtn;
+                slot.ActionLabel = actionBtn.GetComponentInChildren<Text>();
+                slot.ActionBg = actionBtn.GetComponent<Image>();
+                slot.OccupiedGroup.SetActive(false);
+                slot.ActionButton.gameObject.SetActive(false);
+
+                _seatSlots[seat - 1] = slot;
+            }
+        }
+
+        private void OnSeatActionClicked(SeatSlotView slot)
+        {
+            if (slot == null) return;
+            if (slot.IsKickAction)
+                _ctx.App.RequestKickPlayer(slot.TargetPlayerId, slot.TargetUin);
+            else
+                _ctx.App.RequestSetSeatStatus(slot.SeatId, slot.NextLockState);
         }
 
         private void OnPrimaryAction()
@@ -376,8 +499,44 @@ namespace Qqtang.UnityClient.UI
             _ctx.App.RequestChangeRoomType(next);
         }
 
+        private void BuildMapFilterButtons()
+        {
+            if (_mapFilterRow == null) return;
+            UiFactory.ClearChildren(_mapFilterRow);
+            var quickFilters = new (string label, string family)[]
+            {
+                ("全部", ""),
+                ("抢包子", "bun"),
+                ("中国城", "town"),
+                ("水面", "water"),
+                ("野外", "field"),
+                ("沙漠", "desert"),
+                ("踢炸弹", "bomb"),
+                ("比武", "match"),
+                ("雕塑", "sculpture"),
+                ("推箱", "box"),
+                ("机械", "machine")
+            };
+            foreach (var qf in quickFilters)
+            {
+                string capturedFam = qf.family;
+                bool active = string.Equals(_mapFamilyFilter, capturedFam, StringComparison.OrdinalIgnoreCase);
+                Color bg = active
+                    ? UiFactory.AccentCeladon
+                    : (qf.family == "bun" ? UiFactory.AccentGold : UiFactory.AccentMuted);
+                UiFactory.CreateButton(_mapFilterRow, qf.label, () =>
+                {
+                    _mapFamilyFilter = capturedFam;
+                    BuildMapFilterButtons();
+                    PopulateMapList();
+                }, bg, fontSize: 11, width: 52f, height: 26f);
+            }
+        }
+
         private void OpenMapModal()
         {
+            _mapFamilyFilter = string.Empty;
+            BuildMapFilterButtons();
             _mapModal.gameObject.SetActive(true);
             PopulateMapList();
         }
@@ -386,22 +545,73 @@ namespace Qqtang.UnityClient.UI
         {
             UiFactory.ClearChildren(_mapListContent);
             bool isAdv = _ctx.Store.GameType == RoomGameType.Adventure;
+            bool isItemField = _ctx.Store.GameType == RoomGameType.CompetitiveItem;
+            uint myPoints = _ctx.Store.GameInfo != null ? _ctx.Store.GameInfo.Point : 0u;
+            bool hasVip = _ctx.Store.HasActiveItem(StaticCatalogs.VipCardItemId);
+            int memberCount = Math.Max(1, _ctx.Store.RoomMembers.Count);
+
+            if (_mapFilterRow != null)
+                _mapFilterRow.gameObject.SetActive(!isAdv);
+
             var sourceMaps = _ctx.Catalogs.GetMapsForRoomType(_ctx.Store.GameType);
             if (_mapModalTitle != null)
-                _mapModalTitle.text = isAdv ? $"选择探险关卡 ({sourceMaps.Count} 关)" : $"选择竞技地图 ({sourceMaps.Count} 张)";
+            {
+                _mapModalTitle.text = isAdv
+                    ? $"选择探险关卡 ({sourceMaps.Count} 关)"
+                    : $"选择{(isItemField ? "道具场" : "无道具")}地图 ({sourceMaps.Count} 张 · 我的积分 {myPoints})";
+            }
 
             string q = (_mapSearchInput.text ?? string.Empty).Trim();
-            int shown = 0;
+            var matching = new List<MapCatalogEntry>(sourceMaps.Count);
             foreach (var m in sourceMaps)
             {
+                if (!isAdv && !string.IsNullOrEmpty(_mapFamilyFilter) &&
+                    !string.Equals(m.Family, _mapFamilyFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string famLabel = StaticCatalogs.GetFamilyLabel(m.Family);
                 if (!string.IsNullOrEmpty(q) &&
                     m.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
                     (string.IsNullOrEmpty(m.Family) || m.Family.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
+                    (string.IsNullOrEmpty(famLabel) || famLabel.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
                     !m.MapId.ToString().Contains(q))
                     continue;
+                matching.Add(m);
+            }
 
+            // Sort unlocked & playable maps ahead of locked maps so valid choices (e.g. 抢包子01~03) always appear first
+            matching.Sort((a, b) =>
+            {
+                bool aOk = isAdv || ((hasVip || myPoints >= a.MinPoints) && memberCount <= a.PlayerLimit);
+                bool bOk = isAdv || ((hasVip || myPoints >= b.MinPoints) && memberCount <= b.PlayerLimit);
+                if (aOk != bOk) return aOk ? -1 : 1;
+                return a.MapId.CompareTo(b.MapId);
+            });
+
+            // Optional random map entry at top when not filtering
+            if (string.IsNullOrEmpty(q) && string.IsNullOrEmpty(_mapFamilyFilter))
+            {
+                var randRow = UiFactory.CreatePanel(_mapListContent, "Map_0", UiFactory.BgSlateLight);
+                UiFactory.SetLayout(randRow.gameObject, prefH: 38f);
+                UiFactory.AddHLayout(randRow.gameObject, 8f, 10, 4);
+                var rLbl = UiFactory.CreateText(randRow, "#0  随机地图（由服务端从可用地图中随机抽取）", 13,
+                    _ctx.Store.MapId == 0 ? UiFactory.AccentGold : UiFactory.TextLight);
+                UiFactory.SetLayout(rLbl.gameObject, flexW: 1f, prefH: 28f);
+                UiFactory.CreateButton(randRow, "选用", () =>
+                {
+                    _mapModal.gameObject.SetActive(false);
+                    _ctx.App.RequestSelectMap(0);
+                }, UiFactory.AccentCeladon, fontSize: 12, width: 72f, height: 26f);
+            }
+
+            int shown = 0;
+            foreach (var m in matching)
+            {
                 ushort id = m.MapId;
-                var row = UiFactory.CreatePanel(_mapListContent, $"Map_{id}", UiFactory.BgSlateLight);
+                bool unlocked = _ctx.Catalogs.ValidateCompetitiveMapSelection(
+                    id, _ctx.Store.GameType, memberCount, myPoints, hasVip, out string lockReason);
+
+                var row = UiFactory.CreatePanel(_mapListContent, $"Map_{id}",
+                    unlocked ? UiFactory.BgSlateLight : new Color(0.86f, 0.82f, 0.74f, 0.65f));
                 UiFactory.SetLayout(row.gameObject, prefH: 42f);
                 UiFactory.AddHLayout(row.gameObject, 8f, 10, 4);
                 Sprite thumb = _ctx.Art.GetMapThumbSprite(id);
@@ -412,18 +622,38 @@ namespace Qqtang.UnityClient.UI
                     var tImg = tGo.GetComponent<Image>();
                     tImg.sprite = thumb;
                     tImg.preserveAspect = true;
+                    tImg.color = unlocked ? Color.white : new Color(0.7f, 0.7f, 0.7f, 0.75f);
                     UiFactory.SetLayout(tGo, prefW: 44f, prefH: 34f);
                 }
-                string famTag = !string.IsNullOrEmpty(m.Family) ? $" [{m.Family}]" : string.Empty;
-                var lbl = UiFactory.CreateText(row, $"#{id}  {m.Name}{famTag}", 13, id == _ctx.Store.MapId ? UiFactory.AccentGold : UiFactory.TextLight);
-                UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 30f);
-                UiFactory.CreateButton(row, "选用", () =>
-                {
-                    _mapModal.gameObject.SetActive(false);
-                    _ctx.App.RequestSelectMap(id);
-                }, UiFactory.AccentCeladon, fontSize: 12, width: 64f, height: 26f);
 
-                if (++shown >= 90) break; // Keep scroll smooth; users narrow with search box
+                string ptsTag = !isAdv && m.MinPoints > 0 ? $" · 需{m.MinPoints}分" : string.Empty;
+                string limitTag = !isAdv ? $" · {m.PlayerLimit}人" : string.Empty;
+                string famZh = StaticCatalogs.GetFamilyLabel(m.Family);
+                string famTag = !string.IsNullOrEmpty(famZh) ? $" [{famZh}]" : string.Empty;
+                Color textCol = id == _ctx.Store.MapId
+                    ? UiFactory.AccentGold
+                    : (unlocked ? UiFactory.TextLight : UiFactory.TextSubtle);
+                var lbl = UiFactory.CreateText(row, $"#{id}  {m.Name}{famTag}{limitTag}{ptsTag}", 13, textCol);
+                UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 30f);
+
+                if (unlocked)
+                {
+                    UiFactory.CreateButton(row, id == _ctx.Store.MapId ? "当前" : "选用", () =>
+                    {
+                        _mapModal.gameObject.SetActive(false);
+                        _ctx.App.RequestSelectMap(id);
+                    }, id == _ctx.Store.MapId ? UiFactory.AccentGold : UiFactory.AccentCeladon,
+                        fontSize: 12, width: 72f, height: 26f);
+                }
+                else
+                {
+                    string btnLabel = memberCount > m.PlayerLimit ? "人数超限" : "积分不足";
+                    string capturedReason = lockReason;
+                    UiFactory.CreateButton(row, btnLabel, () => _ctx.Store.PushToast(capturedReason),
+                        UiFactory.AccentMuted, fontSize: 11, width: 72f, height: 26f);
+                }
+
+                if (++shown >= 120) break; // Keep scroll smooth; users narrow with category chips or search box
             }
         }
 

@@ -30,6 +30,8 @@ namespace Qqtang.UnityClient.UI
         // Top nav controls
         private readonly Text _profileText;
         private readonly Text _moneyText;
+        private readonly Text _pingText;
+        private int _lastLobbyPingMs = int.MinValue;
         private readonly Dictionary<MainTab, Button> _tabButtons = new Dictionary<MainTab, Button>();
 
         // Lobby controls
@@ -77,6 +79,7 @@ namespace Qqtang.UnityClient.UI
             _ctx = ctx;
             ShellRoot = UiFactory.CreatePanel(parent, "MainShell", UiFactory.BgInkDeep);
             UiFactory.Stretch(ShellRoot);
+            UiFactory.AttachBackdropImage(ShellRoot, _ctx.Art.GetLobbyRoomBgSprite(), scrimAlpha: 0.14f);
 
             var safeRoot = UiFactory.CreateEmpty(ShellRoot, "SafeRoot");
             UiFactory.Stretch(safeRoot);
@@ -104,14 +107,17 @@ namespace Qqtang.UnityClient.UI
             UiFactory.SetLayout(spacer.gameObject, flexW: 1f);
 
             _profileText = UiFactory.CreateText(topBar, "未登录", 13, UiFactory.TextLight, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(_profileText.gameObject, prefW: 205f, prefH: 42f);
+            UiFactory.SetLayout(_profileText.gameObject, prefW: 175f, prefH: 42f);
 
             _moneyText = UiFactory.CreateText(topBar, "糖币: 0", 14, UiFactory.AccentGold, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(_moneyText.gameObject, prefW: 112f, prefH: 42f);
+            UiFactory.SetLayout(_moneyText.gameObject, prefW: 102f, prefH: 42f);
 
-            UiFactory.CreateButton(topBar, "战绩", OpenProfileModal, UiFactory.AccentCeladon, fontSize: 13, width: 60f, height: 34f);
-            UiFactory.CreateButton(topBar, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 13, width: 60f, height: 34f);
-            UiFactory.CreateButton(topBar, "注销", () => _ctx.App.RequestLogout(), UiFactory.AccentDanger, fontSize: 13, width: 60f, height: 34f);
+            _pingText = UiFactory.CreateText(topBar, "延迟 --", 12, UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.SetLayout(_pingText.gameObject, prefW: 72f, prefH: 34f);
+
+            UiFactory.CreateButton(topBar, "战绩", OpenProfileModal, UiFactory.AccentCeladon, fontSize: 13, width: 58f, height: 34f);
+            UiFactory.CreateButton(topBar, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 13, width: 58f, height: 34f);
+            UiFactory.CreateButton(topBar, "注销", () => _ctx.App.RequestLogout(), UiFactory.AccentDanger, fontSize: 13, width: 58f, height: 34f);
 
             // Content area below top bar
             ContentArea = UiFactory.CreateEmpty(safeRoot, "ContentArea");
@@ -373,6 +379,21 @@ namespace Qqtang.UnityClient.UI
             string rank = StaticCatalogs.GetRankTitle(s.GameInfo?.Degree ?? 1);
             _profileText.text = $"{s.Nickname} ({s.Uin}) | {rank}";
             _moneyText.text = $"糖币: {s.GameInfo?.Money ?? 0}";
+            int rtt = _ctx.Session != null ? _ctx.Session.LastHelloRttMs : -1;
+            if (rtt != _lastLobbyPingMs && _pingText != null)
+            {
+                _lastLobbyPingMs = rtt;
+                if (rtt < 0)
+                {
+                    _pingText.text = "延迟 --";
+                    _pingText.color = UiFactory.TextSubtle;
+                }
+                else
+                {
+                    _pingText.text = $"{rtt}ms";
+                    _pingText.color = rtt <= 60 ? UiFactory.AccentCeladon : (rtt <= 140 ? UiFactory.AccentGold : UiFactory.AccentDanger);
+                }
+            }
         }
 
         public void Refresh()
