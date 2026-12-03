@@ -97,11 +97,11 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "characters/trapped_1": "assets/characters/trapped/v2/moon-shadow.png",
     "characters/trapped_2": "assets/characters/trapped/v2/mountain-guardian.png",
     "characters/trapped_3": "assets/characters/trapped/v2/lotus-healer.png",
-    # Dedicated Daoist 256px portraits for all 16 playable roles
-    "portraits/role_1": "assets/characters/portraits-candidates/daoist-child-256.png",
-    "portraits/role_2": "assets/characters/portraits-candidates/moon-shadow-256.png",
-    "portraits/role_3": "assets/characters/portraits-candidates/mountain-guardian-256.png",
-    "portraits/role_4": "assets/characters/portraits-candidates/lotus-healer-256.png",
+    # Dedicated Daoist portraits for all 16 playable roles (4 starter roles upgraded to Spring Festival v6 Image 2.6 max)
+    "portraits/role_1": "assets/ui/spring-festival-v6/portrait_role_1_spring.png",
+    "portraits/role_2": "assets/ui/spring-festival-v6/portrait_role_2_spring.png",
+    "portraits/role_3": "assets/ui/spring-festival-v6/portrait_role_3_spring.png",
+    "portraits/role_4": "assets/ui/spring-festival-v6/portrait_role_4_spring.png",
     "portraits/role_5": "assets/characters/portraits-candidates/02_fire_talisman_boy-256.png",
     "portraits/role_6": "assets/characters/portraits-candidates/08_alchemy_prodigy_boy-256.png",
     "portraits/role_7": "assets/characters/portraits-candidates/01_ice_sword_girl-256.png",
@@ -170,7 +170,7 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "pickups/scene_63": "assets/runtime/battle-props-20261112/needle.png",
     "pickups/shield_prop": "assets/runtime/battle-props-20261112/shield.png",
     # Branding & Settlement Crests
-    "ui/logo": "assets/branding/linghu-wordmark-login-1024.png",
+    "ui/logo": "assets/ui/spring-festival-v6/logo_spring.png",
     "ui/victory": "assets/ui/results/victory.png",
     "ui/defeat": "assets/ui/results/defeat.png",
     "ui/draw": "assets/ui/results/draw.png",
@@ -180,6 +180,9 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "ui/dialog_frame_spring": "assets/ui/spring-festival-v5/dialog/master-v1.png",
     "ui/login_bg_spring": "assets/ui/spring-festival-v6/login_bg_spring.png",
     "ui/lobby_room_bg_spring": "assets/ui/spring-festival-v6/lobby_room_bg_spring.png",
+    "ui/hud_bar_spring": "assets/ui/spring-festival-v6/hud_bar_spring.png",
+    "ui/primary_btn_spring": "assets/ui/spring-festival-v6/primary_btn_spring.png",
+    "ui/seat_card_spring": "assets/ui/spring-festival-v6/seat_card_spring.png",
     "ui/paper_card": "assets/ui/paper-card.png",
     "ui/title_plaque": "assets/ui/title-plaque.png",
     "ui/primary_normal": "assets/ui/primary-normal.png",
@@ -259,10 +262,31 @@ DAOIST_AUDIO_CLIPS: List[str] = [
     "wood-push",
 ]
 
-# Downscale oversized 1254px masters to mobile/WebGL-friendly 256px RGBA PNGs in cache
+# Downscale oversized masters to mobile/WebGL-friendly RGBA PNGs in cache
 DOWNSCALE_PREFIXES: Dict[str, int] = {
     "transforms/": 256,
     "creatures/": 256,
+    "portraits/": 512,
+}
+
+# Exact per-key downscale limits for Spring Festival v6 UI sprites
+DOWNSCALE_EXACT_KEYS: Dict[str, int] = {
+    "ui/logo": 1024,
+    "ui/hud_bar_spring": 1024,
+    "ui/primary_btn_spring": 768,
+    "ui/seat_card_spring": 512,
+}
+
+# Tight-crop transparent margins (with 2px pad) so 9-slice borders align to exact painted chrome edges
+TRIM_ALPHA_KEYS = {
+    "ui/logo",
+    "ui/hud_bar_spring",
+    "ui/primary_btn_spring",
+    "ui/seat_card_spring",
+    "portraits/role_1",
+    "portraits/role_2",
+    "portraits/role_3",
+    "portraits/role_4",
 }
 
 
@@ -437,16 +461,30 @@ def fetch_remake_bytes(rel_path: str, remake_dir: Optional[Path]) -> Optional[by
         return None
 
 
-def maybe_downscale_png(data: bytes, max_dim: Optional[int]) -> bytes:
-    if not max_dim or PilImage is None:
+def maybe_process_png(data: bytes, max_dim: Optional[int], trim_alpha: bool = False) -> bytes:
+    if (not max_dim and not trim_alpha) or PilImage is None:
         return data
     try:
         with PilImage.open(io.BytesIO(data)) as img:
-            w, h = img.size
-            if max(w, h) <= max_dim:
-                return data
             img = img.convert("RGBA")
-            img.thumbnail((max_dim, max_dim), PilImage.Resampling.LANCZOS)
+            changed = False
+            if trim_alpha:
+                alpha = img.getchannel("A")
+                bbox = alpha.point(lambda p: 255 if p > 8 else 0).getbbox()
+                if bbox:
+                    pad = 2
+                    x0 = max(0, bbox[0] - pad)
+                    y0 = max(0, bbox[1] - pad)
+                    x1 = min(img.width, bbox[2] + pad)
+                    y1 = min(img.height, bbox[3] + pad)
+                    if (x0, y0, x1, y1) != (0, 0, img.width, img.height):
+                        img = img.crop((x0, y0, x1, y1))
+                        changed = True
+            if max_dim and max(img.size) > max_dim:
+                img.thumbnail((max_dim, max_dim), PilImage.Resampling.LANCZOS)
+                changed = True
+            if not changed:
+                return data
             out = io.BytesIO()
             img.save(out, format="PNG", optimize=True)
             return out.getvalue()
@@ -455,12 +493,22 @@ def maybe_downscale_png(data: bytes, max_dim: Optional[int]) -> bytes:
 
 
 def sync_remake_file(
-    dst: Path, rel_path: str, remake_dir: Optional[Path], max_dim: Optional[int] = None
+    dst: Path,
+    rel_path: str,
+    remake_dir: Optional[Path],
+    max_dim: Optional[int] = None,
+    trim_alpha: bool = False,
 ) -> Tuple[bool, bool]:
     cached = dst.is_file()
     if cached and remake_dir is None:
         return True, False
-    if cached and max_dim is not None:
+    src_local = (remake_dir / rel_path) if remake_dir is not None else None
+    src_newer = (
+        src_local is not None
+        and src_local.is_file()
+        and (not cached or src_local.stat().st_mtime > dst.stat().st_mtime)
+    )
+    if cached and max_dim is not None and not trim_alpha and not src_newer:
         dims = read_png_dims(dst)
         if dims and max(dims) <= max_dim:
             return True, False
@@ -468,8 +516,8 @@ def sync_remake_file(
     data = fetch_remake_bytes(rel_path, remake_dir)
     if not data:
         return cached, False
-    if max_dim is not None:
-        data = maybe_downscale_png(data, max_dim)
+    if max_dim is not None or trim_alpha:
+        data = maybe_process_png(data, max_dim, trim_alpha=trim_alpha)
     if cached and dst.read_bytes() == data:
         return True, False
 
@@ -782,6 +830,8 @@ def main() -> int:
             jobs.update(icon_jobs)
 
         def target_max_dim(key: str) -> Optional[int]:
+            if key in DOWNSCALE_EXACT_KEYS:
+                return DOWNSCALE_EXACT_KEYS[key]
             for prefix, lim in DOWNSCALE_PREFIXES.items():
                 if key.startswith(prefix):
                     return lim
@@ -790,7 +840,11 @@ def main() -> int:
         def fetch_one(item: Tuple[str, str]) -> Tuple[str, bool, bool]:
             key, rel_src = item
             ok, updated = sync_remake_file(
-                daoist_dir / f"{key}.png", rel_src, args.remake_dir, max_dim=target_max_dim(key)
+                daoist_dir / f"{key}.png",
+                rel_src,
+                args.remake_dir,
+                max_dim=target_max_dim(key),
+                trim_alpha=(key in TRIM_ALPHA_KEYS),
             )
             return key, ok, updated
 

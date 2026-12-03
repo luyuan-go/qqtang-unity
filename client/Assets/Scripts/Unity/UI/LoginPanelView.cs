@@ -40,7 +40,7 @@ namespace Qqtang.UnityClient.UI
             var card = UiFactory.CreateSpringShellFrame(safeWrap, "LoginCard", new Vector2(920f, 695f), "灵葫大作战 · 新春道风版", out _);
             UiFactory.AddVLayout(card.gameObject, 5f, 10, 4);
 
-            // Header banner (Daoist logo sprite if cached, plus subtitle)
+            // Header banner (Spring Festival Daoist logo sprite if cached, plus subtitle)
             var logoSprite = _ctx.Art.GetLogoSprite();
             if (logoSprite != null)
             {
@@ -49,7 +49,7 @@ namespace Qqtang.UnityClient.UI
                 var lImg = logoGo.GetComponent<Image>();
                 lImg.sprite = logoSprite;
                 lImg.preserveAspect = true;
-                UiFactory.SetLayout(logoGo, prefH: 56f);
+                UiFactory.SetLayout(logoGo, prefH: 68f);
             }
             else
             {
@@ -93,37 +93,37 @@ namespace Qqtang.UnityClient.UI
             var rHeader = UiFactory.CreateText(card, "选择初始出战角色（进入房间后可切换全部 16 角色）", 14, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.SetLayout(rHeader.gameObject, prefH: 24f);
 
-            // 4 Daoist starter role cards
+            // 4 Daoist starter role cards (Spring Festival auspicious card frames + festive portraits)
             var roleRow = UiFactory.CreateEmpty(card, "RoleCards");
             UiFactory.AddHLayout(roleRow.gameObject, 12f, 0, 0);
-            UiFactory.SetLayout(roleRow.gameObject, prefH: 156f);
+            UiFactory.SetLayout(roleRow.gameObject, prefH: 158f);
 
             for (int i = 0; i < 4; i++)
             {
                 byte roleId = (byte)(i + 1);
                 var info = StaticCatalogs.GetRole(roleId);
-                var rCard = UiFactory.CreatePanel(roleRow, $"RoleCard_{roleId}", UiFactory.BgSlateLight, UiFactory.BorderSubtle);
-                UiFactory.SetLayout(rCard.gameObject, flexW: 1f, prefH: 152f);
-                UiFactory.AddVLayout(rCard.gameObject, 4f, 8, 8);
+                var rCard = UiFactory.CreateSpringSeatCard(roleRow, $"RoleCard_{roleId}");
+                UiFactory.SetLayout(rCard.gameObject, flexW: 1f, prefH: 154f);
+                UiFactory.AddVLayout(rCard.gameObject, 3f, 12, 10);
                 _roleBorders[i] = rCard.GetComponent<Image>();
 
                 var btn = rCard.gameObject.AddComponent<Button>();
                 btn.onClick.AddListener(() => SelectRole(roleId));
 
-                // Portrait preview from ArtAssetResolver (dedicated 256px Daoist portrait)
+                // Portrait preview from ArtAssetResolver (Spring Festival Image 2.6 max portrait)
                 var imgGo = new GameObject("Portrait", typeof(RectTransform), typeof(Image));
                 imgGo.transform.SetParent(rCard, false);
                 var pImg = imgGo.GetComponent<Image>();
                 pImg.preserveAspect = true;
                 pImg.sprite = _ctx.Art.GetRolePortraitSprite(roleId, UiFactory.TeamBadgeColor((byte)(i + 1)));
-                UiFactory.SetLayout(imgGo, prefH: 64f);
+                UiFactory.SetLayout(imgGo, prefH: 72f);
 
-                var nameTxt = UiFactory.CreateText(rCard, info.DaoistName, 15, UiFactory.TextLight, TextAnchor.MiddleCenter, FontStyle.Bold);
-                UiFactory.SetLayout(nameTxt.gameObject, prefH: 22f);
-                var classicTxt = UiFactory.CreateText(rCard, $"({info.ClassicName})", 12, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
-                UiFactory.SetLayout(classicTxt.gameObject, prefH: 18f);
-                var statsTxt = UiFactory.CreateText(rCard, $"速{info.BaseSpeed} 泡{info.BaseBombs} 威{info.BasePower}", 12, UiFactory.AccentGold, TextAnchor.MiddleCenter);
-                UiFactory.SetLayout(statsTxt.gameObject, prefH: 18f);
+                var nameTxt = UiFactory.CreateText(rCard, info.DaoistName, 14, UiFactory.TextLight, TextAnchor.MiddleCenter, FontStyle.Bold);
+                UiFactory.SetLayout(nameTxt.gameObject, prefH: 20f);
+                var classicTxt = UiFactory.CreateText(rCard, $"({info.ClassicName})", 11, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+                UiFactory.SetLayout(classicTxt.gameObject, prefH: 16f);
+                var statsTxt = UiFactory.CreateText(rCard, $"速{info.BaseSpeed} 泡{info.BaseBombs} 威{info.BasePower}", 11, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
+                UiFactory.SetLayout(statsTxt.gameObject, prefH: 16f);
             }
             SelectRole(1);
 

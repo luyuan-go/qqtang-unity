@@ -142,7 +142,7 @@ UI 重构或接入正式 Prefab / Canvas 时，**不要把协议或模拟逻辑�
 已全部落地并通过 `CoreTests`（23/23 PASS）与 Unity `7000.0.0a22` CoreCLR 无头编译（`Errors=0 Warnings=0`）：
 - **战斗 HUD 零每帧 GC**（`BattleHudAndSettlementView.cs`）：`UpdateHud` 全部改为按剩余秒数、角色状态、比分与遥测数值脏检查 + 复用 `StringBuilder` 更新，接入 `QqtangSessionClient.LastHelloRttMs`（Ping）与 `Rule1BattleSimulation.TryGetPeerClockLeadMs`（对端时钟领先量）实时显示。
 - **大厅延迟指示与房间 8 座位对象池**（`LobbyAndNavView.cs` / `RoomPanelView.cs`）：大厅顶栏增加颜色分级 `Ping` 指标；房间 8 个座位改用固定 `SeatSlotView[8]` 对象池复用，取消每次刷新销毁重建，房间聊天改为增量追加。
-- **道风春节 v6 UI 美术实装**（`UiFactory.cs` / `ArtAssetResolver.cs` / `LoginPanelView.cs` / `LobbyAndNavView.cs` / `RoomPanelView.cs` / `BattleHudAndSettlementView.cs`）：通过本机 OpenAI API（`gpt-image-2.6-sunburst` / `max`）生成登录背景 `login_bg_spring.png`、大厅/房间背景 `lobby_room_bg_spring.png`、透明春节道风主窗框 `window_frame_spring.png`，纳入配套美术仓 `assets/ui/spring-festival-v6/` 并同步至 `ArtCache/daoist/ui/`，接入登录、大厅、房间与战斗结算弹窗；商城页接入“不肝不氪、`combat_bonus = 0`”良心公约提示条。
+- **道风春节 v6 UI 美术全套实装**（`UiFactory.cs` / `ArtAssetResolver.cs` / `LoginPanelView.cs` / `LobbyAndNavView.cs` / `RoomPanelView.cs` / `BattleHudAndSettlementView.cs`）：通过本机 OpenAI API（`gpt-image-2.6-sunburst` / `max`）共生成 11 张春节道风 v6 资产——登录/大厅双背景（`login_bg_spring` / `lobby_room_bg_spring`）、透明主窗壳（`window_frame_spring`）、春节版 `灵葫大作战` Logo（`logo_spring`）、战斗玉金 HUD 横栏（`hud_bar_spring`）、朱砂金边主按钮（`primary_btn_spring`）、宣纸铜钱座位/角色卡框（`seat_card_spring`）以及 4 位初始主角春节限定立绘（`portrait_role_1..4_spring`），全部纳入配套美术仓 `assets/ui/spring-festival-v6/` 并经 `prepare-art-cache.py` 精准透明裁边同步至 `ArtCache/daoist/`；商城页接入“不肝不氪、`combat_bonus = 0`”良心公约提示条。
 
 ### 已就绪的道风美术资产位置
 - 源美术仓：配套仓库 `qqtang-daoist-remake`（`$env:QQTANG_DAOIST_ART_DIR` 或 GitHub `luhailong-java/qqtang-daoist-remake`，分支 `codex/initial-public`）

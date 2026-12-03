@@ -189,6 +189,46 @@ namespace Qqtang.UnityClient.UI
         }
 
         /// <summary>
+        /// Creates a Spring Festival Daoist Xuan-paper seat/role card frame (ui/seat_card_spring.png)
+        /// with jade-gold cloud corners, auspicious red silk knots & fortune coins.
+        /// </summary>
+        public static RectTransform CreateSpringSeatCard(Transform parent, string name)
+        {
+            Sprite seatSprite = Art?.GetSeatCardSpringSprite();
+            if (seatSprite != null)
+            {
+                var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+                go.transform.SetParent(parent, false);
+                var img = go.GetComponent<Image>();
+                img.sprite = seatSprite;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = 3.8f;
+                img.color = Color.white;
+                return go.GetComponent<RectTransform>();
+            }
+            return CreatePanel(parent, name, BgSlateLight, BorderSubtle);
+        }
+
+        /// <summary>
+        /// Skins a Battle HUD bar (TopHudBar / BottomHudBar) with our 9-sliced imperial jade-gold
+        /// Spring Festival HUD ribbon (ui/hud_bar_spring.png) while keeping graceful dark-jade fallback.
+        /// </summary>
+        public static void ApplyHudBarSkin(RectTransform bar)
+        {
+            if (bar == null || Art == null) return;
+            Sprite hudSprite = Art.GetHudBarSpringSprite();
+            if (hudSprite == null) return;
+            var img = bar.GetComponent<Image>();
+            if (img == null) return;
+            img.sprite = hudSprite;
+            img.type = Image.Type.Sliced;
+            img.pixelsPerUnitMultiplier = 2.8f;
+            img.color = Color.white;
+            var outline = bar.GetComponent<Outline>();
+            if (outline != null) UnityEngine.Object.Destroy(outline);
+        }
+
+        /// <summary>
         /// Creates an ornate 9-sliced Daoist jade-and-gold cloud window frame (for modals).
         /// </summary>
         public static RectTransform CreateWindowFrame(Transform parent, string name)
@@ -433,7 +473,29 @@ namespace Qqtang.UnityClient.UI
                         skinned = true;
                     }
                 }
-                else if (isCeladon || isVermilion || isDanger || isGold)
+                else if (isVermilion)
+                {
+                    Sprite spSpring = Art.GetPrimarySpringButtonSprite();
+                    if (spSpring != null)
+                    {
+                        img.sprite = spSpring;
+                        img.type = Image.Type.Sliced;
+                        img.pixelsPerUnitMultiplier = height < 30f ? 6.2f : (height >= 42f ? 4.4f : 5.4f);
+                        img.color = Color.white;
+                        btn.transition = Selectable.Transition.ColorTint;
+                        var cb = btn.colors;
+                        cb.normalColor = Color.white;
+                        cb.highlightedColor = new Color(1.00f, 0.94f, 0.88f, 1f);
+                        cb.pressedColor = new Color(0.84f, 0.78f, 0.74f, 1f);
+                        cb.selectedColor = Color.white;
+                        cb.disabledColor = new Color(0.68f, 0.65f, 0.62f, 0.75f);
+                        btn.colors = cb;
+                        resolvedTextColor = textColor ?? TextOnDark;
+                        skinned = true;
+                    }
+                }
+
+                if (!skinned && (isCeladon || isVermilion || isDanger || isGold))
                 {
                     Sprite pNorm = Art.GetSlicedUiSprite("ui/primary_normal", new Vector4(100f, 30f, 100f, 30f));
                     Sprite pHov = Art.GetSlicedUiSprite("ui/primary_hover", new Vector4(100f, 30f, 100f, 30f));

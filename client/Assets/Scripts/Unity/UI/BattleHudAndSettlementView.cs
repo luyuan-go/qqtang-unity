@@ -76,13 +76,14 @@ namespace Qqtang.UnityClient.UI
             UiFactory.Stretch(hudSafe);
             hudSafe.gameObject.AddComponent<SafeAreaFitter>();
 
-            // Slim translucent jade-gold Top HUD bar
+            // Ornate Spring Festival Daoist Jade-Gold Top HUD bar
             var topBar = UiFactory.CreatePanel(hudSafe, "TopHudBar", UiFactory.BgHudDark, UiFactory.BorderGold);
+            UiFactory.ApplyHudBarSkin(topBar);
             topBar.anchorMin = new Vector2(0f, 1f);
             topBar.anchorMax = new Vector2(1f, 1f);
             topBar.pivot = new Vector2(0.5f, 1f);
-            topBar.sizeDelta = new Vector2(0f, 46f);
-            UiFactory.AddHLayout(topBar.gameObject, 10f, 14, 5);
+            topBar.sizeDelta = new Vector2(0f, 52f);
+            UiFactory.AddHLayout(topBar.gameObject, 10f, 34, 7);
 
             _timerText = UiFactory.CreateText(topBar, "04:00", 22, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.AddTextShadow(_timerText.gameObject, new Color(0f, 0f, 0f, 0.7f));
@@ -121,13 +122,14 @@ namespace Qqtang.UnityClient.UI
             nsRt.anchoredPosition = new Vector2(0f, -104f);
             _nextStageBtn.gameObject.SetActive(false);
 
-            // Slim translucent jade-gold Bottom HUD bar with painted Daoist item icons
+            // Ornate Spring Festival Daoist Jade-Gold Bottom HUD bar with painted Daoist item icons
             var botBar = UiFactory.CreatePanel(hudSafe, "BottomHudBar", UiFactory.BgHudDark, UiFactory.BorderGold);
+            UiFactory.ApplyHudBarSkin(botBar);
             botBar.anchorMin = new Vector2(0f, 0f);
             botBar.anchorMax = new Vector2(1f, 0f);
             botBar.pivot = new Vector2(0.5f, 0f);
-            botBar.sizeDelta = new Vector2(0f, 50f);
-            UiFactory.AddHLayout(botBar.gameObject, 5f, 10, 5);
+            botBar.sizeDelta = new Vector2(0f, 56f);
+            UiFactory.AddHLayout(botBar.gameObject, 5f, 32, 7);
 
             _localStatsText = UiFactory.CreateText(botBar, "泡:2 威:2 速:4", 12, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.SetLayout(_localStatsText.gameObject, prefW: 205f, prefH: 36f);

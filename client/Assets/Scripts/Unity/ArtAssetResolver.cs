@@ -130,6 +130,9 @@ namespace Qqtang.UnityClient
         public Sprite GetLoginBgSprite() => GetOptionalUiSprite("ui/login_bg_spring");
         public Sprite GetLobbyRoomBgSprite() => GetOptionalUiSprite("ui/lobby_room_bg_spring");
         public Sprite GetSpringWindowFrameSprite() => GetOptionalUiSprite("ui/window_frame_spring");
+        public Sprite GetHudBarSpringSprite() => GetSlicedUiSprite("ui/hud_bar_spring", new Vector4(190f, 36f, 190f, 36f));
+        public Sprite GetPrimarySpringButtonSprite() => GetSlicedUiSprite("ui/primary_btn_spring", new Vector4(165f, 38f, 165f, 38f));
+        public Sprite GetSeatCardSpringSprite() => GetSlicedUiSprite("ui/seat_card_spring", new Vector4(108f, 108f, 108f, 108f));
 
         public Sprite GetSlicedUiSprite(string key, Vector4 borderPx)
         {

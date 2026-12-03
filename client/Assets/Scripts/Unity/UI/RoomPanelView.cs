@@ -297,18 +297,29 @@ namespace Qqtang.UnityClient.UI
             if (s.HasActiveItem(SpecialItemIds.SinglePlayerAdventureCard)) activeCards += "单人探险 ";
             _cardsStatusText.text = string.IsNullOrEmpty(activeCards) ? "功能卡: 未启用" : $"已启: {activeCards.Trim()}";
 
-            // Primary action button (tint cleanly over 9-slice primary jade button)
+            // Primary action button (uses native cinnabar-gold primary_btn_spring for Start Match)
+            var primImg = _primaryActionBtn.GetComponent<Image>();
             if (isOwner)
             {
                 _primaryActionLabel.text = "开始对局";
-                _primaryActionBtn.GetComponent<Image>().color = new Color(1.00f, 0.74f, 0.62f, 1f);
+                if (primImg != null)
+                {
+                    Sprite sp = _ctx.Art?.GetPrimarySpringButtonSprite();
+                    if (sp != null) { primImg.sprite = sp; primImg.pixelsPerUnitMultiplier = 4.4f; primImg.color = Color.white; }
+                    else primImg.color = new Color(1.00f, 0.74f, 0.62f, 1f);
+                }
             }
             else
             {
                 var me = s.RoomMembers.Find(m => m.PlayerId == s.PlayerId);
                 bool ready = me != null && me.Status == 1;
                 _primaryActionLabel.text = ready ? "取消准备" : "准备就绪";
-                _primaryActionBtn.GetComponent<Image>().color = ready ? new Color(0.76f, 0.78f, 0.74f, 1f) : Color.white;
+                if (primImg != null)
+                {
+                    Sprite jade = _ctx.Art?.GetSlicedUiSprite("ui/primary_normal", new Vector4(100f, 30f, 100f, 30f));
+                    if (jade != null) { primImg.sprite = jade; primImg.pixelsPerUnitMultiplier = 2.6f; }
+                    primImg.color = ready ? new Color(0.76f, 0.78f, 0.74f, 1f) : Color.white;
+                }
             }
 
             // 8 Fixed Pooled Seat Cards (ZERO destroy/recreate thrashing on Refresh)
@@ -401,8 +412,8 @@ namespace Qqtang.UnityClient.UI
             UiFactory.ClearChildren(_seatsGrid);
             for (byte seat = 1; seat <= 8; seat++)
             {
-                var card = UiFactory.CreatePanel(_seatsGrid, $"Seat_{seat}", UiFactory.BgSlateLight, UiFactory.BorderSubtle);
-                UiFactory.AddVLayout(card.gameObject, 4f, 8, 6);
+                var card = UiFactory.CreateSpringSeatCard(_seatsGrid, $"Seat_{seat}");
+                UiFactory.AddVLayout(card.gameObject, 3f, 12, 9);
 
                 var occupied = UiFactory.CreateEmpty(card, "Occupied");
                 UiFactory.SetLayout(occupied.gameObject, flexW: 1f, flexH: 1f);
