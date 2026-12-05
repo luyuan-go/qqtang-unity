@@ -48,9 +48,27 @@ namespace Qqtang.UnityClient
         private readonly HashSet<int> _prevFlameCells = new HashSet<int>();
         private readonly HashSet<int> _currFlameCells = new HashSet<int>();
 
-        private GameObject _offlineBunOrb;
+        private readonly List<SpriteRenderer> _bunOrbs = new List<SpriteRenderer>();
         private GameObject _adventureDoorwayPortal;
+        private SpriteRenderer _portalOuterRing;
         private SpriteRenderer _portalInnerRing;
+
+        // Battle sprite cache. ArtAssetResolver resolves every sprite from an interpolated key string and probes
+        // the disk (File.Exists) for assets it has not loaded yet, so calling it per entity per frame allocates
+        // garbage and issues file-system calls for the whole battle. Every per-frame lookup goes through this
+        // integer-keyed cache instead: each distinct sprite is resolved once. Frame indices are reduced exactly
+        // like the resolver reduces them, so the displayed frames are unchanged.
+        private readonly Dictionary<long, Sprite> _spriteCache = new Dictionary<long, Sprite>(256);
+        private readonly Dictionary<int, int> _runFrameCountCache = new Dictionary<int, int>(32);
+        private const long SpriteKindIdle = 1L << 56;
+        private const long SpriteKindRun = 2L << 56;
+        private const long SpriteKindTrapped = 3L << 56;
+        private const long SpriteKindTransform = 4L << 56;
+        private const long SpriteKindShield = 5L << 56;
+        private const long SpriteKindBubble = 6L << 56;
+        private const long SpriteKindFlame = 7L << 56;
+        private const long SpriteKindPickup = 8L << 56;
+        private const long SpriteKindBurst = 9L << 56;
         private GameObject _localPetVisual;
         private SpriteRenderer _localPetSr;
         private uint _localPetVisualTypeId;
@@ -182,8 +200,148 @@ namespace Qqtang.UnityClient
 
         public void Initialize(ArtAssetResolver art)
         {
+            if (!ReferenceEquals(_art, art))
+            {
+                _spriteCache.Clear();
+                _runFrameCountCache.Clear();
+            }
             _art = art;
             EnsureCamera();
+        }
+
+        // |frame| mod count, the reduction ArtAssetResolver applies to animation frame indices.
+        private static int FrameMod(int frame, int count)
+        {
+            int r = frame % count;
+            return r < 0 ? -r : r;
+        }
+
+        private static int FacingIndex(BattleDirection dir)
+        {
+            switch (dir)
+            {
+                case BattleDirection.Up: return 1;
+                case BattleDirection.Left: return 2;
+                case BattleDirection.Right: return 3;
+                default: return 0;
+            }
+        }
+
+        private Sprite CachedIdleSprite(byte roleId, BattleDirection facing, Color teamColor)
+        {
+            long key = SpriteKindIdle | ((long)roleId << 8) | (long)FacingIndex(facing);
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetCharacterSprite(roleId, DirectionSuffix(facing), teamColor);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        private int CachedRunFrameCount(byte roleId, BattleDirection facing)
+        {
+            int key = (roleId << 2) | FacingIndex(facing);
+            if (!_runFrameCountCache.TryGetValue(key, out int count))
+            {
+                count = _art.GetCharacterRunFrameCount(roleId, DirectionSuffix(facing));
+                _runFrameCountCache[key] = count;
+            }
+            return count;
+        }
+
+        private Sprite CachedRunSprite(byte roleId, BattleDirection facing, int frameIndex, int frameCount, Color teamColor)
+        {
+            int idx = FrameMod(frameIndex, frameCount);
+            long key = SpriteKindRun | ((long)roleId << 24) | ((long)FacingIndex(facing) << 16) | (long)idx;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetCharacterRunSprite(roleId, DirectionSuffix(facing), idx, teamColor);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        private Sprite CachedTrappedSprite(byte roleId, Color teamColor)
+        {
+            long key = SpriteKindTrapped | (long)roleId;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetTrappedCharacterSprite(roleId, teamColor);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        /// <summary>Null (cached as such) when the avatar has no transformation art.</summary>
+        private Sprite CachedTransformationSprite(ushort avatarRoleId, Color teamColor)
+        {
+            long key = SpriteKindTransform | (long)avatarRoleId;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetTransformationSprite(avatarRoleId, teamColor);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        private Sprite CachedShieldSprite(int frameIndex)
+        {
+            int idx = FrameMod(frameIndex, 8);
+            long key = SpriteKindShield | (long)idx;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetAnimatedShieldSprite(idx);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        private Sprite CachedBubbleSprite(uint bubbleStyleId, int frameIndex)
+        {
+            int idx = FrameMod(frameIndex, 3);
+            long key = SpriteKindBubble | ((long)bubbleStyleId << 2) | (long)idx;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetAnimatedBubbleSprite(bubbleStyleId, idx);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        private Sprite CachedFlameSprite(int frameIndex)
+        {
+            // The resolver tries a 9-frame cycle first and a legacy 4-frame cycle second: 36 covers both.
+            int idx = FrameMod(frameIndex, 36);
+            long key = SpriteKindFlame | (long)idx;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetAnimatedFlameSprite(idx);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        private Sprite CachedPickupSprite(uint sceneId, Color fallbackColor)
+        {
+            long key = SpriteKindPickup | (long)sceneId;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetPickupSprite(sceneId, fallbackColor);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
+        private Sprite CachedBurstSprite(int frameIndex)
+        {
+            int idx = Mathf.Clamp(frameIndex, 0, 7);
+            long key = SpriteKindBurst | (long)idx;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetAnimatedBurstSprite(idx);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
         }
 
         private void EnsureCamera()
@@ -315,7 +473,41 @@ namespace Qqtang.UnityClient
                 _actorVisuals[actor.PlayerId] = vis;
             }
 
+            PrewarmBattleSprites(sim);
             ApplyCameraTransform();
+        }
+
+        /// <summary>
+        /// Resolves, while the arena is being built, the sprites a battle is certain to show: bubble, flame, burst
+        /// and shield frames, every actor's idle and trapped art, and the icons of the pickups on this map.
+        /// Reading and decoding a PNG and creating its sprite costs milliseconds each, so leaving that to first use
+        /// would stall the very frame of the first explosion (about ten new sprites at once). Run-cycle frames stay
+        /// lazy: they are needed one at a time.
+        /// </summary>
+        private void PrewarmBattleSprites(Rule1BattleSimulation sim)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                CachedBubbleSprite(0u, i);
+                if (LocalBubbleStyleId != 0) CachedBubbleSprite(LocalBubbleStyleId, i);
+            }
+            for (int i = 0; i < 36; i++) CachedFlameSprite(i);
+            for (int i = 0; i < 8; i++)
+            {
+                CachedShieldSprite(i);
+                CachedBurstSprite(i);
+            }
+            foreach (var actor in sim.Actors)
+            {
+                Color teamColor = TeamColor(actor.TeamId);
+                CachedIdleSprite(actor.RoleId, BattleDirection.Down, teamColor);
+                CachedIdleSprite(actor.RoleId, BattleDirection.Up, teamColor);
+                CachedIdleSprite(actor.RoleId, BattleDirection.Left, teamColor);
+                CachedIdleSprite(actor.RoleId, BattleDirection.Right, teamColor);
+                CachedTrappedSprite(actor.RoleId, teamColor);
+            }
+            for (int i = 0; i < sim.Pickups.Count; i++)
+                CachedPickupSprite(sim.Pickups[i].SceneId, PickupColor(sim.Pickups[i].SceneId));
         }
 
         private void BuildArenaFrameBackdrop()
@@ -788,7 +980,7 @@ namespace Qqtang.UnityClient
                 vis.TrappedOverlay.gameObject.SetActive(isTrapped);
                 if (isTrapped)
                 {
-                    vis.TrappedOverlay.sprite = _art.GetAnimatedShieldSprite(shieldFrame);
+                    vis.TrappedOverlay.sprite = CachedShieldSprite(shieldFrame);
                     float w = 1.36f + 0.09f * Mathf.Sin(Time.time * 7.5f);
                     float h = 1.36f - 0.08f * Mathf.Sin(Time.time * 7.5f);
                     vis.TrappedOverlay.transform.localScale = new Vector3(w, h, 1f);
@@ -799,44 +991,49 @@ namespace Qqtang.UnityClient
                 vis.ShieldAura.gameObject.SetActive(invuln && !isTrapped);
                 if (invuln && !isTrapped)
                 {
-                    vis.ShieldAura.sprite = _art.GetAnimatedShieldSprite(shieldFrame);
+                    vis.ShieldAura.sprite = CachedShieldSprite(shieldFrame);
                     float pulse = 1.48f + 0.07f * Mathf.Sin(Time.time * 6f);
                     vis.ShieldAura.transform.localScale = Vector3.one * pulse;
                 }
 
                 vis.EmoteBadge.gameObject.SetActive(actor.ActiveEmotionId != 0 && sim.ElapsedMs < actor.EmotionExpireAtMs);
-                vis.BunHalo.gameObject.SetActive(sim.BunCarrierPlayerId == actor.PlayerId);
-                if (vis.BunHalo.gameObject.activeSelf)
+                // Every player holding a bun shows it overhead (native rule 3 lets several carry at once),
+                // tinted with the colour of the team the bun belongs to.
+                bool carryingBun = sim.IsCarryingBun(actor.PlayerId);
+                vis.BunHalo.gameObject.SetActive(carryingBun);
+                if (carryingBun)
+                {
                     vis.BunHalo.transform.localPosition = new Vector3(0f, 1.24f + 0.05f * Mathf.Sin(Time.time * 4.5f), 0f);
+                    vis.BunHalo.color = sim.TryGetCarriedBun(actor.PlayerId, out byte carriedColour) ? BunTint(carriedColour) : Color.white;
+                }
 
                 // Select crisp sprite: Trapped / Transformation / Real 4-dir Run Frame / Idle
-                string dirSuffix = DirectionSuffix(actor.Facing);
                 Color teamColor = TeamColor(actor.TeamId);
                 if (isTrapped)
                 {
-                    vis.Body.sprite = _art.GetTrappedCharacterSprite(vis.RoleId, teamColor);
+                    vis.Body.sprite = CachedTrappedSprite(vis.RoleId, teamColor);
                     vis.SpriteTransform.localScale = Vector3.one * 1.48f;
                 }
                 else if (actor.AvatarRoleId != 0)
                 {
-                    vis.Body.sprite = _art.GetTransformationSprite(actor.AvatarRoleId, teamColor)
-                        ?? _art.GetCharacterSprite(vis.RoleId, dirSuffix, teamColor);
+                    vis.Body.sprite = CachedTransformationSprite(actor.AvatarRoleId, teamColor)
+                        ?? CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
                     float breathe = 1.72f + (actor.Moving ? 0.06f * Mathf.Sin(Time.time * 12f) : 0.02f * Mathf.Sin(Time.time * 3.5f));
                     vis.SpriteTransform.localScale = Vector3.one * breathe;
                 }
                 else if (actor.Moving)
                 {
-                    int frameCount = _art.GetCharacterRunFrameCount(vis.RoleId, dirSuffix);
+                    int frameCount = CachedRunFrameCount(vis.RoleId, actor.Facing);
                     float fps = frameCount >= 12 ? (12f + actor.SpeedRate * 1.1f) : (8f + actor.SpeedRate * 0.7f);
                     vis.WalkCycleTime += Time.deltaTime * fps;
                     if (frameCount > 0)
                     {
-                        vis.Body.sprite = _art.GetCharacterRunSprite(vis.RoleId, dirSuffix, Mathf.FloorToInt(vis.WalkCycleTime), teamColor);
+                        vis.Body.sprite = CachedRunSprite(vis.RoleId, actor.Facing, Mathf.FloorToInt(vis.WalkCycleTime), frameCount, teamColor);
                         vis.SpriteTransform.localScale = Vector3.one * 1.62f;
                     }
                     else
                     {
-                        vis.Body.sprite = _art.GetCharacterSprite(vis.RoleId, dirSuffix, teamColor);
+                        vis.Body.sprite = CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
                         float bob = 1f + 0.04f * Mathf.Sin(Time.time * 14f);
                         vis.SpriteTransform.localScale = new Vector3(1.62f / bob, 1.62f * bob, 1f);
                     }
@@ -844,7 +1041,7 @@ namespace Qqtang.UnityClient
                 else
                 {
                     vis.WalkCycleTime = 0f;
-                    vis.Body.sprite = _art.GetCharacterSprite(vis.RoleId, dirSuffix, teamColor);
+                    vis.Body.sprite = CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
                     float idleBreath = 1f + 0.018f * Mathf.Sin(Time.time * 3.2f + actor.PlayerId);
                     vis.SpriteTransform.localScale = new Vector3(1.62f / idleBreath, 1.62f * idleBreath, 1f);
                 }
@@ -939,7 +1136,7 @@ namespace Qqtang.UnityClient
                 float amp = remainSec < 0.75f ? 0.13f : 0.08f;
                 float pulse = 1.0f + amp * Mathf.Sin(Time.time * freq + b.BombId);
                 bv.Body.transform.localScale = new Vector3(0.96f * pulse, 0.96f / pulse, 1f);
-                bv.Body.sprite = _art.GetAnimatedBubbleSprite(b.OwnerId == sim.LocalPlayerId ? LocalBubbleStyleId : 0u, bubbleFrame + (int)(b.BombId % 3));
+                bv.Body.sprite = CachedBubbleSprite(b.OwnerId == sim.LocalPlayerId ? LocalBubbleStyleId : 0u, bubbleFrame + (int)(b.BombId % 3));
 
                 var owner = sim.GetActor(b.OwnerId);
                 bool hasPassive = owner != null && owner.PassiveEffects != Qqtang.Core.Protocol.PassiveFunctionEffectMask.None;
@@ -997,7 +1194,7 @@ namespace Qqtang.UnityClient
                 var f = sim.Flames[i];
                 var fv = _pooledFlames[i];
                 fv.Root.transform.position = CellCenterWorld(f.Cell.Row, f.Cell.Col);
-                fv.Body.sprite = _art.GetAnimatedFlameSprite(flameFrame + i);
+                fv.Body.sprite = CachedFlameSprite(flameFrame + i);
 
                 bool connH = (f.Cell.Col > 0 && _currFlameCells.Contains(f.Cell.Row * _width + f.Cell.Col - 1)) ||
                              (f.Cell.Col + 1 < _width && _currFlameCells.Contains(f.Cell.Row * _width + f.Cell.Col + 1));
@@ -1033,7 +1230,7 @@ namespace Qqtang.UnityClient
                 float bob = 0.08f * Mathf.Sin(Time.time * 4.2f + pIdx * 0.7f);
                 pv.Body.transform.localPosition = new Vector3(0f, 0.08f + bob, 0f);
                 Color pCol = PickupColor(p.SceneId);
-                pv.Body.sprite = _art.GetPickupSprite(p.SceneId, pCol);
+                pv.Body.sprite = CachedPickupSprite(p.SceneId, pCol);
                 pv.Aura.color = new Color(pCol.r, pCol.g, pCol.b, 0.28f + 0.10f * Mathf.Sin(Time.time * 5f + pIdx));
                 int pOrder = (p.Cell.Row + 1) * 40 * 10 + 0;
                 pv.Shadow.sortingOrder = pOrder - 2;
@@ -1078,7 +1275,7 @@ namespace Qqtang.UnityClient
                 Color ringCol = fo.ActionId == 41 ? new Color(0.92f, 0.24f, 0.22f, 0.78f)
                     : (fo.ActionId == 42 ? new Color(1f, 0.86f, 0.22f, 0.80f) : new Color(0.24f, 0.82f, 0.90f, 0.78f));
                 fv.Ring.color = ringCol;
-                fv.Body.sprite = _art.GetPickupSprite(fo.ActionId, ringCol);
+                fv.Body.sprite = CachedPickupSprite(fo.ActionId, ringCol);
                 int fOrder = (fo.Cell.Row + 1) * 40 * 10 - 1;
                 fv.Ring.sortingOrder = fOrder - 1;
                 fv.Body.sortingOrder = fOrder;
@@ -1099,31 +1296,12 @@ namespace Qqtang.UnityClient
                 var sr = _pooledProjectiles[i];
                 sr.transform.position = Vector3.Lerp(p0, p1, t);
                 sr.transform.rotation = Quaternion.Euler(0f, 0f, Time.time * 720f);
-                sr.sprite = _art.GetPickupSprite(pr.ActionId, pr.ActionId == 46 ? new Color(0.95f, 0.35f, 0.22f) : Color.white);
+                sr.sprite = CachedPickupSprite(pr.ActionId, pr.ActionId == 46 ? new Color(0.95f, 0.35f, 0.22f) : Color.white);
                 sr.sortingOrder = 9200;
             }
 
             // 9. Bun Objective & Tank/Sculpture Base pillars
-            bool showBun = (sim.NativeRule == 3 || (sim.IsOfflineSoloMode && sim.OfflineMode == OfflinePracticeMode.BunCapture)) && sim.BunCarrierPlayerId == 0;
-            if (showBun)
-            {
-                if (_offlineBunOrb == null)
-                {
-                    _offlineBunOrb = new GameObject("ObjectiveBun");
-                    _offlineBunOrb.transform.SetParent(_dynamicRoot, false);
-                    _offlineBunOrb.transform.localScale = Vector3.one * 0.96f;
-                    var sr = _offlineBunOrb.AddComponent<SpriteRenderer>();
-                    sr.sprite = _art.GetSprite("effects/bun", new Color(1f, 0.88f, 0.36f, 0.98f), circleMask: true);
-                }
-                _offlineBunOrb.SetActive(true);
-                GridCell bunCell = sim.Map.ObjectiveCells.Count > 0 && !sim.IsOfflineSoloMode ? sim.Map.ObjectiveCells[0] : sim.OfflineBunCell;
-                _offlineBunOrb.transform.position = CellCenterWorld(bunCell.Row, bunCell.Col) + new Vector3(0f, 0.14f + 0.08f * Mathf.Sin(Time.time * 4f), 0f);
-                _offlineBunOrb.GetComponent<SpriteRenderer>().sortingOrder = (bunCell.Row + 1) * 40 * 10 + 3;
-            }
-            else if (_offlineBunOrb != null)
-            {
-                _offlineBunOrb.SetActive(false);
-            }
+            SyncBunObjective(sim);
 
             if (sim.TankBaseHpByTeam.Count > 0)
             {
@@ -1138,9 +1316,9 @@ namespace Qqtang.UnityClient
                 {
                     _adventureDoorwayPortal = new GameObject("AdventureDoorwayPortal");
                     _adventureDoorwayPortal.transform.SetParent(_dynamicRoot, false);
-                    var outer = _adventureDoorwayPortal.AddComponent<SpriteRenderer>();
-                    outer.sprite = _art.GetSoftRingSprite();
-                    outer.color = new Color(1f, 0.85f, 0.26f, 0.92f);
+                    _portalOuterRing = _adventureDoorwayPortal.AddComponent<SpriteRenderer>();
+                    _portalOuterRing.sprite = _art.GetSoftRingSprite();
+                    _portalOuterRing.color = new Color(1f, 0.85f, 0.26f, 0.92f);
 
                     var innerGo = new GameObject("InnerGlow");
                     innerGo.transform.SetParent(_adventureDoorwayPortal.transform, false);
@@ -1154,7 +1332,7 @@ namespace Qqtang.UnityClient
                 _adventureDoorwayPortal.transform.localScale = new Vector3(pulse, pulse * 0.72f, 1f);
                 _adventureDoorwayPortal.transform.position = CellCenterWorld(sim.AdventureDoorwayCell.Row, sim.AdventureDoorwayCell.Col);
                 int pOrd = (sim.AdventureDoorwayCell.Row + 1) * 40 * 10 - 1;
-                _adventureDoorwayPortal.GetComponent<SpriteRenderer>().sortingOrder = pOrd;
+                if (_portalOuterRing != null) _portalOuterRing.sortingOrder = pOrd;
                 if (_portalInnerRing != null) _portalInnerRing.sortingOrder = pOrd - 1;
             }
             else if (_adventureDoorwayPortal != null)
@@ -1167,6 +1345,72 @@ namespace Qqtang.UnityClient
 
             ApplyCameraTransform();
         }
+
+        /// <summary>
+        /// Bun objective markers. Native rule 3 conserves every bun: it is stored in a house, carried (overhead
+        /// halo on the actor) or lying loose where its carrier was defeated. One marker per stored bun floats over
+        /// the house's delivery cell, tinted with the colour of the team the bun belongs to, so both the remaining
+        /// home buns and the captured ones can be read at a glance. Offline practice keeps its single bun.
+        /// </summary>
+        private void SyncBunObjective(Rule1BattleSimulation sim)
+        {
+            int used = 0;
+            float bob = 0.08f * Mathf.Sin(Time.time * 4f);
+            if (sim.UsesNativeBunObjective)
+            {
+                for (int i = 0; i < sim.BunBases.Count; i++)
+                {
+                    BunBase house = sim.BunBases[i];
+                    int total = house.TotalStored;
+                    if (total <= 0) continue;
+                    Vector3 centre = CellCenterWorld(house.TriggerCell.Row, house.TriggerCell.Col);
+                    int slot = 0;
+                    foreach (var stored in house.StoredByColour)
+                    {
+                        for (int n = 0; n < stored.Value; n++, slot++)
+                        {
+                            float offsetX = (slot - (total - 1) * 0.5f) * 0.30f;
+                            PlaceBunOrb(used++, centre + new Vector3(offsetX, 0.62f + bob, 0f), 0.46f, BunTint(stored.Key), 9450);
+                        }
+                    }
+                }
+                for (int i = 0; i < sim.LooseBuns.Count; i++)
+                {
+                    LooseBun loose = sim.LooseBuns[i];
+                    PlaceBunOrb(used++, CellCenterWorld(loose.Cell.Row, loose.Cell.Col) + new Vector3(0f, 0.14f + bob, 0f), 0.84f,
+                        BunTint(loose.ColourTeam), (loose.Cell.Row + 1) * 40 * 10 + 3);
+                }
+            }
+            else if ((sim.NativeRule == 3 || (sim.IsOfflineSoloMode && sim.OfflineMode == OfflinePracticeMode.BunCapture)) && sim.BunCarrierPlayerId == 0)
+            {
+                GridCell bunCell = sim.Map.ObjectiveCells.Count > 0 && !sim.IsOfflineSoloMode ? sim.Map.ObjectiveCells[0] : sim.OfflineBunCell;
+                PlaceBunOrb(used++, CellCenterWorld(bunCell.Row, bunCell.Col) + new Vector3(0f, 0.14f + bob, 0f), 0.96f,
+                    Color.white, (bunCell.Row + 1) * 40 * 10 + 3);
+            }
+            for (int i = used; i < _bunOrbs.Count; i++)
+                if (_bunOrbs[i].gameObject.activeSelf) _bunOrbs[i].gameObject.SetActive(false);
+        }
+
+        private void PlaceBunOrb(int index, Vector3 position, float scale, Color tint, int sortingOrder)
+        {
+            while (_bunOrbs.Count <= index)
+            {
+                var go = new GameObject("ObjectiveBun");
+                go.transform.SetParent(_dynamicRoot, false);
+                var sr = go.AddComponent<SpriteRenderer>();
+                sr.sprite = _art.GetSprite("effects/bun", new Color(1f, 0.88f, 0.36f, 0.98f), circleMask: true);
+                _bunOrbs.Add(sr);
+            }
+            SpriteRenderer orb = _bunOrbs[index];
+            if (!orb.gameObject.activeSelf) orb.gameObject.SetActive(true);
+            orb.transform.position = position;
+            orb.transform.localScale = new Vector3(scale, scale, 1f);
+            orb.color = tint;
+            orb.sortingOrder = sortingOrder;
+        }
+
+        private static Color BunTint(byte colourTeam) =>
+            colourTeam == 0 ? Color.white : Color.Lerp(Color.white, TeamColor(colourTeam), 0.55f);
 
         private void SpawnCloudburstFx(Vector3 pos)
         {
@@ -1255,7 +1499,7 @@ namespace Qqtang.UnityClient
                 }
                 float t = b.Age / b.Duration;
                 int fIdx = Mathf.Clamp(Mathf.FloorToInt(t * 8f), 0, 7);
-                b.Sr.sprite = _art.GetAnimatedBurstSprite(fIdx);
+                b.Sr.sprite = CachedBurstSprite(fIdx);
                 b.Sr.color = new Color(1f, 1f, 1f, 1f - t * 0.45f);
             }
 
@@ -1473,8 +1717,9 @@ namespace Qqtang.UnityClient
             _activeSparks.Clear();
             _prevFlameCells.Clear();
             _currFlameCells.Clear();
-            _offlineBunOrb = null;
+            _bunOrbs.Clear();
             _adventureDoorwayPortal = null;
+            _portalOuterRing = null;
             _portalInnerRing = null;
             _localPetVisual = null;
             _localPetSr = null;

@@ -173,15 +173,25 @@ namespace Qqtang.Core.Battle
 
         // Match accumulators & passive cosmetic mask
         public uint MatchSugar;
+        /// <summary>Rule 5 carried value: TreasureGems[0] + 2 * TreasureGems[1] + 3 * TreasureGems[2]. Lost on death.</summary>
         public uint TreasureScore;
+        /// <summary>Rule 5 carried gems by scene id 150 / 151 / 152 (server match/competitive_treasure.go).</summary>
+        public int[] TreasureGems = new int[3];
         public PassiveFunctionEffectMask PassiveEffects;
         public int[] BasicPickupDelta = new int[3]; // [0]=Cap(1), [1]=Pow(2), [2]=Spd(3) for death drops
 
         // Rule-specific lifecycle (TimedRespawn & NativeDurability Rules 7/8)
         public GridCell SpawnCell;
         public uint RespawnAtMs;
+        /// <summary>The participant left the battle (0x10EA): it stays out and is never revived (server RecordRespawn).</summary>
+        public bool Departed;
         public byte NativeHitPoints;
         public byte MaxNativeHitPoints;
+        /// <summary>
+        /// Rules 7/8 receive ledger (server match/competitive_durability.go pendingReports): 0x10F4 body hits whose
+        /// paired 0x0FA7 has not been consumed yet. Bookkeeping only, not a display value.
+        /// </summary>
+        internal byte PendingDurabilityReports;
         public uint ActivePreparedPropId;
 
         // Remote interpolation target (kept for API compatibility; native path playback drives PosX/PosY)
@@ -227,18 +237,21 @@ namespace Qqtang.Core.Battle
             }
         }
 
+        /// <summary>held_action.go: a held action stacks in its slot up to the native uint8 counter.</summary>
+        public const int MaxHeldActionStack = 255;
+
         public void GrantHeldAction(uint actionId, int count)
         {
             if (count <= 0) return;
             switch (actionId)
             {
-                case 41: TrapCount = Math.Min(9, TrapCount + count); break;
-                case 42: BananaCount = Math.Min(9, BananaCount + count); break;
-                case 43: GlueCount = Math.Min(9, GlueCount + count); break;
-                case 44: DartCount = Math.Min(9, DartCount + count); break;
-                case 46: AxeCount = Math.Min(9, AxeCount + count); break;
-                case 63: NeedleCount = Math.Min(9, NeedleCount + count); break;
-                case 64: RemoteDetonatorCount = Math.Min(9, RemoteDetonatorCount + count); break;
+                case 41: TrapCount = Math.Min(MaxHeldActionStack, TrapCount + count); break;
+                case 42: BananaCount = Math.Min(MaxHeldActionStack, BananaCount + count); break;
+                case 43: GlueCount = Math.Min(MaxHeldActionStack, GlueCount + count); break;
+                case 44: DartCount = Math.Min(MaxHeldActionStack, DartCount + count); break;
+                case 46: AxeCount = Math.Min(MaxHeldActionStack, AxeCount + count); break;
+                case 63: NeedleCount = Math.Min(MaxHeldActionStack, NeedleCount + count); break;
+                case 64: RemoteDetonatorCount = Math.Min(MaxHeldActionStack, RemoteDetonatorCount + count); break;
             }
         }
 
@@ -362,6 +375,15 @@ namespace Qqtang.Core.Battle
         public const uint PostTransformProtectionMs = 3_000;
         public const uint ActionProjectileFlightMs = 1_000;
 
+        // Timed-respawn values. The native rule object owns "the rule-specific respawn delay" and the destination cell
+        // (server protocol/game/player_relive.go) and neither is present in the read-only reference, so these are
+        // UNVERIFIED approximations. They only take effect while this client is the elected arbitrator (or offline):
+        // every other client simply follows the arbitrator's NOTIFY_PLAYER_RELIVE.
+        public const uint TimedRespawnDelayMs = 3_000;
+        public const uint RespawnProtectionMs = 2_000;
+        /// <summary>Rules 7/8 protection after a spent layer. UNVERIFIED: the native rule object's value is not in the reference.</summary>
+        public const uint DurabilityHitProtectionMs = 1_500;
+
         public static bool TryGetTransformation(uint sceneId, out NativeTransformationDef def)
         {
             def = new NativeTransformationDef { SceneId = sceneId, DurationMs = TransformationDurationMs, CanCollectItems = true };
@@ -448,12 +470,16 @@ namespace Qqtang.Core.Battle
         private uint _nextProjectileId = 1;
         private uint _offlineBossSkillNextMs = 7000;
         private uint _offlineMachineWaveNextMs = 6000;
-        private uint _lastOnlineBaseDamageMs;
         private bool _arbitratorGameOverSent;
         private ulong _deathDropRng = 0x9E3779B97F4A7C15UL;
         private ushort _pushSequence = 1;
         private LocalMoveProducerState _moveProducer;
         private readonly HashSet<(ushort owner, uint placedAt, byte r, byte c)> _seenRemoteBombs = new HashSet<(ushort, uint, byte, byte)>();
+        // Rules 7/8 receive ledger, ported from server match/competitive_durability.go (seen / seenDeaths / deathsBeforeHarm).
+        private readonly HashSet<(ushort player, uint time, ushort x, ushort y, bool avatar, ushort lossHp)> _durabilitySeenHarms =
+            new HashSet<(ushort, uint, ushort, ushort, bool, ushort)>();
+        private readonly HashSet<(ushort player, uint time, ushort x, ushort y)> _durabilitySeenDeaths = new HashSet<(ushort, uint, ushort, ushort)>();
+        private readonly HashSet<(ushort player, uint time, ushort x, ushort y)> _durabilityDeathsBeforeHarm = new HashSet<(ushort, uint, ushort, ushort)>();
         private readonly Dictionary<ushort, float> _peerClockLeadMs = new Dictionary<ushort, float>();
         private readonly List<PlayerMoveEntryData> _moveEntryScratch = new List<PlayerMoveEntryData>(1);
 
@@ -502,6 +528,8 @@ namespace Qqtang.Core.Battle
         /// </summary>
         public bool TryGetPeerClockLeadMs(ushort playerId, out float leadMs) => _peerClockLeadMs.TryGetValue(playerId, out leadMs);
         private readonly HashSet<(ushort schema, ushort playerId, uint time)> _seenBunActions = new HashSet<(ushort, ushort, uint)>();
+        // One NOTIFY_PLAYER_USE_ITEM is one state transition (server liveCompetitiveAIHumanActionKey: player, time, item).
+        private readonly HashSet<(ushort playerId, uint time, uint itemId)> _seenItemUses = new HashSet<(ushort, uint, uint)>();
         private readonly Dictionary<uint, ushort> _uinToPlayerId = new Dictionary<uint, ushort>();
 
         public void RegisterParticipantUin(uint uin, ushort playerId)
@@ -509,60 +537,25 @@ namespace Qqtang.Core.Battle
             if (uin != 0 && playerId != 0) _uinToPlayerId[uin] = playerId;
         }
 
+        /// <summary>
+        /// Local held-action input (active_item.go useHeldAction, native handler 006102d9). Online this only produces
+        /// REQUEST_USE_ITEM: the request/notify pair is server-owned, so inventory consumption and the scene mutation
+        /// wait for NOTIFY_PLAYER_USE_ITEM (0x0FB0), which every client - this one included - applies exactly once.
+        /// Offline practice has no server and applies the action immediately. Returns true when a use was accepted.
+        /// </summary>
         public bool TryUseWorldItem(uint itemId)
         {
             BattleActor local = LocalActor;
             if (local == null || IsFinished || ElapsedMs < RoundStartClockMs) return false;
+            if (!CanUseHeldAction(local, itemId)) return false;
 
-            if (itemId == 63) // Needle self-rescue while trapped
-            {
-                if (local.State != ActorLifeState.Trapped || !local.ConsumeHeldAction(63)) return false;
-                local.State = ActorLifeState.Active;
-                local.TrappedElapsedMs = 0;
-                local.ShieldActiveUntilMs = ElapsedMs + 800;
-                StepAudioCues |= BattleAudioCue.Rescued;
-            }
-            else if (itemId == 64) // Remote detonate own active bombs
-            {
-                if (local.State != ActorLifeState.Active || !local.ConsumeHeldAction(64)) return false;
-                foreach (var b in Bombs)
-                    if (b.OwnerId == local.PlayerId && b.ExplodeAtMs > ElapsedMs)
-                        b.ExplodeAtMs = ElapsedMs;
-            }
-            else if (itemId == 41 || itemId == 42 || itemId == 43) // Ground Field Object: 41=Trap, 42=Banana, 43=Glue
-            {
-                if (local.State != ActorLifeState.Active) return false;
-                GridCell cell = local.CurrentCell;
-                if (!Map.InBounds(cell.Row, cell.Col)) return false;
-                var tile = Map.GetCell(cell.Row, cell.Col);
-                if (tile.Collision != CellCollision.Open || tile.MapElementOccupied) return false;
-                if (!local.ConsumeHeldAction(itemId)) return false;
-                PlaceFieldObject((byte)itemId, local.PlayerId, cell);
-            }
-            else if (itemId == 44 || itemId == 46) // Dart (44) / Axe (46) remote bomb-detonation projectile
-            {
-                if (local.State != ActorLifeState.Active) return false;
-                if (!TryFindProjectileTarget(local, out GridCell targetCell, out uint targetBombId)) return false;
-                if (!local.ConsumeHeldAction(itemId)) return false;
-                Projectiles.Add(new BattleProjectile
-                {
-                    Id = _nextProjectileId++,
-                    ActionId = (byte)itemId,
-                    OwnerId = local.PlayerId,
-                    TargetBombId = targetBombId,
-                    StartCell = local.CurrentCell,
-                    TargetCell = targetCell,
-                    CreatedAtMs = ElapsedMs,
-                    ResolveAtMs = ElapsedMs + ActionProjectileFlightMs
-                });
-                StepAudioCues |= BattleAudioCue.Wave;
-            }
-            else
-            {
-                return false;
-            }
+            // 006102d9 rejects any static map object under the actor, even a walkable one, for every held action.
+            GridCell cell = local.CurrentCell;
+            if (!Map.InBounds(cell.Row, cell.Col)) return false;
+            var tile = Map.GetCell(cell.Row, cell.Col);
+            if (tile.Collision != CellCollision.Open || tile.MapElementOccupied) return false;
 
-            var ev = new WorldUseItemEventData
+            var use = new WorldUseItemEventData
             {
                 PlayerId = local.PlayerId,
                 ClientTime = ElapsedMs,
@@ -570,15 +563,153 @@ namespace Qqtang.Core.Battle
                 PosX = (ushort)Math.Max(0, local.PosX),
                 PosY = (ushort)Math.Max(0, local.PosY)
             };
-            byte[] body = ev.Marshal();
+            if (itemId == 44 || itemId == 46) // Dart (44) / Axe (46) bubble-detonating projectile
+            {
+                // FUN_00610631 produces no request when even the adjacent cell is blocked.
+                if (!TryFindProjectileTarget(local, out GridCell targetCell, out uint targetBombId)) return false;
+                EncodeProjectileTarget(use, local.Facing, targetCell, targetBombId);
+            }
+
+            if (IsOfflineSoloMode)
+            {
+                ApplyWorldItemUse(local, use);
+                return true;
+            }
+            byte[] body = use.Marshal();
             OutgoingPeerEvents.Add((ExtendedGameEventSchemas.RequestUseItem, body));
             OutgoingTcpEvents.Add((ExtendedGameEventSchemas.RequestUseItem, body));
             return true;
         }
 
-        private void PlaceFieldObject(byte actionId, ushort ownerId, GridCell cell)
+        /// <summary>active_item.go canUseHeldAction: a trapped actor may only use the needle, an active one never does.</summary>
+        private static bool CanUseHeldAction(BattleActor actor, uint actionId)
         {
+            return actor.GetHeldActionCount(actionId) > 0 && IsHeldActionUsableInState(actor, actionId);
+        }
+
+        private static bool IsHeldActionUsableInState(BattleActor actor, uint actionId)
+        {
+            if (actor.State == ActorLifeState.Trapped) return actionId == 63;
+            if (actor.State != ActorLifeState.Active) return false;
+            return actionId == 41 || actionId == 42 || actionId == 43 || actionId == 44 || actionId == 46 || actionId == 64;
+        }
+
+        /// <summary>
+        /// FUN_00610631 packs the dart/axe flight into the four trailing words of REQUEST_USE_ITEM even on a miss
+        /// (server competitive_ai_runtime.go battleActionSample): Flag1 = direction&lt;&lt;24 | wire power&lt;&lt;16 | row&lt;&lt;8 |
+        /// column of the flight endpoint; with a target bubble Flag2 = its owner, Flag3 = its PLAYER_USE_BOMB time and
+        /// Flag4 = 1, otherwise Flag2 = 0xFFFFFFFF.
+        /// </summary>
+        private void EncodeProjectileTarget(WorldUseItemEventData use, BattleDirection facing, GridCell targetCell, uint targetBombId)
+        {
+            use.Flag1 = (uint)ToNativeDirectionCode(facing) << 24 | (uint)(targetCell.Row & 0xFF) << 8 | (uint)(targetCell.Col & 0xFF);
+            use.Flag2 = 0xFFFFFFFFu;
+            ActiveBomb target = targetBombId != 0 ? Bombs.Find(b => b.BombId == targetBombId) : null;
+            if (target == null) return;
+            use.Flag1 |= (uint)Math.Min(255, target.Power + 1) << 16;
+            use.Flag2 = target.OwnerId;
+            use.Flag3 = target.PlacedAtMs;
+            use.Flag4 = 1;
+        }
+
+        /// <summary>
+        /// Commits one held action (active_item.go useHeldActionAt): the single place where the inventory count is
+        /// consumed and the scene mutates, reached from NOTIFY_PLAYER_USE_ITEM online and directly offline.
+        /// </summary>
+        private void ApplyWorldItemUse(BattleActor actor, WorldUseItemEventData use)
+        {
+            if (actor == null) return;
+            // canUseHeldAction: nothing is consumed unless the action is usable in the actor's current state. The
+            // local inventory is authoritative for the local actor; our copy of a peer's count can be short (a
+            // pickup notification we never saw), so a peer's server-validated notification is applied regardless.
+            if (!IsHeldActionUsableInState(actor, use.ItemId)) return;
+            if (actor.IsLocal && actor.GetHeldActionCount(use.ItemId) <= 0) return;
+
+            switch (use.ItemId)
+            {
+                case 63: // Needle: leaves the syrup; the native path grants no harm protection.
+                    actor.State = ActorLifeState.Active;
+                    actor.TrappedElapsedMs = 0;
+                    if (actor.IsLocal) StepAudioCues |= BattleAudioCue.Rescued;
+                    break;
+                case 64: // Remote detonator: every own armed bubble is due now.
+                    foreach (var b in Bombs)
+                        if (b.OwnerId == actor.PlayerId && b.ExplodeAtMs > ElapsedMs)
+                            b.ExplodeAtMs = ElapsedMs;
+                    break;
+                case 41:
+                case 42:
+                case 43: // Placed field: 41 capture trap, 42 banana peel, 43 slow glue, at the notified coordinate.
+                {
+                    var cell = new GridCell(use.PosY / CellSizePixels, use.PosX / CellSizePixels);
+                    if (!Map.InBounds(cell.Row, cell.Col)) return;
+                    PlaceFieldObject((byte)use.ItemId, actor.PlayerId, cell, replaceCellContents: false);
+                    break;
+                }
+                case 44:
+                case 46: // Dart / axe: FUN_006047a0 flies to the endpoint in the low two bytes of Flag1.
+                {
+                    var targetCell = new GridCell((int)((use.Flag1 >> 8) & 0xFF), (int)(use.Flag1 & 0xFF));
+                    if (!Map.InBounds(targetCell.Row, targetCell.Col)) return;
+                    uint targetBombId = 0;
+                    if (use.Flag4 != 0 && use.Flag2 <= 0xFFFF)
+                    {
+                        ActiveBomb target = Bombs.Find(b => b.OwnerId == (ushort)use.Flag2 && b.PlacedAtMs == use.Flag3 && b.Cell.Equals(targetCell))
+                                            ?? Bombs.Find(b => b.Cell.Equals(targetCell));
+                        if (target != null) targetBombId = target.BombId;
+                    }
+                    Projectiles.Add(new BattleProjectile
+                    {
+                        Id = _nextProjectileId++,
+                        ActionId = (byte)use.ItemId,
+                        OwnerId = actor.PlayerId,
+                        TargetBombId = targetBombId,
+                        StartCell = new GridCell(use.PosY / CellSizePixels, use.PosX / CellSizePixels),
+                        TargetCell = targetCell,
+                        CreatedAtMs = ElapsedMs,
+                        ResolveAtMs = ElapsedMs + ActionProjectileFlightMs
+                    });
+                    StepAudioCues |= BattleAudioCue.Wave;
+                    break;
+                }
+            }
+            actor.ConsumeHeldAction(use.ItemId);
+        }
+
+        /// <summary>
+        /// True when this client owns the shared scene registry: the elected arbitrator online, or the only client of
+        /// an offline practice match. Everyone else sends requests and applies the arbitrator's notifications.
+        /// </summary>
+        private bool IsSceneAuthority => IsOfflineSoloMode || LocalPlayerId == ArbitratorPlayerId;
+
+        /// <summary>movement.go positionOverlapsCell: the +/-19 px actor footprint against one 40 px cell.</summary>
+        private static bool FootprintOverlapsCell(int posX, int posY, GridCell cell)
+        {
+            int cellLeft = cell.Col * CellSizePixels, cellTop = cell.Row * CellSizePixels;
+            return posX + ActorHalfSizePixels >= cellLeft && posX - ActorHalfSizePixels < cellLeft + CellSizePixels &&
+                   posY + ActorHalfSizePixels >= cellTop && posY - ActorHalfSizePixels < cellTop + CellSizePixels;
+        }
+
+        /// <summary>
+        /// Receiver side of the 0x0FA4 item vector and of 0x0FBF (replay_checkpoint.go ApplyVerifiedItemDestruction):
+        /// row/column is the scene-object identity, so every visible collectible and every placed field object in
+        /// that cell is retired, whatever item id our copy holds.
+        /// </summary>
+        private void RetireSceneObjectsAtCell(GridCell cell)
+        {
+            foreach (var p in Pickups)
+                if (!p.Hidden && !p.Consumed && p.Cell.Equals(cell))
+                    p.Consumed = true;
             FieldObjects.RemoveAll(f => f.Cell.Equals(cell));
+        }
+
+        /// <summary>
+        /// A player's 0x0FB0 placement stacks on whatever the cell already holds (active_item.go useHeldActionAt only
+        /// appends, one object per use); a scene-installed field replaces the fields already in that cell.
+        /// </summary>
+        private void PlaceFieldObject(byte actionId, ushort ownerId, GridCell cell, bool replaceCellContents)
+        {
+            if (replaceCellContents) FieldObjects.RemoveAll(f => f.Cell.Equals(cell));
             var obj = new BattleFieldObject
             {
                 Id = _nextFieldObjectId++,
@@ -586,28 +717,73 @@ namespace Qqtang.Core.Battle
                 OwnerId = ownerId,
                 Cell = cell
             };
+            // active_item.go overlappingActiveActorIDs: every living actor whose footprint overlaps the cell at
+            // placement may walk off it; the leave-only pass ends once the whole footprint has left the cell.
             foreach (var a in Actors)
-                if (a.State != ActorLifeState.Dead && a.CurrentCell.Equals(cell))
+                if (a.State != ActorLifeState.Dead && FootprintOverlapsCell(a.PosX, a.PosY, cell))
                     obj.PassableBy.Add(a.PlayerId);
             FieldObjects.Add(obj);
         }
 
+        /// <summary>movement_status.go installMovementStatus for the placed movement fields: 42 forced slide, 43 slow.</summary>
+        private void InstallFieldMovementStatus(BattleActor actor, byte actionId)
+        {
+            if (actionId == 42)
+            {
+                actor.MovementStatus = MovementStatusKind.ForcedSlide;
+                actor.ForcedSlideDirection = actor.Facing == BattleDirection.None ? BattleDirection.Down : actor.Facing;
+                actor.MovementStatusExpiresAtMs = 0;
+                StepAudioCues |= BattleAudioCue.BombKick;
+            }
+            else
+            {
+                actor.MovementStatus = MovementStatusKind.Slow;
+                actor.MovementStatusExpiresAtMs = ElapsedMs + MovementStatusDurationMs;
+                StepAudioCues |= BattleAudioCue.Damage;
+            }
+            actor.MoveRemainder = 0;
+        }
+
+        /// <summary>
+        /// Commits one confirmed 42/43 contact (active_item.go ApplyVerifiedFieldObjectContact): the field in that cell
+        /// is consumed and the actor receives its movement status. The arbitrator validating a peer's 0x0FAC requires
+        /// the field to exist; an arbitrator-authored 0x0FAD is applied even if our copy of the field is missing.
+        /// </summary>
+        private bool ApplyMovementFieldContact(BattleActor actor, byte actionId, GridCell cell, bool requireField)
+        {
+            if (actor == null || actor.State != ActorLifeState.Active) return false;
+            int index = FieldObjects.FindIndex(f => f.ActionId == actionId && f.Cell.Equals(cell));
+            if (index < 0 && requireField) return false;
+            if (index >= 0) FieldObjects.RemoveAt(index);
+            InstallFieldMovementStatus(actor, actionId);
+            return true;
+        }
+
+        /// <summary>
+        /// active_item.go nativeActionProjectileTarget (FUN_00610631): scans along the facing up to max(map width,
+        /// height), stopping at the first transition whose flame traversal (CMapElem+0x30) is blocked on either side
+        /// or at the first bubble. Returns false when not even the adjacent cell is reachable.
+        /// </summary>
         private bool TryFindProjectileTarget(BattleActor actor, out GridCell lastCell, out uint targetBombId)
         {
             lastCell = actor.CurrentCell;
             targetBombId = 0;
-            BattleDirection dir = actor.Facing == BattleDirection.None ? BattleDirection.Down : actor.Facing;
+            BattleDirection dir = actor.Facing;
             var (dr, dc) = DirectionDelta(dir);
             if (dr == 0 && dc == 0) return false;
+            GridCell cur = actor.CurrentCell;
+            if (!Map.InBounds(cur.Row, cur.Col)) return false;
+            BattleDirection reverse = BattleCell.OppositeDirection(dir);
+            BattleCell previous = Map.GetCell(cur.Row, cur.Col);
             int maxDist = Math.Max(Map.Width, Map.Height);
             bool reachable = false;
-            GridCell cur = actor.CurrentCell;
             for (int step = 1; step < maxDist; step++)
             {
                 cur = new GridCell(cur.Row + dr, cur.Col + dc);
                 if (!Map.InBounds(cur.Row, cur.Col)) break;
                 var tile = Map.GetCell(cur.Row, cur.Col);
-                if (!tile.FlamePassable && tile.Collision != CellCollision.Open) break;
+                if (!previous.FlamePassableIn(reverse) || !tile.FlamePassableIn(dir)) break;
+                previous = tile;
                 lastCell = cur;
                 reachable = true;
                 var bomb = Bombs.Find(b => b.Cell.Equals(cur));
@@ -929,8 +1105,45 @@ namespace Qqtang.Core.Battle
             }
         }
 
+        /// <summary>GAME_OVER settlement mode byte (server protocol/game/enums.go): 0 competitive, 2 adventure.</summary>
+        public const byte SettlementGameModeCompetitive = 0;
+
+        /// <summary>
+        /// Set before <see cref="Initialize"/> for an adventure (PVE) room. Adventure keeps the GAME_BEGIN.GameTime
+        /// scalar; competitive rooms take their deadline from the native rule object instead.
+        /// </summary>
+        public bool IsAdventureMatch { get; set; }
+
+        /// <summary>
+        /// Round deadline of the native rule object (vtable slot 9, server mapdata/catalog.go RoundDurationMS):
+        /// 180 s for wrestle (4) and treasure (5), 240 s for every other competitive rule.
+        /// </summary>
         public static uint GetDefaultDurationMsForRule(uint nativeRule) =>
             (nativeRule == 4 || nativeRule == 5) ? 180_000u : 240_000u;
+
+        /// <summary>Rule 5 victory target per team member (server match/competitive_treasure.go TreasureTargetPerTeamMember).</summary>
+        public const uint TreasureTargetPerTeamMember = 22;
+
+        /// <summary>Rule 5: the carried gem value of one team, the figure the server compares with the target.</summary>
+        public uint GetTeamTreasureScore(byte teamId)
+        {
+            uint total = 0;
+            foreach (var a in Actors)
+                if (a.TeamId == teamId) total += a.TreasureScore;
+            return total;
+        }
+
+        /// <summary>
+        /// Rule 5: 22 points per member the team started with. The server ends the round when a gem pickup (0x0FAD)
+        /// takes a team to its target, and otherwise at the 180 s deadline; this client never concludes rule 5 itself.
+        /// </summary>
+        public uint GetTeamTreasureTarget(byte teamId)
+        {
+            uint members = 0;
+            foreach (var a in Actors)
+                if (a.TeamId == teamId) members++;
+            return members * TreasureTargetPerTeamMember;
+        }
 
         public void Initialize(GameBeginData beginData, LoadedMapData sourceMap, ushort localPlayerId, bool usesFreeRule)
         {
@@ -942,7 +1155,10 @@ namespace Qqtang.Core.Battle
             Map = sourceMap.Clone();
             NativeRule = Map.NativeRule > 0 ? Map.NativeRule : 1u;
             Lifecycle = GetLifecycleForRule(NativeRule);
-            RoundDurationMs = beginData.GameTimeMs > 0 ? beginData.GameTimeMs : GetDefaultDurationMsForRule(NativeRule);
+            // Client.exe renders the competitive countdown from the rule object; GAME_BEGIN.GameTime is a legacy scalar
+            // (always 240000 for competitive rooms) and not the per-rule deadline (server protocol/game/game_begin.go).
+            bool nativeRuleClock = !IsOfflineSoloMode && !IsAdventureMatch;
+            RoundDurationMs = nativeRuleClock || beginData.GameTimeMs == 0 ? GetDefaultDurationMsForRule(NativeRule) : beginData.GameTimeMs;
             Actors.Clear();
             Bombs.Clear();
             Flames.Clear();
@@ -966,12 +1182,15 @@ namespace Qqtang.Core.Battle
             OutgoingTcpEvents.Clear();
             _seenRemoteBombs.Clear();
             _seenBunActions.Clear();
+            _seenItemUses.Clear();
+            _durabilitySeenHarms.Clear();
+            _durabilitySeenDeaths.Clear();
+            _durabilityDeathsBeforeHarm.Clear();
             _nextBombId = 1;
             _nextFieldObjectId = 1;
             _nextProjectileId = 1;
             _offlineBossSkillNextMs = 7000;
             _offlineMachineWaveNextMs = 6000;
-            _lastOnlineBaseDamageMs = 0;
             _arbitratorGameOverSent = false;
             _deathDropRng = (ulong)beginData.SpawnSeed ^ 0x9E3779B97F4A7C15UL;
             _moveProducer = default;
@@ -1014,6 +1233,9 @@ namespace Qqtang.Core.Battle
             // Place hidden wall pickups deterministically from ItemSeed + GAME_BEGIN.NewItems (or Items fallback)
             var dropSource = beginData.NewItems.Count > 0 ? beginData.NewItems : beginData.Items;
             PlaceHiddenPickups(beginData.ItemSeed, Map.HiddenItemCells, dropSource);
+
+            // Native rule 3: one bun house per spawn side, one home bun per team member.
+            InitializeBunObjective();
 
             // Schedule delayed supply drops (exact battleengine/scheduled_pickup.go: (rng.Next()%10 + 6) * 10000 ms)
             if (beginData.NewItems.Count > 0 && beginData.Items.Count > 0)
@@ -1322,11 +1544,10 @@ namespace Qqtang.Core.Battle
             // Before RoundStartClockMs (3000ms Ready/Go), actors cannot act
             if (ElapsedMs >= RoundStartClockMs)
             {
-                ExpireActorStatusesAndTransformations();
+                ExpireActorStatusesAndTransformations(stepStartMs);
                 StepTimedRespawns();
                 StepScheduledPickups();
-                ResolveActionProjectiles();
-                ReleaseFieldObjectPassThrough();
+                ResolveActionProjectiles(stepStartMs);
 
                 // 1. Local actor input frame (server step.go order): pass expiry, facing, bubble placement at the
                 //    pre-movement cell (successful placement is the sole pass activation gate).
@@ -1348,8 +1569,8 @@ namespace Qqtang.Core.Battle
 
                 // 2. Explosions run before world movement (0060e720) and hit only at their impact instant.
                 StepDueBombs();
-                if (local != null && local.State == ActorLifeState.Active)
-                    CheckLocalFlameHit(local);
+                if (local != null && local.State == ActorLifeState.Active && CheckLocalFlameHit(local))
+                    effectiveInput = BattleDirection.None;
 
                 // 3. World movement for the local actor (FUN_0060cac9 contact probe + FUN_005cfc10 displacement)
                 if (local != null)
@@ -1375,7 +1596,11 @@ namespace Qqtang.Core.Battle
                     DecayVisualOffset(actor, deltaMs);
                 }
 
-                // 5. Field object contacts (Trap 41 / Banana 42 / Glue 43), pickups, trap/rescue/kill contact, oxygen timers & modes
+                // 5. DiffGrid handlers in native order: pickups, placed fields (Trap 41 / Banana 42 / Glue 43), then
+                //    trap/rescue/kill contact, oxygen timers & modes. step.go releases the leave-only field passes
+                //    after movement and again right before these handlers, i.e. against the post-movement positions.
+                ReleaseFieldObjectPassThrough();
+                ResolveLocalPickupContacts();
                 ResolveFieldObjectContacts();
                 StepCombatAndPickups(deltaMs);
 
@@ -1613,29 +1838,43 @@ namespace Qqtang.Core.Battle
             return actor.BombCapacity;
         }
 
-        private void ExpireActorStatusesAndTransformations()
+        /// <summary>
+        /// Timed movement statuses and avatar forms end strictly after their expiry on the pre-movement clock
+        /// (movement_status.go expireMovementStatuses, actor_state.go expireTransformations): the update that starts
+        /// exactly at the expiry instant still moves with the effect.
+        /// </summary>
+        private void ExpireActorStatusesAndTransformations(uint stepStartMs)
         {
             foreach (var actor in Actors)
             {
                 if (actor.MovementStatus != MovementStatusKind.None &&
                     actor.MovementStatus != MovementStatusKind.ForcedSlide &&
-                    actor.MovementStatusExpiresAtMs > 0 && ElapsedMs >= actor.MovementStatusExpiresAtMs)
+                    actor.MovementStatusExpiresAtMs > 0 && stepStartMs > actor.MovementStatusExpiresAtMs)
                 {
                     actor.MovementStatus = MovementStatusKind.None;
                     actor.MovementStatusExpiresAtMs = 0;
                     actor.MoveRemainder = 0;
                 }
-                if (actor.TransformationSceneId != 0 && ElapsedMs >= actor.TransformationExpiresAtMs)
+                if (actor.TransformationSceneId != 0 && actor.TransformationExpiresAtMs != 0 && stepStartMs > actor.TransformationExpiresAtMs)
                 {
                     bool canRecover = true;
                     if (TryGetTransformation(actor.TransformationSceneId, out var td) && td.RecoverOnlyOnOpenCell)
                     {
+                        // actor_state.go expireTransformations: recovery waits while the centre is over any static map
+                        // object, including a walkable one.
                         var c = actor.CurrentCell;
-                        canRecover = Map.InBounds(c.Row, c.Col) && Map.GetCell(c.Row, c.Col).Collision == CellCollision.Open;
+                        if (!Map.InBounds(c.Row, c.Col)) canRecover = false;
+                        else
+                        {
+                            var recoverTile = Map.GetCell(c.Row, c.Col);
+                            canRecover = recoverTile.Collision == CellCollision.Open && !recoverTile.MapElementOccupied;
+                        }
                     }
                     if (canRecover)
                     {
-                        EndTransformation(actor, emitWire: actor.IsLocal || LocalPlayerId == ArbitratorPlayerId);
+                        // NOTIFY_RECOVER_PLAYER_AVATAR is the arbitrator's decision (server requireAvatarRecoveryAuthority);
+                        // other clients only predict the same shared-clock expiry locally.
+                        EndTransformation(actor, emitWire: !IsOfflineSoloMode && LocalPlayerId == ArbitratorPlayerId);
                     }
                 }
             }
@@ -1665,23 +1904,26 @@ namespace Qqtang.Core.Battle
             }
         }
 
+        /// <summary>
+        /// NOTIFY_PLAYER_RELIVE (0x0FBA) is authored by the elected arbitrator alone (server requireMatchArbitrator +
+        /// match RecordRespawn): it times every defeated participant and publishes the destination cell. Every other
+        /// client, the defeated player's own included, stays down until that notification arrives.
+        /// </summary>
         private void StepTimedRespawns()
         {
-            if (Lifecycle != BattleLifecycleKind.TimedRespawn) return;
+            if (Lifecycle != BattleLifecycleKind.TimedRespawn || !IsSceneAuthority) return;
             foreach (var actor in Actors)
             {
-                if (actor.State != ActorLifeState.Dead || actor.RespawnAtMs == 0 || ElapsedMs < actor.RespawnAtMs) continue;
-                if (!IsOfflineSoloMode && LocalPlayerId != ArbitratorPlayerId && !actor.IsLocal) continue;
-                actor.State = ActorLifeState.Active;
-                actor.TrappedElapsedMs = 0;
-                actor.RespawnAtMs = 0;
-                actor.PosX = actor.SpawnCell.Col * CellSizePixels + CellSizePixels / 2;
-                actor.PosY = actor.SpawnCell.Row * CellSizePixels + CellSizePixels / 2;
-                actor.TargetPosX = actor.PosX;
-                actor.TargetPosY = actor.PosY;
-                actor.ShieldActiveUntilMs = ElapsedMs + 2000;
-                StepAudioCues |= BattleAudioCue.Respawn;
-                if (!IsOfflineSoloMode && LocalPlayerId == ArbitratorPlayerId)
+                if (actor.State != ActorLifeState.Dead || actor.Departed) continue;
+                if (actor.RespawnAtMs == 0)
+                {
+                    // A defeat learned from the wire, or inherited together with the arbitrator role, starts its delay here.
+                    actor.RespawnAtMs = ElapsedMs + TimedRespawnDelayMs;
+                    continue;
+                }
+                if (ElapsedMs < actor.RespawnAtMs) continue;
+                ReviveActorAt(actor, actor.SpawnCell);
+                if (!IsOfflineSoloMode)
                 {
                     var rel = new PlayerReliveEventData
                     {
@@ -1693,6 +1935,27 @@ namespace Qqtang.Core.Battle
                     OutgoingTcpEvents.Add((ExtendedGameEventSchemas.NotifyPlayerRelive, body));
                 }
             }
+        }
+
+        /// <summary>Restores a defeated (or still trapped) actor at the centre of the cell selected by the rule object.</summary>
+        private void ReviveActorAt(BattleActor actor, GridCell cell)
+        {
+            if (!actor.IsLocal) StopRemoteMotion(actor);
+            actor.State = ActorLifeState.Active;
+            actor.TrappedElapsedMs = 0;
+            actor.RespawnAtMs = 0;
+            actor.Moving = false;
+            actor.MoveRemainder = 0;
+            actor.PosX = cell.Col * CellSizePixels + CellSizePixels / 2;
+            actor.PosY = cell.Row * CellSizePixels + CellSizePixels / 2;
+            actor.PreviousPosX = actor.PosX;
+            actor.PreviousPosY = actor.PosY;
+            actor.TargetPosX = actor.PosX;
+            actor.TargetPosY = actor.PosY;
+            actor.NativePassActive = false;
+            actor.NativePassCollisionValid = false;
+            actor.ShieldActiveUntilMs = ElapsedMs + RespawnProtectionMs;
+            StepAudioCues |= BattleAudioCue.Respawn;
         }
 
         private void StepScheduledPickups()
@@ -1728,12 +1991,16 @@ namespace Qqtang.Core.Battle
             }
         }
 
-        private void ResolveActionProjectiles()
+        /// <summary>
+        /// active_item.go resolveActionProjectiles runs after the previous update's clock advance, so a dart/axe lands
+        /// on the pre-movement clock of this update; the target bubble then detonates in this update's explosion pass.
+        /// </summary>
+        private void ResolveActionProjectiles(uint stepStartMs)
         {
             for (int i = Projectiles.Count - 1; i >= 0; i--)
             {
                 var proj = Projectiles[i];
-                if (proj.ResolveAtMs > ElapsedMs) continue;
+                if (proj.ResolveAtMs > stepStartMs) continue;
                 Projectiles.RemoveAt(i);
                 if (proj.TargetBombId != 0)
                 {
@@ -1751,32 +2018,40 @@ namespace Qqtang.Core.Battle
                 obj.PassableBy.RemoveWhere(pid =>
                 {
                     var a = GetActor(pid);
-                    return a == null || a.State == ActorLifeState.Dead || !a.CurrentCell.Equals(obj.Cell);
+                    return a == null || a.State == ActorLifeState.Dead || !FootprintOverlapsCell(a.PosX, a.PosY, obj.Cell);
                 });
             }
         }
 
+        /// <summary>
+        /// active_item.go resolveFieldObjectContacts: a field triggers when an active, unprotected actor's centre
+        /// crosses into its cell (DiffGrid) and that actor holds no leave-only pass. Online every client reports only
+        /// its own contact: a capture trap (41) goes through the 0x0FA5 hit path, the movement fields (42/43) through
+        /// the 0x0FAC request / 0x0FAD confirmation pair.
+        /// </summary>
         private void ResolveFieldObjectContacts()
         {
-            for (int i = FieldObjects.Count - 1; i >= 0; i--)
+            // Oldest object first, as the engine's append-ordered list: stacked fields trigger in placement order.
+            for (int i = 0; i < FieldObjects.Count; i++)
             {
                 var obj = FieldObjects[i];
                 bool consumed = false;
                 foreach (var actor in Actors)
                 {
                     if (actor.State != ActorLifeState.Active || actor.IsInvulnerable(ElapsedMs)) continue;
-                    if (!actor.CurrentCell.Equals(obj.Cell) || obj.PassableBy.Contains(actor.PlayerId)) continue;
+                    if (!actor.CrossedCellThisStep || !actor.CurrentCell.Equals(obj.Cell) || obj.PassableBy.Contains(actor.PlayerId)) continue;
                     if (!IsOfflineSoloMode && !actor.IsLocal) continue;
 
                     if (obj.ActionId == 41) // Capture Trap
                     {
-                        if (actor.IsTransformed)
+                        if (actor.IsLocal)
                         {
-                            EndTransformation(actor, emitWire: actor.IsLocal);
+                            if (actor.IsTransformed) HitLocalAvatar(actor);
+                            else TrapLocalActor(actor);
                         }
-                        else if (actor.IsLocal)
+                        else if (actor.IsTransformed)
                         {
-                            TrapLocalActor(actor);
+                            ApplyAvatarHit(actor);
                         }
                         else
                         {
@@ -1790,27 +2065,32 @@ namespace Qqtang.Core.Battle
                         consumed = true;
                         break;
                     }
-                    else if (obj.ActionId == 42) // Banana Peel -> Forced Slide
+                    if (obj.ActionId != 42 && obj.ActionId != 43) continue;
+
+                    if (IsSceneAuthority)
                     {
-                        actor.MovementStatus = MovementStatusKind.ForcedSlide;
-                        actor.ForcedSlideDirection = actor.Facing == BattleDirection.None ? BattleDirection.Down : actor.Facing;
-                        actor.MovementStatusExpiresAtMs = 0;
-                        actor.MoveRemainder = 0;
-                        StepAudioCues |= BattleAudioCue.BombKick;
+                        // 42 Banana Peel -> forced slide, 43 Slow Glue -> 10 s speed rate 2.
+                        InstallFieldMovementStatus(actor, obj.ActionId);
                         consumed = true;
-                        break;
                     }
-                    else if (obj.ActionId == 43) // Slow Glue -> 10s SpeedRate 2
+                    if (!IsOfflineSoloMode)
                     {
-                        actor.MovementStatus = MovementStatusKind.Slow;
-                        actor.MovementStatusExpiresAtMs = ElapsedMs + MovementStatusDurationMs;
-                        actor.MoveRemainder = 0;
-                        StepAudioCues |= BattleAudioCue.Damage;
-                        consumed = true;
-                        break;
+                        var fieldMsg = new PlayerItemEventMessage
+                        {
+                            PlayerId = actor.PlayerId,
+                            ClientTime = ElapsedMs,
+                            ItemId = obj.ActionId,
+                            PosX = (ushort)Math.Max(0, actor.PosX),
+                            PosY = (ushort)Math.Max(0, actor.PosY)
+                        };
+                        byte[] fieldBody = fieldMsg.Marshal();
+                        ushort schema = consumed ? GameEventSchemas.NotifyPlayerGetItem : GameEventSchemas.RequestGetItem;
+                        OutgoingPeerEvents.Add((schema, fieldBody));
+                        OutgoingTcpEvents.Add((schema, fieldBody));
                     }
+                    break;
                 }
-                if (consumed) FieldObjects.RemoveAt(i);
+                if (consumed) FieldObjects.RemoveAt(i--);
             }
         }
 
@@ -2065,10 +2345,18 @@ namespace Qqtang.Core.Battle
                         burnedItems.Items.Add((p.SceneId, (byte)cell.Row, (byte)cell.Col));
                     }
                 }
+                // pickup_dispatch.go destroyBlastObjectsAtCell: movement fields 42/43 enter the same 0x0FBF list under
+                // their own scene ids, and every field object in the cell (a capture trap included) is retired.
                 for (int f = FieldObjects.Count - 1; f >= 0; f--)
                 {
-                    if (FieldObjects[f].Cell.Equals(cell) && (FieldObjects[f].ActionId == 42 || FieldObjects[f].ActionId == 43))
-                        FieldObjects.RemoveAt(f);
+                    var field = FieldObjects[f];
+                    if (!field.Cell.Equals(cell)) continue;
+                    if (emitWire && (field.ActionId == 42 || field.ActionId == 43))
+                    {
+                        if (burnedItems == null) burnedItems = new ItemsExplodedEventData { PlayerId = LocalPlayerId, Time = ElapsedMs };
+                        burnedItems.Items.Add((field.ActionId, (byte)cell.Row, (byte)cell.Col));
+                    }
+                    FieldObjects.RemoveAt(f);
                 }
             }
             bool brokeWall = false;
@@ -2142,46 +2430,162 @@ namespace Qqtang.Core.Battle
         /// flames at their impact instant only. The +/-19 body overlapping a flame from the adjacent cell is the
         /// original game's 半身 safe position.
         /// </summary>
-        private void CheckLocalFlameHit(BattleActor local)
+        /// <returns>True when the hit consumed an avatar form, which also cancels this frame's movement (step.go).</returns>
+        private bool CheckLocalFlameHit(BattleActor local)
         {
-            if (local == null || local.State != ActorLifeState.Active || local.IsInvulnerable(ElapsedMs)) return;
-            if (!HasImpactingFlameAt(local.CurrentCell)) return;
+            if (local == null || local.State != ActorLifeState.Active || local.IsInvulnerable(ElapsedMs)) return false;
+            if (!HasImpactingFlameAt(local.CurrentCell)) return false;
             if (local.IsTransformed)
             {
-                EndTransformation(local, emitWire: true);
-                StepAudioCues |= BattleAudioCue.Damage;
-                return;
+                HitLocalAvatar(local);
+                return true;
             }
             if (Lifecycle == BattleLifecycleKind.NativeDurability && local.NativeHitPoints > 0)
             {
-                local.NativeHitPoints--;
-                local.ShieldActiveUntilMs = ElapsedMs + 1500;
-                StepAudioCues |= BattleAudioCue.Damage;
-                var harmed = new EntityHarmedEventData
+                HitLocalDurabilityLayer(local);
+                return false;
+            }
+            TrapLocalActor(local);
+            return false;
+        }
+
+        /// <summary>
+        /// Rules 7/8 body hit on the local actor: one of the four layers is spent and reported as the 0x10F4 marker
+        /// (LossHP = 0). The native client follows every such record with 0x0FA7 carrying the same Time/PosX/PosY and
+        /// applies the death itself only once the last layer is gone. The Type-2 relay is byte-transparent, so peers
+        /// receive both records for every layer and pair them as one hit exactly like the server's mirror does
+        /// (server match/competitive_durability.go; receive side: ApplyDurabilityHarmReport / ApplyDurabilityDeathReport).
+        /// </summary>
+        private void HitLocalDurabilityLayer(BattleActor local)
+        {
+            local.NativeHitPoints--;
+            local.ShieldActiveUntilMs = ElapsedMs + DurabilityHitProtectionMs;
+            StepAudioCues |= BattleAudioCue.Damage;
+            var harmed = EmitLocalHarm(local, isAvatar: false);
+            if (local.NativeHitPoints == 0)
+            {
+                MarkActorDefeated(local);
+                StepAudioCues |= BattleAudioCue.Eliminated;
+            }
+            var dieMsg = new PlayerDeathMessage
+            {
+                PlayerId = local.PlayerId, ClientTime = harmed.Time, PosX = harmed.PosX, PosY = harmed.PosY
+            };
+            byte[] dBody = dieMsg.Marshal();
+            OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
+            OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
+        }
+
+        private EntityHarmedEventData EmitLocalHarm(BattleActor local, bool isAvatar)
+        {
+            var harmed = new EntityHarmedEventData
+            {
+                ObjectId = local.PlayerId, Time = ElapsedMs,
+                PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY),
+                IsAvatar = isAvatar, LossHp = 0
+            };
+            byte[] hBody = harmed.Marshal();
+            OutgoingPeerEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
+            OutgoingTcpEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
+            return harmed;
+        }
+
+        /// <summary>
+        /// Rules 7/8 receive side of 0x10F4, ported from server match/competitive_durability.go RecordNativeHarm. A
+        /// real-client room is a byte-transparent Type-2 relay (probe/room_peer_udp.go handleLegacyUDPMulticast), so
+        /// the producer's records arrive unfiltered: each body hit spends one layer and announces the 0x0FA7 that
+        /// follows it; IsAvatar spends only the transformed shell and announces nothing.
+        /// </summary>
+        private void ApplyDurabilityHarmReport(BattleActor actor, EntityHarmedEventData h)
+        {
+            if (actor.Departed || !_durabilitySeenHarms.Add((actor.PlayerId, h.Time, h.PosX, h.PosY, h.IsAvatar, h.LossHp))) return;
+            StepAudioCues |= BattleAudioCue.Damage;
+            if (h.IsAvatar)
+            {
+                if (actor.IsTransformed)
                 {
-                    ObjectId = local.PlayerId, Time = ElapsedMs,
-                    PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY),
-                    IsAvatar = false, LossHp = 0
-                };
-                byte[] hBody = harmed.Marshal();
-                OutgoingPeerEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
-                OutgoingTcpEvents.Add((ModeEventSchemas.PlayerBeHarmed, hBody));
-                if (local.NativeHitPoints == 0)
-                {
-                    local.State = ActorLifeState.Dead;
-                    StepAudioCues |= BattleAudioCue.Eliminated;
-                    var dieMsg = new PlayerDeathMessage
-                    {
-                        PlayerId = local.PlayerId, ClientTime = ElapsedMs,
-                        PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY)
-                    };
-                    byte[] dBody = dieMsg.Marshal();
-                    OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
-                    OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerDie, dBody));
+                    if (!actor.IsLocal) StopRemoteMotion(actor);
+                    ApplyAvatarHit(actor);
                 }
                 return;
             }
-            TrapLocalActor(local);
+            // Its death record overtook this harm record: that hit already spent its layer.
+            if (_durabilityDeathsBeforeHarm.Remove((actor.PlayerId, h.Time, h.PosX, h.PosY))) return;
+            if (actor.PendingDurabilityReports < byte.MaxValue) actor.PendingDurabilityReports++;
+            SpendDurabilityLayer(actor);
+        }
+
+        /// <summary>
+        /// Rules 7/8 receive side of 0x0FA7, ported from server match/competitive_durability.go
+        /// RecordNativeDurabilityDeath: the record follows every body hit ("the client reports 0x0FA7 after every
+        /// non-avatar harm, but only applies it locally when its four-drop durability reached zero"). It pairs with the
+        /// 0x10F4 before it and spends a layer itself only when no harm record announced it (a roaming rule NPC's hit).
+        /// </summary>
+        /// <returns>True once the last layer is gone, i.e. this record is the actor's death.</returns>
+        private bool ApplyDurabilityDeathReport(BattleActor actor, PlayerDeathMessage died)
+        {
+            var key = (actor.PlayerId, died.ClientTime, died.PosX, died.PosY);
+            if (!_durabilitySeenDeaths.Add(key)) return false;
+            if (actor.PendingDurabilityReports > 0)
+            {
+                actor.PendingDurabilityReports--;
+            }
+            else if (actor.NativeHitPoints > 0)
+            {
+                SpendDurabilityLayer(actor);
+                _durabilityDeathsBeforeHarm.Add(key);
+                StepAudioCues |= BattleAudioCue.Damage;
+            }
+            return actor.NativeHitPoints == 0;
+        }
+
+        private void SpendDurabilityLayer(BattleActor actor)
+        {
+            if (actor.NativeHitPoints > 0) actor.NativeHitPoints--;
+            actor.ShieldActiveUntilMs = ElapsedMs + DurabilityHitProtectionMs;
+        }
+
+        /// <summary>
+        /// Avatar hit (actor_state.go resetActorOnHit + endTransformation): the expendable form is consumed instead of
+        /// trapping the actor; the movement modifier is cleared, the actor faces down and gains the 3 s protection.
+        /// </summary>
+        private void ApplyAvatarHit(BattleActor actor)
+        {
+            actor.Moving = false;
+            ClearMovementStatus(actor);
+            actor.Facing = BattleDirection.Down;
+            EndTransformation(actor, emitWire: false);
+        }
+
+        /// <summary>
+        /// Local avatar hit: the owning client reports it as 0x0FA5 with IsAvatar=1 plus the forced hit checkpoint.
+        /// NOTIFY_RECOVER_PLAYER_AVATAR (0x10E0) is reserved for the arbitrator's timed recovery. In the durability
+        /// rules 7/8 the same hit travels through the shared 0x10F4 record instead: IsAvatar=1 spends only the shell,
+        /// keeps every layer and is not followed by 0x0FA7 (server match RecordNativeHarm).
+        /// </summary>
+        private void HitLocalAvatar(BattleActor local)
+        {
+            ApplyAvatarHit(local);
+            StepAudioCues |= BattleAudioCue.Damage;
+            if (Lifecycle == BattleLifecycleKind.NativeDurability)
+            {
+                EmitLocalHarm(local, isAvatar: true);
+            }
+            else
+            {
+                var hitMsg = new PlayerExplodedMessage
+                {
+                    PlayerId = local.PlayerId,
+                    ClientTime = ElapsedMs,
+                    PosX = (ushort)Math.Max(0, local.PosX),
+                    PosY = (ushort)Math.Max(0, local.PosY),
+                    IsAvatar = true
+                };
+                byte[] body = hitMsg.Marshal();
+                OutgoingPeerEvents.Add((GameEventSchemas.PlayerBeExploded, body));
+                OutgoingTcpEvents.Add((GameEventSchemas.PlayerBeExploded, body));
+            }
+            EmitLocalHitCheckpoint(local);
         }
 
         /// <summary>resetActorOnHit + trap: stop, clear the movement modifier, face down, publish 0x0FA5 and the hit checkpoint.</summary>
@@ -2207,15 +2611,15 @@ namespace Qqtang.Core.Battle
             EmitLocalHitCheckpoint(local);
         }
 
-        private void StepCombatAndPickups(uint deltaMs)
+        /// <summary>
+        /// Local pickup collection (pickup.go resolvePickupContacts; blocked if the duck form cannot collect items).
+        /// FUN_0060c518 runs from the DiffGrid handler only when the actor centre crosses into a new cell, and before
+        /// the placed-field and actor contact handlers of the same frame (step.go).
+        /// </summary>
+        private void ResolveLocalPickupContacts()
         {
             BattleActor local = LocalActor;
             if (local == null) return;
-
-            // 1. Flame hits were sampled once at the explosion instant before movement (CheckLocalFlameHit).
-
-            // 2. Local pickup collection (blocked if Duck transformation cannot collect items).
-            //    FUN_0060c518 runs from the DiffGrid handler only when the actor centre crosses into a new cell.
             bool localCanCollect = !TryGetTransformation(local.TransformationSceneId, out var localTd) || localTd.CanCollectItems;
             if (local.State == ActorLifeState.Active && localCanCollect && local.CrossedCellThisStep)
             {
@@ -2223,9 +2627,6 @@ namespace Qqtang.Core.Battle
                 foreach (var pickup in Pickups)
                 {
                     if (pickup.Hidden || pickup.Consumed || !pickup.Cell.Equals(lc)) continue;
-                    pickup.Consumed = true;
-                    ApplyPickupEffect(local, pickup.SceneId, pickup.Cell);
-                    StepAudioCues |= BattleAudioCue.Pickup;
                     var itemMsg = new PlayerItemEventMessage
                     {
                         PlayerId = local.PlayerId,
@@ -2235,18 +2636,33 @@ namespace Qqtang.Core.Battle
                         PosY = (ushort)local.PosY
                     };
                     byte[] itemBody = itemMsg.Marshal();
-                    if (LocalPlayerId == ArbitratorPlayerId)
+                    if (IsSceneAuthority)
                     {
+                        // The elected rule object owns the scene registry: it consumes the item and publishes 0x0FAD.
+                        pickup.Consumed = true;
+                        ApplyPickupEffect(local, pickup.SceneId, pickup.Cell);
+                        StepAudioCues |= BattleAudioCue.Pickup;
                         OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerGetItem, itemBody));
                         OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerGetItem, itemBody));
                     }
                     else
                     {
+                        // 0x0FAC is contact intent only (pickup.go resolvePickupContacts): the object stays in the scene
+                        // and its attribute is applied exactly once, by the arbitrator's 0x0FAD.
                         OutgoingPeerEvents.Add((GameEventSchemas.RequestGetItem, itemBody));
                         OutgoingTcpEvents.Add((GameEventSchemas.RequestGetItem, itemBody));
                     }
                 }
             }
+        }
+
+        private void StepCombatAndPickups(uint deltaMs)
+        {
+            BattleActor local = LocalActor;
+            if (local == null) return;
+
+            // 1. Flame hits were sampled once at the explosion instant before movement (CheckLocalFlameHit).
+            // 2. Pickups and placed fields were resolved by ResolveLocalPickupContacts / ResolveFieldObjectContacts.
 
             // 3. Contact rescue/kill with trapped actors: rule-1 producer 0060c148 tests both coordinate deltas
             //    strictly against 41.0, and only when the active actor crossed a cell boundary (server actor_state.go).
@@ -2257,31 +2673,30 @@ namespace Qqtang.Core.Battle
                     if (other.PlayerId == local.PlayerId || other.State != ActorLifeState.Trapped) continue;
                     if (IsNativeContact(local, other))
                     {
+                        bool rescue = other.TeamId == local.TeamId;
+                        // The request carries the contacting actor's own coordinates (server projectInteractionRequest).
                         var inter = new PlayerInteractionMessage
                         {
                             PlayerId = local.PlayerId,
                             ClientTime = ElapsedMs,
                             DestinationPlayerId = other.PlayerId,
-                            PosX = (ushort)other.PosX,
-                            PosY = (ushort)other.PosY
+                            PosX = (ushort)Math.Max(0, local.PosX),
+                            PosY = (ushort)Math.Max(0, local.PosY)
                         };
-                        if (other.TeamId == local.TeamId)
+                        if (IsSceneAuthority)
                         {
-                            other.State = ActorLifeState.Active;
-                            other.TrappedElapsedMs = 0;
-                            local.RescueCount++;
-                            StepAudioCues |= BattleAudioCue.Rescued;
-                            OutgoingPeerEvents.Add((GameEventSchemas.RequestSavePlayer, inter.Marshal()));
+                            // The elected rule object resolves its own contact and publishes the outcome directly.
+                            if (rescue) ResolveRescueAsAuthority(inter);
+                            else ResolveKillAsAuthority(inter);
                         }
                         else
                         {
-                            other.State = ActorLifeState.Dead;
-                            if (Lifecycle == BattleLifecycleKind.TimedRespawn) other.RespawnAtMs = ElapsedMs + 3000;
-                            local.KillCount++;
-                            StepAudioCues |= BattleAudioCue.Eliminated;
-                            if (IsOfflineSoloMode) ScatterDeathDrops(other);
-                            OutgoingPeerEvents.Add((GameEventSchemas.RequestKillPlayer, inter.Marshal()));
-                            OutgoingTcpEvents.Add((GameEventSchemas.RequestKillPlayer, inter.Marshal()));
+                            // Contact is intent only (actor_state.go resolveActorContacts under NativeOutcomeAuthority):
+                            // the trapped actor changes state exactly once, on the arbitrator's 0x0FAB / 0x0FA9.
+                            ushort schema = rescue ? GameEventSchemas.RequestSavePlayer : GameEventSchemas.RequestKillPlayer;
+                            byte[] interBody = inter.Marshal();
+                            OutgoingPeerEvents.Add((schema, interBody));
+                            OutgoingTcpEvents.Add((schema, interBody));
                         }
                     }
                 }
@@ -2293,10 +2708,9 @@ namespace Qqtang.Core.Battle
                 local.TrappedElapsedMs += deltaMs;
                 if (local.TrappedElapsedMs >= local.OxygenMs)
                 {
-                    local.State = ActorLifeState.Dead;
-                    if (Lifecycle == BattleLifecycleKind.TimedRespawn) local.RespawnAtMs = ElapsedMs + 3000;
-                    StepAudioCues |= BattleAudioCue.Eliminated;
                     var drops = ScatterDeathDrops(local);
+                    MarkActorDefeated(local);
+                    StepAudioCues |= BattleAudioCue.Eliminated;
                     var dieMsg = new PlayerDeathMessage
                     {
                         PlayerId = local.PlayerId,
@@ -2368,15 +2782,10 @@ namespace Qqtang.Core.Battle
                 if (local != null && local.State == ActorLifeState.Active && !local.IsInvulnerable(ElapsedMs) &&
                     Math.Abs(local.PosX - boss.PosX) <= 24 && Math.Abs(local.PosY - boss.PosY) <= 24)
                 {
-                    if (local.IsTransformed)
-                    {
-                        EndTransformation(local, emitWire: !IsOfflineSoloMode);
-                        StepAudioCues |= BattleAudioCue.Damage;
-                    }
-                    else
-                    {
-                        TrapLocalActor(local);
-                    }
+                    // 0x10E0 belongs to the arbitrator's timed recovery (server requireAvatarRecoveryAuthority); a hit on
+                    // the local avatar is reported by its owner exactly like a flame hit.
+                    if (local.IsTransformed) HitLocalAvatar(local);
+                    else TrapLocalActor(local);
                 }
 
                 // Arbitrator casts server-configured Competitive Boss skills (0x1169: SlowGlue 1/10, Transform 3, Pirate/KickBomb 4..9/11..12)
@@ -2405,7 +2814,7 @@ namespace Qqtang.Core.Battle
                                 GridCell ac = a.CurrentCell;
                                 if (Map.InBounds(ac.Row, ac.Col) && Map.GetCell(ac.Row, ac.Col).Collision == CellCollision.Open)
                                 {
-                                    PlaceFieldObject(43, boss.BossId, ac);
+                                    PlaceFieldObject(43, boss.BossId, ac, replaceCellContents: true);
                                     skMsg.Items.Add((43u, (byte)ac.Row, (byte)ac.Col));
                                 }
                             }
@@ -2447,12 +2856,15 @@ namespace Qqtang.Core.Battle
                 }
 
                 // Flame hit check on boss
+                // A competitive Boss is owned by the elected arbitrator: every other client learns its damage from the
+                // arbitrator's 0x10F4 and must not spend the same hit a second time from its own flame view.
+                bool canReportBoss = IsOfflineSoloMode || boss.IsPve || LocalPlayerId == ArbitratorPlayerId;
+                if (!canReportBoss) continue;
                 if (ElapsedMs - boss.LastDamagedMs < 600 || !HasFlameAt(boss.CurrentCell)) continue;
                 boss.LastDamagedMs = ElapsedMs;
                 ushort loss = boss.MaxHp <= 100 ? (ushort)1 : (ushort)500;
                 boss.Hp = Math.Max(0, boss.Hp - loss);
                 StepAudioCues |= BattleAudioCue.Damage;
-                bool canReportBoss = IsOfflineSoloMode || boss.IsPve || LocalPlayerId == ArbitratorPlayerId;
                 if (!boss.IsPve && !IsOfflineSoloMode && LocalPlayerId == ArbitratorPlayerId)
                 {
                     var harmed = new EntityHarmedEventData
@@ -2552,133 +2964,57 @@ namespace Qqtang.Core.Battle
         private void StepOnlineObjectivesAndArbitratorConclusion()
         {
             BattleActor local = LocalActor;
+            if (UsesNativeBunObjective) DropBunsOfDefeatedCarriers();
             if (local != null && local.State == ActorLifeState.Active)
             {
-                // Online Rule 3 (Bun) & Rule 6 (Sculpture): pickup & deposit (Arbitrator emits 0x0FB7/0x0FB9 directly; non-arbitrator sends 0x0FB6/0x0FB8)
-                if (NativeRule == 3 || NativeRule == 6)
-                {
-                    GridCell bunCell = Map.ObjectiveCells.Count > 0 ? Map.ObjectiveCells[0] : OfflineBunCell;
-                    bool isArb = LocalPlayerId == ArbitratorPlayerId;
-                    if (BunCarrierPlayerId == 0 && local.CurrentCell.Equals(bunCell))
-                    {
-                        BunCarrierPlayerId = local.PlayerId;
-                        BunTeamId = local.TeamId;
-                        StepAudioCues |= BattleAudioCue.Pickup;
-                        var ev = new BunActionEventData
-                        {
-                            PlayerId = local.PlayerId, ClientTime = ElapsedMs,
-                            PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY),
-                            BunId = 1, BunTeamId = local.TeamId
-                        };
-                        byte[] payload = ev.Marshal();
-                        ushort schema = isArb ? ModeEventSchemas.NotifyPlayerGetBun : ModeEventSchemas.RequestGetBun;
-                        if (isArb) _seenBunActions.Add((ModeEventSchemas.NotifyPlayerGetBun, local.PlayerId, ElapsedMs));
-                        OutgoingPeerEvents.Add((schema, payload));
-                        OutgoingTcpEvents.Add((schema, payload));
-                    }
-                    else if (BunCarrierPlayerId == local.PlayerId)
-                    {
-                        GridCell home = local.SpawnCell;
-                        if (Math.Abs(local.CurrentCell.Row - home.Row) + Math.Abs(local.CurrentCell.Col - home.Col) <= 2)
-                        {
-                            BunCarrierPlayerId = 0;
-                            TeamBunScores.TryGetValue(local.TeamId, out int sc);
-                            TeamBunScores[local.TeamId] = sc + 1;
-                            StepAudioCues |= BattleAudioCue.BunDelivery;
-                            var ev = new BunActionEventData
-                            {
-                                PlayerId = local.PlayerId, ClientTime = ElapsedMs,
-                                PosX = (ushort)Math.Max(0, local.PosX), PosY = (ushort)Math.Max(0, local.PosY),
-                                BunId = 1, BunTeamId = local.TeamId
-                            };
-                            byte[] payload = ev.Marshal();
-                            ushort schema = isArb ? ModeEventSchemas.NotifyPlayerPutBun : ModeEventSchemas.RequestPutBun;
-                            if (isArb) _seenBunActions.Add((ModeEventSchemas.NotifyPlayerPutBun, local.PlayerId, ElapsedMs));
-                            OutgoingPeerEvents.Add((schema, payload));
-                            OutgoingTcpEvents.Add((schema, payload));
-                        }
-                    }
-                }
+                // Online Rule 3 (抢包子): native bun houses (Rule1BattleSimulation.BunObjective.cs).
+                // Rule 6 (sculpture) shares the 0x0FB6..0x0FB9 packet family with different semantics (fragment
+                // material types 12..16, server competitive_sculpture.go) and is not simulated here; it must not
+                // borrow the bun flow.
+                StepLocalBunObjective(local);
 
-                // Online Rule 13: Tank Base flame hit report (0x15B3)
-                if (NativeRule == 13 && ElapsedMs - _lastOnlineBaseDamageMs >= 600)
-                {
-                    GridCell b1 = Map.ObjectiveCells.Count >= 1 ? Map.ObjectiveCells[0] : new GridCell(1, 1);
-                    GridCell b2 = Map.ObjectiveCells.Count >= 2 ? Map.ObjectiveCells[1] : new GridCell(Map.Height - 2, Map.Width - 2);
-                    if (HasFlameAt(b1) && local.TeamId != 1)
-                    {
-                        _lastOnlineBaseDamageMs = ElapsedMs;
-                        TankBaseHpByTeam.TryGetValue(1, out int hp);
-                        TankBaseHpByTeam[1] = Math.Max(0, (hp == 0 ? 1000 : hp) - 50);
-                        var ev = new TankBaseHpEventData { PlayerId = local.PlayerId, Time = ElapsedMs, TeamId = 1, ChangeHp = -50 };
-                        OutgoingTcpEvents.Add((ModeEventSchemas.RequestTankBaseHp, ev.Marshal()));
-                    }
-                    else if (HasFlameAt(b2) && local.TeamId != 2)
-                    {
-                        _lastOnlineBaseDamageMs = ElapsedMs;
-                        TankBaseHpByTeam.TryGetValue(2, out int hp);
-                        TankBaseHpByTeam[2] = Math.Max(0, (hp == 0 ? 1000 : hp) - 50);
-                        var ev = new TankBaseHpEventData { PlayerId = local.PlayerId, Time = ElapsedMs, TeamId = 2, ChangeHp = -50 };
-                        OutgoingTcpEvents.Add((ModeEventSchemas.RequestTankBaseHp, ev.Marshal()));
-                    }
-                }
+                // Rule 13 (tank base) is not simulated online: the native base accepts exactly +30 (own repair),
+                // -10 and armoured -5 (server match/competitive.go RecordTankBaseHPChange) from producers this
+                // client does not reproduce, so no 0x15B3 report is authored here.
             }
 
-            // Arbitrator-owned match conclusion for Rules 3, 4, 5, 6, 7, 8, 13 (server mapdata/catalog.go: CompetitiveConclusionNativeArbitrator)
-            bool arbitratorOwned = NativeRule == 3 || NativeRule == 4 || NativeRule == 5 || NativeRule == 6 || NativeRule == 7 || NativeRule == 8 || NativeRule == 13;
-            if (!arbitratorOwned || LocalPlayerId != ArbitratorPlayerId || _arbitratorGameOverSent) return;
+            // Native-arbitrator conclusion (server mapdata/catalog.go CompetitiveConclusionNativeArbitrator). This client
+            // authors GAME_OVER only for the rules whose objective it tracks exactly: 3 (bun houses) and 7/8 (last team
+            // with a durability layer left). Rules 4/5/6/13 keep their kill / treasure / sculpture / base records on the
+            // server, which closes the round itself at the native deadline (match/competitive.go ConcludeTimeout).
+            bool nativeBun = UsesNativeBunObjective;
+            bool durabilityRule = NativeRule == 7 || NativeRule == 8;
+            if ((!nativeBun && !durabilityRule) || LocalPlayerId != ArbitratorPlayerId || _arbitratorGameOverSent) return;
 
             byte winTeam = 0;
             bool shouldConclude = ElapsedMs >= RoundDurationMs;
-
-            if (NativeRule == 3)
+            if (nativeBun)
             {
-                foreach (var kv in TeamBunScores)
-                    if (kv.Value >= 3) { winTeam = kv.Key; shouldConclude = true; break; }
+                byte captureWinner = NativeBunCaptureWinner();
+                if (captureWinner != 0) { winTeam = captureWinner; shouldConclude = true; }
+                else if (shouldConclude) winTeam = NativeBunTimeoutWinner();
             }
-            else if (NativeRule == 7 || NativeRule == 8)
+            else
             {
-                var aliveTeams = new HashSet<byte>();
-                foreach (var a in Actors) if (a.State != ActorLifeState.Dead) aliveTeams.Add(a.TeamId);
-                if (aliveTeams.Count <= 1)
-                {
-                    shouldConclude = true;
-                    if (aliveTeams.Count == 1) foreach (var t in aliveTeams) winTeam = t;
-                }
-            }
-            else if (NativeRule == 6 || NativeRule == 13)
-            {
-                if (TankBaseHpByTeam.TryGetValue(1, out int h1) && h1 <= 0) { winTeam = 2; shouldConclude = true; }
-                else if (TankBaseHpByTeam.TryGetValue(2, out int h2) && h2 <= 0) { winTeam = 1; shouldConclude = true; }
-            }
-
-            if (!shouldConclude) return;
-            if (winTeam == 0 && ElapsedMs >= RoundDurationMs)
-            {
-                // Tie-break by Bun score, TreasureScore, or KillCount
-                int bestScore = -1;
-                bool tied = false;
-                var teamScore = new Dictionary<byte, int>();
+                // An opposed durability round that reaches its deadline is a draw (ConcludeTimeout).
+                byte aliveTeam = 0;
+                int aliveTeams = 0;
                 foreach (var a in Actors)
                 {
-                    teamScore.TryGetValue(a.TeamId, out int cur);
-                    teamScore[a.TeamId] = cur + (int)a.TreasureScore * 10 + a.KillCount * 5;
+                    if (a.State == ActorLifeState.Dead) continue;
+                    if (aliveTeams == 0) { aliveTeam = a.TeamId; aliveTeams = 1; }
+                    else if (a.TeamId != aliveTeam) { aliveTeams = 2; break; }
                 }
-                foreach (var kv in TeamBunScores)
+                if (aliveTeams <= 1)
                 {
-                    teamScore.TryGetValue(kv.Key, out int cur);
-                    teamScore[kv.Key] = cur + kv.Value * 100;
+                    shouldConclude = true;
+                    winTeam = aliveTeams == 1 ? aliveTeam : (byte)0;
                 }
-                foreach (var kv in teamScore)
-                {
-                    if (kv.Value > bestScore) { bestScore = kv.Value; winTeam = kv.Key; tied = false; }
-                    else if (kv.Value == bestScore) tied = true;
-                }
-                if (tied) winTeam = 0;
             }
+            if (!shouldConclude) return;
 
             _arbitratorGameOverSent = true;
-            var over = new GameOverData { Time = ElapsedMs, GameMode = (byte)NativeRule };
+            var over = new GameOverData { Time = ElapsedMs, GameMode = SettlementGameModeCompetitive };
             foreach (var a in Actors)
             {
                 GameResultCode res = winTeam == 0 ? GameResultCode.Draw : (a.TeamId == winTeam ? GameResultCode.Win : GameResultCode.Loss);
@@ -2693,50 +3029,198 @@ namespace Qqtang.Core.Battle
             IsFinished = true;
         }
 
+        private static bool IsValidContactRequest(BattleActor source, BattleActor target, bool sameTeam)
+        {
+            return source != null && target != null && source.PlayerId != target.PlayerId &&
+                   source.State == ActorLifeState.Active && target.State == ActorLifeState.Trapped &&
+                   (source.TeamId == target.TeamId) == sameTeam;
+        }
+
+        /// <summary>
+        /// Arbitrator outcome of REQUEST_SAVE_PLAYER (0x0FAA), or of the arbitrator's own rescue contact: frees the
+        /// trapped team-mate and publishes NOTIFY_PLAYER_BE_SAVED (0x0FAB) with the requester's body unchanged.
+        /// A request that lost its race (the target is no longer trapped) is not answered.
+        /// </summary>
+        private void ResolveRescueAsAuthority(PlayerInteractionMessage request)
+        {
+            var source = GetActor(request.PlayerId);
+            var target = GetActor(request.DestinationPlayerId);
+            if (!IsValidContactRequest(source, target, sameTeam: true)) return;
+            ApplyRescue(source, target);
+            if (IsOfflineSoloMode) return;
+            byte[] body = request.Marshal();
+            OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerSaved, body));
+            OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerSaved, body));
+        }
+
+        /// <summary>
+        /// Arbitrator outcome of REQUEST_KILL_PLAYER (0x0FA8), or of the arbitrator's own finishing contact: scatters
+        /// the victim's carried items and publishes NOTIFY_PLAYER_BE_KILLED (0x0FA9) with exactly those drops.
+        /// </summary>
+        private void ResolveKillAsAuthority(PlayerInteractionMessage request)
+        {
+            var source = GetActor(request.PlayerId);
+            var target = GetActor(request.DestinationPlayerId);
+            if (!IsValidContactRequest(source, target, sameTeam: false)) return;
+            var drops = ScatterDeathDrops(target);
+            ApplyKill(source, target);
+            if (IsOfflineSoloMode) return;
+            var killed = new PlayerKilledMessage { Interaction = request };
+            foreach (var d in drops)
+                killed.Items.Add(new GameItemCell { ItemId = d.SceneId, Row = (byte)d.Cell.Row, Column = (byte)d.Cell.Col });
+            byte[] body = killed.Marshal();
+            OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerKilled, body));
+            OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerKilled, body));
+        }
+
+        /// <summary>actor_state.go ApplyVerifiedRescue: only a trapped actor is freed, in place; the rescuer is credited once.</summary>
+        private void ApplyRescue(BattleActor source, BattleActor target)
+        {
+            if (target == null || target.State != ActorLifeState.Trapped) return;
+            target.State = ActorLifeState.Active;
+            target.TrappedElapsedMs = 0;
+            if (source != null) source.RescueCount++;
+            StepAudioCues |= BattleAudioCue.Rescued;
+        }
+
+        /// <summary>A finishing contact: the victim is defeated and the participant that touched it is credited once.</summary>
+        private void ApplyKill(BattleActor source, BattleActor victim)
+        {
+            if (victim == null || victim.State == ActorLifeState.Dead) return;
+            if (!victim.IsLocal) StopRemoteMotion(victim);
+            MarkActorDefeated(victim);
+            if (source != null && source.PlayerId != victim.PlayerId) source.KillCount++;
+            StepAudioCues |= BattleAudioCue.Eliminated;
+        }
+
+        /// <summary>
+        /// actor_state.go eliminateActorWithDrops: the temporary form with its granted action, every held action, the
+        /// basic-pickup deltas, the movement modifier and any protection end together with the actor. In timed-respawn
+        /// rules the elected arbitrator starts the revive delay here.
+        /// </summary>
+        private void MarkActorDefeated(BattleActor actor)
+        {
+            actor.State = ActorLifeState.Dead;
+            actor.TrappedElapsedMs = 0;
+            actor.Moving = false;
+            actor.TransformationSceneId = 0;
+            actor.AvatarRoleId = 0;
+            actor.TransformationExpiresAtMs = 0;
+            actor.ShieldActiveUntilMs = 0;
+            ClearMovementStatus(actor);
+            actor.TrapCount = actor.BananaCount = actor.GlueCount = actor.DartCount = actor.AxeCount = actor.NeedleCount = actor.RemoteDetonatorCount = 0;
+            for (int i = 0; i < actor.BasicPickupDelta.Length; i++) actor.BasicPickupDelta[i] = 0;
+            // Rule 5: 0x0FA7 / 0x0FA9 is the carried-slot reset (server RecordTreasureScatter), whatever the drop list says.
+            for (int i = 0; i < actor.TreasureGems.Length; i++) actor.TreasureGems[i] = 0;
+            actor.TreasureScore = 0;
+            actor.RespawnAtMs = Lifecycle == BattleLifecycleKind.TimedRespawn && IsSceneAuthority && !actor.Departed
+                ? ElapsedMs + TimedRespawnDelayMs
+                : 0;
+        }
+
+        /// <summary>
+        /// death_drop.go installDeathDrops: the death message already names unique live cells, so a stale object at one
+        /// of them is replaced instead of stacking a second pickup the arbitrator never registered.
+        /// </summary>
+        private void InstallDeathDrops(List<GameItemCell> items)
+        {
+            foreach (var drop in items)
+            {
+                var dc = new GridCell(drop.Row, drop.Column);
+                if (drop.ItemId == 0 || !Map.InBounds(dc.Row, dc.Col)) continue;
+                foreach (var p in Pickups)
+                    if (!p.Consumed && p.Cell.Equals(dc)) p.Consumed = true;
+                Pickups.Add(new FieldPickup { SceneId = drop.ItemId, Cell = dc, Hidden = false });
+            }
+        }
+
+        /// <summary>death_drop.go nativeDeathDropMaximum (also the QQT_GAME_ITEM array bound of 0x0FA7 / 0x0FA9).</summary>
+        public const int NativeDeathDropMaximum = 64;
+
+        private readonly List<GridCell> _deathDropCells = new List<GridCell>();
+
+        /// <summary>
+        /// death_drop.go scatterNativeDeathDrops: up to ten of each basic pickup gained this round plus every held action
+        /// as its scene pickup, 64 at most, scattered over the free cells of the whole map (pickup_dispatch.go
+        /// nativeWholeMapDropCells: open ground without a map object, bubble, live actor footprint, pickup or placed
+        /// field). Call it before the victim is marked defeated: its own footprint is still excluded.
+        /// Rule 5 adds the carried gems: the native rule object returns them to the scene through this same list and
+        /// the server clears its carried mirror on it (match/competitive_treasure.go RecordTreasureScatter). Their
+        /// position inside the list is UNVERIFIED; they lead it here so the 64-entry bound never discards the objective.
+        /// </summary>
         private List<FieldPickup> ScatterDeathDrops(BattleActor victim)
         {
             var sceneIds = new List<uint>(16);
+            for (int g = 0; g < victim.TreasureGems.Length; g++)
+            {
+                for (int k = 0; k < victim.TreasureGems[g] && sceneIds.Count < NativeDeathDropMaximum; k++) sceneIds.Add((uint)(150 + g));
+                victim.TreasureGems[g] = 0;
+            }
+            victim.TreasureScore = 0;
             for (int i = 0; i < 3; i++)
             {
                 int cnt = Clamp(victim.BasicPickupDelta[i], 0, 10);
-                for (int k = 0; k < cnt && sceneIds.Count < 16; k++) sceneIds.Add((uint)(i + 1));
+                for (int k = 0; k < cnt && sceneIds.Count < NativeDeathDropMaximum; k++) sceneIds.Add((uint)(i + 1));
                 victim.BasicPickupDelta[i] = 0;
             }
             var actionMap = new (uint actionId, uint sceneId)[] { (41, 21), (42, 23), (63, 24), (43, 25), (44, 27), (64, 28) };
             foreach (var (aid, sid) in actionMap)
             {
                 int cnt = victim.GetHeldActionCount(aid);
-                for (int k = 0; k < cnt && sceneIds.Count < 16; k++) sceneIds.Add(sid);
+                for (int k = 0; k < cnt && sceneIds.Count < NativeDeathDropMaximum; k++) sceneIds.Add(sid);
             }
             victim.TrapCount = victim.BananaCount = victim.GlueCount = victim.DartCount = victim.AxeCount = victim.NeedleCount = victim.RemoteDetonatorCount = 0;
-            if (sceneIds.Count == 0) return new List<FieldPickup>();
+            var drops = new List<FieldPickup>();
+            if (sceneIds.Count == 0) return drops;
 
-            var openCells = new List<GridCell>();
+            _deathDropCells.Clear();
             for (int r = 0; r < Map.Height; r++)
             {
                 for (int c = 0; c < Map.Width; c++)
                 {
                     var gc = new GridCell(r, c);
-                    if (Map.GetCell(r, c).Collision != CellCollision.Open) continue;
-                    if (HasBombAt(gc) || Pickups.Exists(p => !p.Consumed && p.Cell.Equals(gc))) continue;
-                    openCells.Add(gc);
+                    var tile = Map.GetCell(r, c);
+                    if (tile.Collision != CellCollision.Open || tile.MapElementOccupied) continue;
+                    if (HasBombAt(gc) || IsDeathDropCellOccupied(gc)) continue;
+                    _deathDropCells.Add(gc);
                 }
             }
-            var drops = new List<FieldPickup>();
-            for (int i = 0; i < sceneIds.Count && openCells.Count > 0; i++)
+            // The surviving candidates keep their row-major order; random ones are discarded until one is left per item.
+            while (_deathDropCells.Count > sceneIds.Count)
             {
                 _deathDropRng += 0x9E3779B97F4A7C15UL;
                 ulong z = _deathDropRng;
                 z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
                 z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                int idx = (int)((z ^ (z >> 31)) % (ulong)openCells.Count);
-                GridCell cell = openCells[idx];
-                openCells.RemoveAt(idx);
-                var fp = new FieldPickup { SceneId = sceneIds[i], Cell = cell, Hidden = false };
+                _deathDropCells.RemoveAt((int)((z ^ (z >> 31)) % (ulong)_deathDropCells.Count));
+            }
+            int placed = Math.Min(_deathDropCells.Count, sceneIds.Count);
+            for (int i = 0; i < placed; i++)
+            {
+                var fp = new FieldPickup { SceneId = sceneIds[i], Cell = _deathDropCells[i], Hidden = false };
                 Pickups.Add(fp);
                 drops.Add(fp);
             }
             return drops;
+        }
+
+        /// <summary>death_drop.go deathDropCellOccupied: a live actor's +/-19 footprint, any uncollected pickup or a placed field.</summary>
+        private bool IsDeathDropCellOccupied(GridCell cell)
+        {
+            int cellLeft = cell.Col * CellSizePixels;
+            int cellTop = cell.Row * CellSizePixels;
+            foreach (var actor in Actors)
+            {
+                if (actor.State == ActorLifeState.Dead) continue;
+                if (actor.PosX + ActorHalfSizePixels >= cellLeft && actor.PosX - ActorHalfSizePixels < cellLeft + CellSizePixels &&
+                    actor.PosY + ActorHalfSizePixels >= cellTop && actor.PosY - ActorHalfSizePixels < cellTop + CellSizePixels)
+                    return true;
+            }
+            foreach (var p in Pickups)
+                if (!p.Consumed && p.Cell.Equals(cell)) return true;
+            foreach (var f in FieldObjects)
+                if (f.Cell.Equals(cell)) return true;
+            return false;
         }
 
         private void StepOfflineBotsCombatAndSettlement(uint deltaMs)
@@ -2747,11 +3231,16 @@ namespace Qqtang.Core.Battle
                 if (actor.IsLocal || actor.State == ActorLifeState.Dead) continue;
                 if (actor.State == ActorLifeState.Active && !actor.IsInvulnerable(ElapsedMs) && HasImpactingFlameAt(actor.CurrentCell))
                 {
-                    if (Lifecycle == BattleLifecycleKind.NativeDurability && actor.NativeHitPoints > 0)
+                    if (actor.IsTransformed)
                     {
-                        actor.NativeHitPoints--;
-                        actor.ShieldActiveUntilMs = ElapsedMs + 1500;
-                        if (actor.NativeHitPoints == 0) { actor.State = ActorLifeState.Dead; ScatterDeathDrops(actor); }
+                        // actor_state.go applyFlameHazardsMatching: a hit on an avatar form only consumes that form.
+                        ApplyAvatarHit(actor);
+                    }
+                    else if (Lifecycle == BattleLifecycleKind.NativeDurability && actor.NativeHitPoints > 0)
+                    {
+                        SpendDurabilityLayer(actor);
+                        // The drops avoid the victim's own footprint, so they are scattered before it is marked defeated.
+                        if (actor.NativeHitPoints == 0) { ScatterDeathDrops(actor); MarkActorDefeated(actor); }
                     }
                     else
                     {
@@ -3009,6 +3498,15 @@ namespace Qqtang.Core.Battle
                             bool onRow = bc.Row == b.Row && bc.Col >= b.ColumnMin && bc.Col <= b.ColumnMax;
                             if (onColumn || onRow) Bombs.RemoveAt(i);
                         }
+                        // The arbitrator retires every placed field object under its flames; only 42/43 are listed
+                        // on the wire (0x0FBF), so mirror the same cross here to keep a capture trap (41) in step.
+                        for (int i = FieldObjects.Count - 1; i >= 0; i--)
+                        {
+                            var fc = FieldObjects[i].Cell;
+                            bool onColumn = fc.Col == b.Column && fc.Row >= b.RowMin && fc.Row <= b.RowMax;
+                            bool onRow = fc.Row == b.Row && fc.Col >= b.ColumnMin && fc.Col <= b.ColumnMax;
+                            if (onColumn || onRow) FieldObjects.RemoveAt(i);
+                        }
                         for (int r = b.RowMin; r <= b.RowMax; r++) AddFlame(new GridCell(r, b.Column), b.PlayerId);
                         for (int c = b.ColumnMin; c <= b.ColumnMax; c++)
                             if (c != b.Column) AddFlame(new GridCell(b.Row, c), b.PlayerId);
@@ -3021,11 +3519,7 @@ namespace Qqtang.Core.Battle
                         brokeWall = true;
                     }
                     foreach (var it in exploded.Items)
-                    {
-                        foreach (var p in Pickups)
-                            if (!p.Hidden && !p.Consumed && p.Cell.Row == it.Row && p.Cell.Col == it.Column)
-                                p.Consumed = true;
-                    }
+                        RetireSceneObjectsAtCell(new GridCell(it.Row, it.Column));
                     SyncNativeBombLinks();
                     StepAudioCues |= BattleAudioCue.BombExplode;
                     if (brokeWall) StepAudioCues |= BattleAudioCue.WoodBreak;
@@ -3036,7 +3530,30 @@ namespace Qqtang.Core.Battle
                 case GameEventSchemas.NotifyPlayerExploded:
                     var hit = PlayerExplodedMessage.Parse(body);
                     var hitActor = GetActor(hit.PlayerId);
-                    if (hitActor != null && hitActor.State == ActorLifeState.Active)
+                    // A capture trap (41) is consumed on its toucher's own client and reaches everyone else only as
+                    // this 0x0FA5, so the trap this actor could trigger in the reported cell is gone as well.
+                    if (hitActor != null && !hitActor.IsLocal && FieldObjects.Count > 0)
+                    {
+                        var hitCell = new GridCell(hit.PosY / CellSizePixels, hit.PosX / CellSizePixels);
+                        for (int i = FieldObjects.Count - 1; i >= 0; i--)
+                        {
+                            var field = FieldObjects[i];
+                            if (field.ActionId == 41 && field.Cell.Equals(hitCell) && !field.PassableBy.Contains(hitActor.PlayerId))
+                                FieldObjects.RemoveAt(i);
+                        }
+                    }
+                    if (hitActor != null && hit.IsAvatar)
+                    {
+                        // applyVerifiedActorHit: an avatar hit only consumes the temporary form (no-op without one).
+                        if (hitActor.State != ActorLifeState.Dead && hitActor.IsTransformed)
+                        {
+                            StopRemoteMotion(hitActor);
+                            ApplyAvatarHit(hitActor);
+                            hitActor.PosX = hit.PosX;
+                            hitActor.PosY = hit.PosY;
+                        }
+                    }
+                    else if (hitActor != null && hitActor.State == ActorLifeState.Active)
                     {
                         // resetActorOnHit: stop path playback, clear the movement modifier and face down.
                         StopRemoteMotion(hitActor);
@@ -3051,122 +3568,148 @@ namespace Qqtang.Core.Battle
                     }
                     break;
 
-                case GameEventSchemas.NotifyPlayerSaved:
                 case GameEventSchemas.RequestSavePlayer:
-                    var saved = PlayerInteractionMessage.Parse(body);
-                    var savedActor = GetActor(saved.DestinationPlayerId);
-                    if (savedActor != null && savedActor.State == ActorLifeState.Trapped)
-                    {
-                        savedActor.State = ActorLifeState.Active;
-                        savedActor.TrappedElapsedMs = 0;
-                    }
-                    break;
-
                 case GameEventSchemas.RequestKillPlayer:
-                case GameEventSchemas.NotifyPlayerKilled:
-                    var killed = PlayerInteractionMessage.Parse(body.Length >= 12 ? SubSlice(body, 0, 12) : body);
-                    var deadActor = GetActor(killed.DestinationPlayerId);
-                    if (deadActor != null) deadActor.State = ActorLifeState.Dead;
+                {
+                    // A contact request is addressed to the elected rule object; every other client ignores it and
+                    // waits for the outcome (server competitiveAIArbitratorRequest).
+                    if (LocalPlayerId != ArbitratorPlayerId) break;
+                    var request = PlayerInteractionMessage.Parse(body);
+                    var requester = GetActor(request.PlayerId);
+                    if (requester == null || requester.IsLocal) break;
+                    if (schemaId == GameEventSchemas.RequestSavePlayer) ResolveRescueAsAuthority(request);
+                    else ResolveKillAsAuthority(request);
                     break;
+                }
+
+                case GameEventSchemas.NotifyPlayerSaved:
+                {
+                    // actor_state.go ApplyVerifiedRescue: idempotent, and the coordinates belong to the rescuer, so
+                    // the freed actor keeps its own position.
+                    var saved = PlayerInteractionMessage.Parse(body);
+                    ApplyRescue(GetActor(saved.PlayerId), GetActor(saved.DestinationPlayerId));
+                    break;
+                }
+
+                case GameEventSchemas.NotifyPlayerKilled:
+                {
+                    // actor_state.go ApplyVerifiedElimination: the arbitrator already selected the death drops and their
+                    // cells; a repeated notification must not count a second kill or stack a second set of drops.
+                    var killed = PlayerKilledMessage.Parse(body);
+                    var victim = GetActor(killed.Interaction.DestinationPlayerId);
+                    if (victim == null || victim.State == ActorLifeState.Dead) break;
+                    ApplyKill(GetActor(killed.Interaction.PlayerId), victim);
+                    InstallDeathDrops(killed.Items);
+                    break;
+                }
 
                 case GameEventSchemas.NotifyPlayerDie:
+                {
                     var died = PlayerDeathMessage.Parse(body);
                     var dActor = GetActor(died.PlayerId);
-                    if (dActor != null) dActor.State = ActorLifeState.Dead;
-                    foreach (var drop in died.Items)
+                    if (dActor != null)
                     {
-                        var dc = new GridCell(drop.Row, drop.Column);
-                        if (Map.InBounds(dc.Row, dc.Col) && drop.ItemId != 0)
+                        // A repeated report must not stack a second set of drops.
+                        if (dActor.State == ActorLifeState.Dead) break;
+                        // Rules 7/8: the record follows every body hit and is the death only once the last layer is gone.
+                        if (Lifecycle == BattleLifecycleKind.NativeDurability && !ApplyDurabilityDeathReport(dActor, died)) break;
+                        if (!dActor.IsLocal) StopRemoteMotion(dActor);
+                        MarkActorDefeated(dActor);
+                    }
+                    else
+                    {
+                        // A competitive Boss reports its death under its own object id (PVE groups share one id and are
+                        // closed by each client's own stage simulation).
+                        foreach (var deadBoss in Bosses)
                         {
-                            Pickups.RemoveAll(p => !p.Consumed && p.Cell.Equals(dc));
-                            Pickups.Add(new FieldPickup { SceneId = drop.ItemId, Cell = dc, Hidden = false });
+                            if (deadBoss.IsPve || !deadBoss.Alive || deadBoss.BossId != died.PlayerId) continue;
+                            deadBoss.Hp = 0;
+                            deadBoss.Alive = false;
+                            break;
                         }
                     }
+                    InstallDeathDrops(died.Items);
                     break;
+                }
 
                 case GameEventSchemas.RequestGetItem:
                 {
+                    // Only the elected rule object resolves 0x0FAC, and only against its own scene registry: an object
+                    // that is no longer there (a lost same-cell race) is not confirmed a second time.
+                    if (LocalPlayerId != ArbitratorPlayerId) break;
                     var req = PlayerItemEventMessage.Parse(body);
-                    if (LocalPlayerId == ArbitratorPlayerId)
+                    var reqGetter = GetActor(req.PlayerId);
+                    if (reqGetter == null || reqGetter.IsLocal || reqGetter.State != ActorLifeState.Active) break;
+                    GridCell gc = new GridCell(req.PosY / CellSizePixels, req.PosX / CellSizePixels);
+                    bool confirmed;
+                    if (req.ItemId == 42 || req.ItemId == 43)
                     {
-                        GridCell gc = new GridCell(req.PosY / CellSizePixels, req.PosX / CellSizePixels);
-                        foreach (var p in Pickups)
+                        confirmed = ApplyMovementFieldContact(reqGetter, (byte)req.ItemId, gc, requireField: true);
+                    }
+                    else
+                    {
+                        confirmed = false;
+                        bool canCollect = !TryGetTransformation(reqGetter.TransformationSceneId, out var reqTd) || reqTd.CanCollectItems;
+                        if (canCollect)
                         {
-                            if (!p.Consumed && p.Cell.Equals(gc) && p.SceneId == req.ItemId)
+                            foreach (var p in Pickups)
                             {
+                                if (p.Consumed || !p.Cell.Equals(gc) || p.SceneId != req.ItemId) continue;
                                 p.Consumed = true;
+                                ApplyPickupEffect(reqGetter, req.ItemId, gc);
+                                confirmed = true;
                                 break;
                             }
                         }
-                        var reqGetter = GetActor(req.PlayerId);
-                        if (reqGetter != null) ApplyPickupEffect(reqGetter, req.ItemId, gc);
-                        byte[] relay = req.Marshal();
-                        OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerGetItem, relay));
-                        OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerGetItem, relay));
                     }
+                    if (!confirmed) break;
+                    byte[] relay = req.Marshal();
+                    OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerGetItem, relay));
+                    OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerGetItem, relay));
                     break;
                 }
 
                 case GameEventSchemas.NotifyPlayerGetItem:
+                {
+                    // 0x0FAD is the sole proof of a collection, including the local player's own (pickup.go
+                    // ApplyVerifiedPickupAt) and placed movement fields 42/43 (ApplyVerifiedFieldObjectContact).
                     var got = PlayerItemEventMessage.Parse(body);
                     var getter = GetActor(got.PlayerId);
-                    if (getter != null)
+                    if (getter == null) break;
+                    GridCell gc = new GridCell(got.PosY / CellSizePixels, got.PosX / CellSizePixels);
+                    if (got.ItemId == 42 || got.ItemId == 43)
                     {
-                        GridCell gc = new GridCell(got.PosY / CellSizePixels, got.PosX / CellSizePixels);
-                        foreach (var p in Pickups)
-                        {
-                            if (!p.Consumed && p.Cell.Equals(gc) && p.SceneId == got.ItemId)
-                            {
-                                p.Consumed = true;
-                                break;
-                            }
-                        }
-                        ApplyPickupEffect(getter, got.ItemId, gc);
+                        ApplyMovementFieldContact(getter, (byte)got.ItemId, gc, requireField: false);
+                        break;
                     }
+                    foreach (var p in Pickups)
+                    {
+                        if (!p.Consumed && p.Cell.Equals(gc) && p.SceneId == got.ItemId)
+                        {
+                            p.Consumed = true;
+                            break;
+                        }
+                    }
+                    ApplyPickupEffect(getter, got.ItemId, gc);
+                    if (getter.IsLocal) StepAudioCues |= BattleAudioCue.Pickup;
                     break;
+                }
 
                 case GameEventSchemas.NotifyGameOver:
                     IsFinished = true;
                     break;
 
                 case ExtendedGameEventSchemas.RequestUseItem:
+                    // A peer-authored request is neither an authority source nor a state transition: the centre
+                    // server answers reliable 0x0FAF with 0x0FB0 for every client (server game_event_dispatch.go).
+                    break;
+
                 case ExtendedGameEventSchemas.NotifyPlayerUseItem:
                 {
                     var use = WorldUseItemEventData.Parse(body);
-                    var uActor = GetActor(use.PlayerId);
-                    if (uActor != null)
-                    {
-                        if (use.ItemId == 63 && uActor.State == ActorLifeState.Trapped)
-                        {
-                            uActor.State = ActorLifeState.Active;
-                            uActor.TrappedElapsedMs = 0;
-                            uActor.ShieldActiveUntilMs = ElapsedMs + 800;
-                        }
-                        else if (use.ItemId == 64)
-                        {
-                            foreach (var b in Bombs)
-                                if (b.OwnerId == uActor.PlayerId && b.ExplodeAtMs > ElapsedMs)
-                                    b.ExplodeAtMs = ElapsedMs;
-                        }
-                        else if (use.ItemId == 41 || use.ItemId == 42 || use.ItemId == 43)
-                        {
-                            var cell = new GridCell(use.PosY / CellSizePixels, use.PosX / CellSizePixels);
-                            if (Map.InBounds(cell.Row, cell.Col))
-                                PlaceFieldObject((byte)use.ItemId, uActor.PlayerId, cell);
-                        }
-                        else if (use.ItemId == 44 || use.ItemId == 46)
-                        {
-                            if (TryFindProjectileTarget(uActor, out GridCell tCell, out uint tBomb))
-                            {
-                                Projectiles.Add(new BattleProjectile
-                                {
-                                    Id = _nextProjectileId++, ActionId = (byte)use.ItemId, OwnerId = uActor.PlayerId,
-                                    TargetBombId = tBomb, StartCell = uActor.CurrentCell, TargetCell = tCell,
-                                    CreatedAtMs = ElapsedMs, ResolveAtMs = ElapsedMs + ActionProjectileFlightMs
-                                });
-                            }
-                        }
-                    }
+                    var useKey = (use.PlayerId, use.ClientTime, use.ItemId);
+                    if (!_seenItemUses.Add(useKey)) break;
+                    ApplyWorldItemUse(GetActor(use.PlayerId), use);
                     break;
                 }
 
@@ -3201,23 +3744,12 @@ namespace Qqtang.Core.Battle
 
                 case ExtendedGameEventSchemas.NotifyPlayerRelive:
                 {
+                    // The receiver takes Row/Col as sent (server protocol/game/player_relive.go): this is how every client,
+                    // the revived player's own included, learns the arbitrator's respawn.
                     var rel = PlayerReliveEventData.Parse(body);
                     var rActor = GetActor(rel.PlayerId);
-                    if (rActor != null)
-                    {
-                        StopRemoteMotion(rActor);
-                        rActor.State = ActorLifeState.Active;
-                        rActor.TrappedElapsedMs = 0;
-                        rActor.PosX = rel.Col * CellSizePixels + CellSizePixels / 2;
-                        rActor.PosY = rel.Row * CellSizePixels + CellSizePixels / 2;
-                        rActor.PreviousPosX = rActor.PosX;
-                        rActor.PreviousPosY = rActor.PosY;
-                        rActor.TargetPosX = rActor.PosX;
-                        rActor.TargetPosY = rActor.PosY;
-                        rActor.NativePassActive = false;
-                        rActor.NativePassCollisionValid = false;
-                        rActor.ShieldActiveUntilMs = ElapsedMs + 2000;
-                    }
+                    if (rActor != null && !rActor.Departed)
+                        ReviveActorAt(rActor, new GridCell(rel.Row, rel.Col));
                     break;
                 }
 
@@ -3327,11 +3859,28 @@ namespace Qqtang.Core.Battle
                         var harmedActor = GetActor(h.ObjectId);
                         if (harmedActor != null && harmedActor.State != ActorLifeState.Dead)
                         {
-                            if (harmedActor.NativeHitPoints > 0) harmedActor.NativeHitPoints--;
-                            harmedActor.ShieldActiveUntilMs = ElapsedMs + 1500;
-                            StepAudioCues |= BattleAudioCue.Damage;
-                            if (Lifecycle == BattleLifecycleKind.NativeDurability && harmedActor.NativeHitPoints == 0)
-                                harmedActor.State = ActorLifeState.Dead;
+                            if (Lifecycle == BattleLifecycleKind.NativeDurability)
+                            {
+                                // The layer is spent here; the death itself is applied by the 0x0FA7 that follows.
+                                ApplyDurabilityHarmReport(harmedActor, h);
+                            }
+                            else
+                            {
+                                StepAudioCues |= BattleAudioCue.Damage;
+                                if (h.IsAvatar)
+                                {
+                                    // IsAvatar spends the transformed shell only (server match RecordNativeHarm).
+                                    if (harmedActor.IsTransformed)
+                                    {
+                                        if (!harmedActor.IsLocal) StopRemoteMotion(harmedActor);
+                                        ApplyAvatarHit(harmedActor);
+                                    }
+                                }
+                                else
+                                {
+                                    SpendDurabilityLayer(harmedActor);
+                                }
+                            }
                         }
                     }
                     break;
@@ -3359,6 +3908,7 @@ namespace Qqtang.Core.Battle
                 case ModeEventSchemas.RequestGetBun:
                 {
                     var bun = BunActionEventData.Parse(body);
+                    if (UsesNativeBunObjective) { HandleBunRequest(pickup: true, bun); break; }
                     if (LocalPlayerId == ArbitratorPlayerId && BunCarrierPlayerId == 0)
                     {
                         BunCarrierPlayerId = bun.PlayerId;
@@ -3374,6 +3924,7 @@ namespace Qqtang.Core.Battle
                 {
                     var bun = BunActionEventData.Parse(body);
                     if (!_seenBunActions.Add((ModeEventSchemas.NotifyPlayerGetBun, bun.PlayerId, bun.ClientTime))) break;
+                    if (UsesNativeBunObjective) { ApplyBunPickup(bun); break; }
                     BunCarrierPlayerId = bun.PlayerId;
                     BunTeamId = bun.BunTeamId;
                     break;
@@ -3382,6 +3933,7 @@ namespace Qqtang.Core.Battle
                 case ModeEventSchemas.RequestPutBun:
                 {
                     var bun = BunActionEventData.Parse(body);
+                    if (UsesNativeBunObjective) { HandleBunRequest(pickup: false, bun); break; }
                     if (LocalPlayerId == ArbitratorPlayerId && BunCarrierPlayerId == bun.PlayerId)
                     {
                         _seenBunActions.Add((ModeEventSchemas.NotifyPlayerPutBun, bun.PlayerId, bun.ClientTime));
@@ -3403,6 +3955,7 @@ namespace Qqtang.Core.Battle
                 {
                     var bun = BunActionEventData.Parse(body);
                     if (!_seenBunActions.Add((ModeEventSchemas.NotifyPlayerPutBun, bun.PlayerId, bun.ClientTime))) break;
+                    if (UsesNativeBunObjective) { ApplyBunDeposit(bun); break; }
                     if (BunCarrierPlayerId == bun.PlayerId) BunCarrierPlayerId = 0;
                     var actor = GetActor(bun.PlayerId);
                     if (actor != null)
@@ -3450,8 +4003,14 @@ namespace Qqtang.Core.Battle
                 {
                     var lv = PlayerLeaveBattleEventData.Parse(body);
                     var leaving = GetActor(lv.PlayerId);
-                    if (leaving != null) leaving.State = ActorLifeState.Dead;
-                    if (BunCarrierPlayerId == lv.PlayerId) BunCarrierPlayerId = 0;
+                    if (leaving != null)
+                    {
+                        if (!leaving.IsLocal) StopRemoteMotion(leaving);
+                        leaving.Departed = true;
+                        leaving.State = ActorLifeState.Dead;
+                        leaving.RespawnAtMs = 0;
+                    }
+                    if (BunCarrierPlayerId == lv.PlayerId && !UsesNativeBunObjective) BunCarrierPlayerId = 0;
                     break;
                 }
 
@@ -3459,12 +4018,7 @@ namespace Qqtang.Core.Battle
                 {
                     var ie = ItemsExplodedEventData.Parse(body);
                     foreach (var it in ie.Items)
-                    {
-                        var gc = new GridCell(it.row, it.col);
-                        foreach (var p in Pickups)
-                            if (!p.Consumed && p.Cell.Equals(gc) && (it.itemId == 0 || p.SceneId == it.itemId))
-                                p.Consumed = true;
-                    }
+                        RetireSceneObjectsAtCell(new GridCell(it.row, it.col));
                     break;
                 }
 
@@ -3680,6 +4234,9 @@ namespace Qqtang.Core.Battle
 
                 case ModeEventSchemas.NotifyPlayerKnocked:
                 {
+                    // 0x1162 is a rule-8 box-physics observation its observer has already applied (server
+                    // game_event_dispatch.go). Life layers are counted only through 0x10F4 / 0x0FA7, so the knock itself
+                    // re-seats the actor and never spends a layer a second time.
                     var kn = PlayerKnockedEventData.Parse(body);
                     var ka = GetActor(kn.PlayerId);
                     if (ka != null && ka.State != ActorLifeState.Dead)
@@ -3687,11 +4244,7 @@ namespace Qqtang.Core.Battle
                         StopRemoteMotion(ka);
                         ka.PosX = kn.PosX;
                         ka.PosY = kn.PosY;
-                        if (ka.NativeHitPoints > 0) ka.NativeHitPoints--;
-                        ka.ShieldActiveUntilMs = ElapsedMs + 1500;
                         StepAudioCues |= BattleAudioCue.Damage;
-                        if (Lifecycle == BattleLifecycleKind.NativeDurability && ka.NativeHitPoints == 0)
-                            ka.State = ActorLifeState.Dead;
                     }
                     break;
                 }
@@ -3790,9 +4343,15 @@ namespace Qqtang.Core.Battle
                     var rng = new NativeMapRng((uint)(pickupCell.Row * 15 + pickupCell.Col));
                     uint attr = rng.Next() % 3;
                     int delta = (rng.Next() & 1) == 1 ? 1 : -1;
-                    if (attr == 0) { actor.BasicPickupDelta[0] += delta; actor.BombCapacity = (byte)Clamp(actor.BombCapacity + delta, 1, actor.MaxBombCapacity); }
-                    else if (attr == 1) { actor.BasicPickupDelta[1] += delta; actor.BombPower = (byte)Clamp(actor.BombPower + delta, 1, actor.MaxBombPower); }
-                    else { actor.BasicPickupDelta[2] += delta; actor.SpeedRate = (byte)Clamp(actor.SpeedRate + delta, 1, actor.MaxSpeedRate); }
+                    // pickup.go changeAttributeBounded: a decrement stops at zero (not one), an increment at the role cap.
+                    if (attr == 0) { actor.BasicPickupDelta[0] += delta; actor.BombCapacity = (byte)Clamp(actor.BombCapacity + delta, 0, actor.MaxBombCapacity); }
+                    else if (attr == 1) { actor.BasicPickupDelta[1] += delta; actor.BombPower = (byte)Clamp(actor.BombPower + delta, 0, actor.MaxBombPower); }
+                    else
+                    {
+                        actor.BasicPickupDelta[2] += delta;
+                        actor.SpeedRate = (byte)Clamp(actor.SpeedRate + delta, 0, actor.MaxSpeedRate);
+                        actor.MoveRemainder = 0; // a speed attribute change restarts the fractional accumulator
+                    }
                     return;
                 }
                 case 6: actor.BombCapacity = actor.MaxBombCapacity; return;
@@ -3818,9 +4377,13 @@ namespace Qqtang.Core.Battle
                 case 94: actor.MatchSugar += 500; return;
                 case 85:
                 case 93: actor.MatchSugar += 1000; return;
-                case 150: actor.TreasureScore += 1; return;
-                case 151: actor.TreasureScore += 2; return;
-                case 152: actor.TreasureScore += 3; return;
+                case 150:
+                case 151:
+                case 152:
+                    // Rule 5 gems are worth 1 / 2 / 3 and stay with the carrier until it dies (competitive_treasure.go).
+                    actor.TreasureGems[sceneId - 150]++;
+                    actor.TreasureScore += sceneId - 149;
+                    return;
             }
         }
 

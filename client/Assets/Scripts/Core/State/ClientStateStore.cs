@@ -73,6 +73,16 @@ namespace Qqtang.Core.State
         public List<ChatMessageEntry> RoomChat { get; } = new List<ChatMessageEntry>();
         public List<ChatMessageEntry> KinChat { get; } = new List<ChatMessageEntry>();
 
+        /// <summary>
+        /// Monotonic change counters of the chat lists (advance on every appended line and on every clear).
+        /// The lists are capped at MaxChatHistory by dropping the oldest line, so their Count stops changing once
+        /// full, and a cleared-then-refilled list can reach the same Count again: a view that needs to know
+        /// whether a chat changed must compare these revisions, never Count.
+        /// </summary>
+        public int LobbyChatRevision { get; private set; }
+        public int RoomChatRevision { get; private set; }
+        public int KinChatRevision { get; private set; }
+
         // Pets
         public List<PetInfoData> Pets { get; } = new List<PetInfoData>();
 
@@ -119,6 +129,9 @@ namespace Qqtang.Core.State
             LobbyChat.Clear();
             RoomChat.Clear();
             KinChat.Clear();
+            LobbyChatRevision++;
+            RoomChatRevision++;
+            KinChatRevision++;
             Pets.Clear();
             FriendUins.Clear();
             FriendDetails.Clear();
@@ -190,6 +203,7 @@ namespace Qqtang.Core.State
             RoomMembers.Clear();
             RoomMembers.AddRange(enter.Players);
             RoomChat.Clear();
+            RoomChatRevision++;
             LastGameOver = null;
             NotifyChanged();
         }
@@ -211,6 +225,7 @@ namespace Qqtang.Core.State
             RoomMembers.Clear();
             RoomMembers.AddRange(join.Players);
             RoomChat.Clear();
+            RoomChatRevision++;
             LastGameOver = null;
             NotifyChanged();
         }
@@ -828,8 +843,18 @@ namespace Qqtang.Core.State
             });
             if (list.Count > MaxChatHistory)
                 list.RemoveAt(0);
+            if (ReferenceEquals(list, RoomChat)) RoomChatRevision++;
+            else if (ReferenceEquals(list, LobbyChat)) LobbyChatRevision++;
+            else if (ReferenceEquals(list, KinChat)) KinChatRevision++;
             NotifyChanged();
         }
+
+        /// <summary>
+        /// Adds a locally generated lobby line (e.g. the echo of a sent private message) through the same capped,
+        /// revision-counted path as server chat.
+        /// </summary>
+        public void AppendLocalLobbyChat(string sender, string content, bool highlight = false) =>
+            AppendChat(LobbyChat, ChatChannel.Lobby, sender, content, highlight);
 
         private void NotifyChanged()
         {

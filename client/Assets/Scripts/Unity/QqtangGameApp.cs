@@ -73,6 +73,8 @@ namespace Qqtang.UnityClient
         private ushort _activeBattleMapId = 201;
         private float _helloTimer;
         private float _lobbyPollTimer;
+        /// <summary>HELLO keep-alive period; each reply also refreshes QqtangSessionClient.LastHelloRttMs.</summary>
+        private const float HelloIntervalSeconds = 15f;
 
         // Battle clock: the scene clock is anchored to GAME_BEGIN receipt on a monotonic wall clock, so focus loss,
         // frame hitches or arena loading never shift this client's shared scene clock against its peers.
@@ -94,6 +96,7 @@ namespace Qqtang.UnityClient
         private readonly List<(uint schemaId, byte[] body)> _framePeerEvents = new List<(uint, byte[])>();
         private readonly List<(ushort schemaId, byte[] body)> _frameTcpEvents = new List<(ushort, byte[])>();
         private bool _battleTrafficClosed = true;
+        private long _lastPeerDatagramMs;
 
         private void Awake()
         {
@@ -148,7 +151,7 @@ namespace Qqtang.UnityClient
                 Path.Combine(streaming, "Catalogs"),
                 localMapsDir,
                 repoServer,
-                @"C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched");
+                ResolveOriginalClientRoot());
 
             string elemPy = Path.Combine(localMapsDir, "mapElem.py");
             string descPy = Path.Combine(localMapsDir, "mapDesc.py");
@@ -161,6 +164,39 @@ namespace Qqtang.UnityClient
                 try { _mapFileById = MapDataLoader.LoadMapFilenamesFromMapDescPy(descPy); }
                 catch { _mapFileById = new Dictionary<uint, string>(); }
             }
+        }
+
+        /// <summary>
+        /// Optional local reference client, development machines only: $QQTANG_ORIG_CLIENT_DIR, else the ~/Downloads
+        /// locations tools/prepare-art-cache.py probes. Null when absent, and always null on mobile / MiniGame builds.
+        /// </summary>
+        private static string ResolveOriginalClientRoot()
+        {
+#if UNITY_EDITOR || UNITY_STANDALONE
+            try
+            {
+                string env = Environment.GetEnvironmentVariable("QQTANG_ORIG_CLIENT_DIR");
+                if (!string.IsNullOrWhiteSpace(env) && Directory.Exists(env)) return env;
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(home))
+                {
+                    string downloads = Path.Combine(home, "Downloads");
+                    string[] candidates =
+                    {
+                        Path.Combine(downloads, "ABDM", "Compressed", "QQTang-Local", "QQTang-Local", "runtime", "client-patched"),
+                        Path.Combine(downloads, "QQTang-Local", "QQTang-Local", "runtime", "client-patched"),
+                        Path.Combine(downloads, "QQTang-Local", "runtime", "client-patched")
+                    };
+                    foreach (string candidate in candidates)
+                        if (Directory.Exists(candidate)) return candidate;
+                }
+            }
+            catch (Exception)
+            {
+                // A locked-down profile simply has no reference client.
+            }
+#endif
+            return null;
         }
 
         private void BuildUi()
@@ -230,6 +266,10 @@ namespace Qqtang.UnityClient
 
         private void SetScreen(ClientScreenState screen)
         {
+            // Leaving the login screen: send the first HELLO on the next frame instead of a full period later,
+            // so the ping readout is populated as soon as the lobby opens.
+            if (_screen == ClientScreenState.Login && screen != ClientScreenState.Login)
+                _helloTimer = HelloIntervalSeconds;
             _screen = screen;
             _loginView.SetVisible(screen == ClientScreenState.Login);
             _lobbyView.SetShellVisible(screen == ClientScreenState.MainShell);
@@ -297,7 +337,7 @@ namespace Qqtang.UnityClient
             if (_session.IsConnected && _screen != ClientScreenState.Login)
             {
                 _helloTimer += Mathf.Min(Time.deltaTime, MaxFrameDeltaSeconds);
-                if (_helloTimer >= 15f)
+                if (_helloTimer >= HelloIntervalSeconds)
                 {
                     _helloTimer = 0f;
                     _ = _session.SendHelloAsync();
@@ -389,6 +429,7 @@ namespace Qqtang.UnityClient
             _moveKeyStack.Clear();
             _bombPressPending = false;
             _battleClockLagMs = 0;
+            _lastPeerDatagramMs = 0;
             _peerDedupe.Reset();
             _framePeerEvents.Clear();
             _frameTcpEvents.Clear();
@@ -587,7 +628,16 @@ namespace Qqtang.UnityClient
                 bool mirrorTcp = false;
                 foreach (var ev in copy)
                     if (ev.Item1 != GameEventSchemas.PlayerMove) { mirrorTcp = true; break; }
+                _lastPeerDatagramMs = _battleClock.ElapsedMilliseconds;
                 _ = _session.SendPeerGameplayAsync(_sim.GameId, _sim.ElapsedMs, _battlePeers, copy, mirrorTcp);
+            }
+            else if (_battlePeers.Count > 0 && _session.HasPendingGameplayRepeats &&
+                     _battleClock.ElapsedMilliseconds - _lastPeerDatagramMs >= Rule1BattleSimulation.MovementHeartbeatMs)
+            {
+                // Nothing new to send (a defeated player produces no PLAYER_MOVE heartbeat): the last key package,
+                // e.g. the local 0x0FA7, still gets its repeats at the heartbeat cadence instead of riding one datagram.
+                _lastPeerDatagramMs = _battleClock.ElapsedMilliseconds;
+                _ = _session.FlushGameplayRepeatsAsync(_sim.GameId, _battlePeers);
             }
             for (int i = 0; i < _frameTcpEvents.Count; i++)
                 _ = _session.SendGameEventTcpAsync(_store.RoomId, _frameTcpEvents[i].schemaId, _frameTcpEvents[i].body);
@@ -615,7 +665,8 @@ namespace Qqtang.UnityClient
                 _ = _session.SendUdpOkAsync(peer.PlayerId, peer.Uin, true);
 
             LoadedMapData map = LoadBattleMap(begin.MapId);
-            _sim = new Rule1BattleSimulation();
+            // Competitive rounds run on the native rule clock; only adventure stages take GAME_BEGIN.GameTime as-is.
+            _sim = new Rule1BattleSimulation { IsAdventureMatch = _store.GameType == RoomGameType.Adventure };
             bool freeRule = (_store.RoomFlag & (byte)RoomPropertyFlag.FreeRule) != 0;
             _sim.Initialize(begin, map, _session.PlayerId, freeRule);
             foreach (var m in _store.RoomMembers)
@@ -1099,14 +1150,7 @@ namespace Qqtang.UnityClient
                 }
                 else
                 {
-                    _store.LobbyChat.Add(new ChatMessageEntry
-                    {
-                        Channel = ChatChannel.Lobby,
-                        Sender = $"[私聊->{targetUin}]",
-                        Content = text,
-                        Highlight = true,
-                        Timestamp = DateTime.Now.ToString("HH:mm:ss")
-                    });
+                    _store.AppendLocalLobbyChat($"[私聊->{targetUin}]", text, highlight: true);
                     _lobbyView.Refresh();
                 }
             });

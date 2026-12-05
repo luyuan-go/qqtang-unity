@@ -35,6 +35,9 @@ namespace Qqtang.Core.Tests
                 TestPhase6ArbitratorObjectivesAndBossAi();
                 TestStaticCatalogs();
                 TestRealMapFileIfPresent();
+                RealMapSoakTests.Run(
+                    Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..")), "client", "Assets", "StreamingAssets", "LocalMaps"),
+                    Pass);
 
                 if (!args.Contains("--unit-only"))
                 {
@@ -89,6 +92,161 @@ namespace Qqtang.Core.Tests
                 if (local.CurrentCell.Equals(target)) return tcp;
             }
             throw new Exception($"Could not walk the local actor into {target}");
+        }
+
+        /// <summary>Puts the local actor on an open neighbour of <paramref name="target"/> and returns the direction into it.</summary>
+        private static BattleDirection PlaceLocalBeside(Rule1BattleSimulation sim, GridCell target)
+        {
+            var options = new (int dr, int dc, BattleDirection dir)[]
+            {
+                (0, -1, BattleDirection.Right), (0, 1, BattleDirection.Left), (-1, 0, BattleDirection.Down), (1, 0, BattleDirection.Up)
+            };
+            foreach (var (dr, dc, dir) in options)
+            {
+                int r = target.Row + dr, c = target.Col + dc;
+                if (!sim.Map.InBounds(r, c) || sim.Map.GetCell(r, c).Collision != CellCollision.Open) continue;
+                if (sim.Bombs.Any(b => b.Cell.Row == r && b.Cell.Col == c)) continue;
+                sim.LocalActor.PosX = c * 40 + 20;
+                sim.LocalActor.PosY = r * 40 + 20;
+                return dir;
+            }
+            throw new Exception($"No open cell beside {target}");
+        }
+
+        /// <summary>
+        /// One live client of a two-client match, driven the way QqtangGameApp drives a battle frame: apply every fresh
+        /// relayed Type-2 message (DrainNetworkQueues + PeerMessageDeduplicator), collect what that produced (an
+        /// arbitrator's answers), run one fixed step, then send the frame's peer events in one QQTPPP datagram (with the
+        /// 0x0065 server mirror once it carries more than PLAYER_MOVE) and every reliable event as 0x0083
+        /// (FlushOutgoingBattleEvents).
+        /// </summary>
+        private sealed class LiveMatchClient
+        {
+            public readonly QqtangSessionClient Client;
+            public readonly Rule1BattleSimulation Sim = new Rule1BattleSimulation();
+            public readonly List<LegacyUdpMulticastTarget> Peers = new List<LegacyUdpMulticastTarget>();
+            public readonly List<uint> Applied = new List<uint>();
+            public readonly List<(ushort schemaId, byte[] body)> SentTcp = new List<(ushort, byte[])>();
+            public readonly List<uint> SentPeer = new List<uint>();
+            private readonly PeerMessageDeduplicator _inbox = new PeerMessageDeduplicator();
+            private readonly List<(uint schemaId, byte[] body)> _peerOut = new List<(uint, byte[])>();
+            private readonly List<(ushort schemaId, byte[] body)> _tcpOut = new List<(ushort, byte[])>();
+            private readonly ushort _roomId;
+
+            public LiveMatchClient(QqtangSessionClient client, ushort roomId, GameBeginData begin, LoadedMapData map)
+            {
+                Client = client;
+                _roomId = roomId;
+                Sim.Initialize(begin, map, client.PlayerId, false);
+            }
+
+            public void Drain()
+            {
+                while (Client.TryDequeueUdpBatch(out var batch))
+                {
+                    if (batch.GameId != Sim.GameId) continue;
+                    foreach (var entry in batch.Entries)
+                    {
+                        if (entry.Package == null || entry.Package.GameId != Sim.GameId) continue;
+                        foreach (var msg in entry.Package.Messages)
+                        {
+                            if (!_inbox.TryAccept(entry.Package.PlayerId, msg.Sequence)) continue;
+                            Sim.ApplyRemoteMessage(entry.Package.PlayerId, msg.DataId, msg.Data);
+                            Applied.Add(msg.DataId);
+                        }
+                    }
+                }
+                Collect();
+            }
+
+            private void Collect()
+            {
+                _peerOut.AddRange(Sim.OutgoingPeerEvents);
+                Sim.OutgoingPeerEvents.Clear();
+                _tcpOut.AddRange(Sim.OutgoingTcpEvents);
+                Sim.OutgoingTcpEvents.Clear();
+            }
+
+            public async Task FrameAsync(BattleDirection move = BattleDirection.None, bool bomb = false)
+            {
+                Drain();
+                Sim.Step(25, move, bomb);
+                Collect();
+                await FlushAsync();
+            }
+
+            public async Task FlushAsync()
+            {
+                if (_peerOut.Count > 0)
+                {
+                    bool mirror = _peerOut.Any(e => e.schemaId != GameEventSchemas.PlayerMove);
+                    await Client.SendPeerGameplayAsync(Sim.GameId, Sim.ElapsedMs, Peers, new List<(uint, byte[])>(_peerOut), mirror);
+                    foreach (var e in _peerOut) SentPeer.Add(e.schemaId);
+                }
+                foreach (var ev in _tcpOut)
+                {
+                    await Client.SendGameEventTcpAsync(_roomId, ev.schemaId, ev.body);
+                    SentTcp.Add(ev);
+                }
+                _peerOut.Clear();
+                _tcpOut.Clear();
+            }
+
+            /// <summary>Drains until a relayed message of <paramref name="schema"/> was applied, then sends that frame's answers.</summary>
+            public async Task AwaitAppliedAsync(ushort schema, string failure)
+            {
+                for (int i = 0; i < 60; i++)
+                {
+                    Drain();
+                    if (Applied.Contains(schema)) break;
+                    await Task.Delay(50);
+                }
+                Assert(Applied.Contains(schema), failure);
+                await FlushAsync();
+            }
+        }
+
+        /// <summary>Server log records of a client packet the server refused (reliable 0x0083 or 0x0065 mirror).</summary>
+        private static List<string> ReadServerRejections(string logPath)
+        {
+            var lines = new List<string>();
+            if (!File.Exists(logPath)) return lines;
+            using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(fs, Encoding.UTF8))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (line.Contains("\"event\":\"game_event_rejected\"") || line.Contains("\"event\":\"room_fast_packet_rejected\""))
+                        lines.Add(line);
+                }
+            }
+            return lines;
+        }
+
+        private static string DescribeRejection(string line)
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                string Field(string name) => root.TryGetProperty(name, out var v) ? v.ToString() : "";
+                return $"{Field("event")} {Field("message_id")} {Field("result")}: {Field("error_context")}";
+            }
+            catch
+            {
+                return line;
+            }
+        }
+
+        /// <summary>Returns the body of the REQUEST_USE_ITEM (0x0FAF) the local handler queued on the reliable channel.</summary>
+        private static byte[] TakeUseItemRequest(Rule1BattleSimulation sim)
+        {
+            var request = sim.OutgoingTcpEvents.LastOrDefault(e => e.schemaId == ExtendedGameEventSchemas.RequestUseItem);
+            Assert(request.body != null, "The local item handler should queue REQUEST_USE_ITEM (0x0FAF) on TCP");
+            Assert(sim.OutgoingPeerEvents.Any(e => e.schemaId == ExtendedGameEventSchemas.RequestUseItem),
+                "The local item handler should multicast REQUEST_USE_ITEM (0x0FAF) to peers");
+            return request.body;
         }
 
         private static void TestQqTeaRoundTrip()
@@ -202,13 +360,27 @@ namespace Qqtang.Core.Tests
             Assert(sim.OutgoingTcpEvents.Any(e => e.schemaId == GameEventSchemas.NotifyBombExplode), "Should emit NotifyBombExplode");
 
             // Test extended mechanics: Needle self-rescue (63), Field Trap (41), Remote Relive (0x0FBA), Emotion (0x1194)
+            //   Online the local handler only produces REQUEST_USE_ITEM (0x0FAF); the inventory and the scene change
+            //   exactly once, when the server's NOTIFY_PLAYER_USE_ITEM (0x0FB0) comes back.
             sim.LocalActor.State = ActorLifeState.Trapped;
             sim.LocalActor.NeedleCount = 1;
             Assert(sim.TryUseWorldItem(63), "Needle self-rescue should succeed");
+            Assert(sim.LocalActor.State == ActorLifeState.Trapped && sim.LocalActor.NeedleCount == 1,
+                "An online needle must wait for NOTIFY_PLAYER_USE_ITEM");
+            byte[] needleRequest = TakeUseItemRequest(sim);
+            sim.ApplyRemoteMessage(2, ExtendedGameEventSchemas.RequestUseItem, needleRequest);
+            Assert(sim.LocalActor.State == ActorLifeState.Trapped, "A peer-relayed 0x0FAF must not commit an item use");
+            sim.ApplyRemoteMessage(0, ExtendedGameEventSchemas.NotifyPlayerUseItem, needleRequest);
             Assert(sim.LocalActor.State == ActorLifeState.Active && sim.LocalActor.NeedleCount == 0, "Actor should be active after needle");
-            sim.LocalActor.TrapCount = 1;
+            Assert(!sim.LocalActor.IsInvulnerable(sim.ElapsedMs), "The native needle grants no harm protection");
+            sim.LocalActor.TrapCount = 2;
             Assert(sim.TryUseWorldItem(41), "Capture Trap placement should succeed");
+            Assert(sim.FieldObjects.Count == 0 && sim.LocalActor.TrapCount == 2, "An online trap must wait for NOTIFY_PLAYER_USE_ITEM");
+            byte[] trapRequest = TakeUseItemRequest(sim);
+            sim.ApplyRemoteMessage(0, ExtendedGameEventSchemas.NotifyPlayerUseItem, trapRequest);
+            sim.ApplyRemoteMessage(0, ExtendedGameEventSchemas.NotifyPlayerUseItem, trapRequest);
             Assert(sim.FieldObjects.Count == 1 && sim.FieldObjects[0].ActionId == 41, "Field trap 41 should be placed on grid");
+            Assert(sim.LocalActor.TrapCount == 1, "A repeated 0x0FB0 must consume the held action only once");
             sim.TriggerLocalEmotion(1000001, 5);
             Assert(sim.LocalActor.ActiveEmotionId == 5, "Emotion ID should be set");
             var reliveBody = new PlayerReliveEventData { PlayerId = 2, ClientTime = sim.ElapsedMs, Row = 1, Col = 1 }.Marshal();
@@ -311,7 +483,13 @@ namespace Qqtang.Core.Tests
             GridCell bombCell = new GridCell(p1.CurrentCell.Row, Math.Min(map.Width - 1, p1.CurrentCell.Col + 2));
             sim.Bombs.Add(new ActiveBomb { BombId = 500, OwnerId = 2, Cell = bombCell, Power = 1, PlacedAtMs = sim.ElapsedMs, ExplodeAtMs = sim.ElapsedMs + 3000 });
             Assert(sim.TryUseWorldItem(44) && sim.Projectiles.Count == 1, "Dart 44 should launch projectile toward bomb");
-            sim.Step(1025, BattleDirection.None, false);
+            Assert(sim.Projectiles[0].TargetBombId == 500 && sim.Projectiles[0].TargetCell.Equals(bombCell) && p1.DartCount == 0,
+                "Dart 44 should target the first bubble on its facing ray and consume the held action");
+            // FUN_006047a0 flies for 1000 ms: the dart lands on the update that starts at T+1000 (41st 25 ms tick) and
+            // its bubble detonates in that same update's explosion pass, not one tick earlier.
+            for (int i = 0; i < 40; i++) sim.Step(25, BattleDirection.None, false);
+            Assert(sim.Projectiles.Count == 1 && sim.Bombs.Any(b => b.BombId == 500), "Dart projectile must still be flying 1000ms after launch");
+            sim.Step(25, BattleDirection.None, false);
             Assert(sim.Projectiles.Count == 0 && sim.Bombs.Count == 0, "Dart projectile should detonate target bomb after 1000ms");
 
             // 3. Transformation 115 (Axe Gang -> grants 9 axes) & 110 (Demon -> reversed controls) + 30s expiry + 3s protection
@@ -322,7 +500,13 @@ namespace Qqtang.Core.Tests
             Assert(!p1.IsTransformed, "A pickup under a standing actor must wait for a native cell entry");
             WalkLocalInto(sim, axeCell);
             Assert(p1.IsTransformed && p1.TransformationSceneId == 115 && p1.AxeCount == 9, "Transformation 115 must grant 9 axes");
-            sim.Step(30_050, BattleDirection.None, false);
+            //    actor_state.go expireTransformations ends the form on the first update whose starting clock is strictly
+            //    past the expiry (TransformationExpiresAt >= elapsedMS keeps it), not on the tick that reaches it.
+            uint axeExpiresAt = p1.TransformationExpiresAtMs;
+            Assert(axeExpiresAt == sim.ElapsedMs + 30_000, "Transformation 115 lasts 30 s from the pickup clock");
+            while (sim.ElapsedMs < axeExpiresAt + 25) sim.Step(25, BattleDirection.None, false);
+            Assert(p1.IsTransformed && p1.AxeCount == 9, "Transformation must survive the update that starts exactly at its expiry");
+            sim.Step(25, BattleDirection.None, false);
             Assert(!p1.IsTransformed && p1.AxeCount == 0 && p1.IsInvulnerable(sim.ElapsedMs), "Transformation expiry must strip axes and grant 3s protection");
 
             // 4. Arbitrator failover (0x0FB1) + TankBaseHp (0x15B3) + BossRaid / Sculpture offline scenarios
@@ -494,41 +678,83 @@ namespace Qqtang.Core.Tests
 
         private static void TestPhase6ArbitratorObjectivesAndBossAi()
         {
-            // 1. Online Rule 3 (Bun) -> RequestGetBun (0x0FB6) + RequestPutBun (0x0FB8) + Arbitrator NotifyGameOver (0x0FBB) at 3 points
+            // 1. Online Rule 3 (抢包子), native conserved rules mirrored by server/internal/game/match/competitive_bun.go:
+            //    each team owns a house with one home bun per member, steals the opponent bun (0x0FB7 form 0), carries it
+            //    home (0x0FB9) and wins once its house holds every opponent bun. Requests are intent only.
             var bunMap = MapDataLoader.BuildFallbackArena(301);
             bunMap.NativeRule = 3;
             bunMap.ObjectiveCells.Add(new GridCell(0, 2));
+            bunMap.ObjectiveCells.Add(new GridCell(12, 12));
             bunMap.Cells[0 * bunMap.Width + 2].Collision = CellCollision.Open;
+            bunMap.Cells[12 * bunMap.Width + 12].Collision = CellCollision.Open;
             var bunBegin = new GameBeginData { GameId = 603, MapId = 301, SpawnSeed = 5, ItemSeed = 6, ArbitratorPlayerId = 1 };
             bunBegin.Players.Add(new PlayerGameInfoData { PlayerId = 1, RoleId = 1, TeamId = 1 });
             bunBegin.Players.Add(new PlayerGameInfoData { PlayerId = 2, RoleId = 2, TeamId = 2 });
             var bunSim = new Rule1BattleSimulation();
             bunSim.Initialize(bunBegin, bunMap, 1, false);
             bunSim.Step(3000, BattleDirection.None, false);
-            bunSim.LocalActor.SpawnCell = new GridCell(0, 0);
-            bunSim.LocalActor.PosX = 2 * 40 + 20; bunSim.LocalActor.PosY = 20; // walk onto bun at (0,2)
-            bunSim.Step(25, BattleDirection.None, false);
-            Assert(bunSim.BunCarrierPlayerId == 1 && bunSim.OutgoingTcpEvents.Any(e => e.schemaId == ModeEventSchemas.NotifyPlayerGetBun), "Arbitrator Rule 3 did not emit 0x0FB7 NotifyPlayerGetBun");
-            bunSim.TeamBunScores[1] = 2; // 3rd deposit should trigger Arbitrator NotifyGameOver (0x0FBB)
-            bunSim.LocalActor.PosX = 20; bunSim.LocalActor.PosY = 20; // return to home base (0,0)
-            bunSim.Step(25, BattleDirection.None, false);
-            Assert(bunSim.TeamBunScores[1] == 3, "Online Rule 3 deposit failed");
-            Assert(bunSim.OutgoingTcpEvents.Any(e => e.schemaId == ModeEventSchemas.NotifyPlayerPutBun), "Arbitrator Rule 3 did not emit 0x0FB9 NotifyPlayerPutBun");
-            Assert(bunSim.OutgoingTcpEvents.Any(e => e.schemaId == GameEventSchemas.NotifyGameOver), "Arbitrator did not emit 0x0FBB NotifyGameOver on Bun 3rd point");
+            Assert(bunSim.UsesNativeBunObjective && bunSim.BunBases.Count == 2, "Rule 3 must build one bun house per spawn side");
+            var myHouse = bunSim.FindBunBase(1);
+            var enemyHouse = bunSim.FindBunBase(2);
+            Assert(myHouse != null && enemyHouse != null && myHouse.StoredOf(1) == 1 && enemyHouse.StoredOf(2) == 1, "each house starts with one home bun per member");
+            // Standing in / entering the own house with empty hands does nothing (no invented scoring).
+            var idleTcp = WalkLocalInto(bunSim, myHouse.TriggerCell);
+            for (int i = 0; i < 40; i++) { bunSim.Step(25, BattleDirection.None, false); idleTcp.AddRange(bunSim.OutgoingTcpEvents); }
+            Assert(!bunSim.IsFinished && !idleTcp.Any(e => e.schemaId == ModeEventSchemas.NotifyPlayerGetBun || e.schemaId == GameEventSchemas.NotifyGameOver),
+                "own house without a carried bun must not score or conclude");
+            var stealTcp = WalkLocalInto(bunSim, enemyHouse.TriggerCell);
+            var getEv = stealTcp.FirstOrDefault(e => e.schemaId == ModeEventSchemas.NotifyPlayerGetBun);
+            Assert(getEv.body != null, "Arbitrator Rule 3 did not emit 0x0FB7 NotifyPlayerGetBun");
+            var getData = BunActionEventData.Parse(getEv.body);
+            Assert(getData.BunId == 0 && getData.BunTeamId == 2 && bunSim.TryGetCarriedBun(1, out byte carriedColour) && carriedColour == 2 &&
+                   enemyHouse.StoredOf(2) == 0 && bunSim.BunCarrierPlayerId == 1, "stealing takes the opponent's home bun (form 0, colour = opponent team)");
+            var homeTcp = WalkLocalInto(bunSim, myHouse.TriggerCell);
+            var putEv = homeTcp.FirstOrDefault(e => e.schemaId == ModeEventSchemas.NotifyPlayerPutBun);
+            Assert(putEv.body != null && BunActionEventData.Parse(putEv.body).BunTeamId == 2, "Arbitrator Rule 3 did not emit 0x0FB9 NotifyPlayerPutBun for the carried colour");
+            Assert(myHouse.StoredOf(2) == 1 && bunSim.TeamBunScores[1] == 1 && !bunSim.IsCarryingBun(1), "the captured bun is stored in the depositor's own house");
+            var overEv = homeTcp.FirstOrDefault(e => e.schemaId == GameEventSchemas.NotifyGameOver);
+            Assert(overEv.body != null && bunSim.IsFinished, "capturing every opponent bun concludes the round");
+            var overData = GameOverData.Parse(overEv.body);
+            Assert(overData.Results.First(r => r.PlayerId == 1).Result == GameResultCode.Win && overData.Results.First(r => r.PlayerId == 2).Result == GameResultCode.Loss,
+                "the capturing team wins");
 
-            // Non-arbitrator client sends 0x0FB6 RequestGetBun, Arbitrator validates & broadcasts 0x0FB7 NotifyPlayerGetBun
+            // Non-arbitrator: 0x0FB6 is intent only, the arbitrator validates and confirms with 0x0FB7.
+            var arbSim = new Rule1BattleSimulation();
+            arbSim.Initialize(bunBegin, bunMap, 1, false);
+            arbSim.Step(3000, BattleDirection.None, false);
             var peerBunSim = new Rule1BattleSimulation();
             peerBunSim.Initialize(bunBegin, bunMap, 2, false);
             peerBunSim.Step(3000, BattleDirection.None, false);
-            peerBunSim.LocalActor.PosX = 2 * 40 + 20; peerBunSim.LocalActor.PosY = 20;
-            peerBunSim.Step(25, BattleDirection.None, false);
-            var reqGet = peerBunSim.OutgoingTcpEvents.FirstOrDefault(e => e.schemaId == ModeEventSchemas.RequestGetBun);
-            Assert(reqGet.body != null, "Non-arbitrator Rule 3 did not emit 0x0FB6 RequestGetBun");
-            bunSim.OutgoingTcpEvents.Clear();
-            bunSim.ApplyRemoteMessage(2, ModeEventSchemas.RequestGetBun, reqGet.body);
-            Assert(bunSim.BunCarrierPlayerId == 2 && bunSim.OutgoingTcpEvents.Any(e => e.schemaId == ModeEventSchemas.NotifyPlayerGetBun), "Arbitrator did not relay 0x0FB6 -> 0x0FB7");
+            var peerSteal = WalkLocalInto(peerBunSim, peerBunSim.FindBunBase(1).TriggerCell);
+            var reqGet = peerSteal.FirstOrDefault(e => e.schemaId == ModeEventSchemas.RequestGetBun);
+            Assert(reqGet.body != null && !peerBunSim.IsCarryingBun(2), "Non-arbitrator Rule 3 must only request (0x0FB6) and wait for the confirmation");
+            var arbPeerView = arbSim.GetActor(2);
+            arbPeerView.PosX = peerBunSim.LocalActor.PosX; arbPeerView.PosY = peerBunSim.LocalActor.PosY;
+            arbSim.ApplyRemoteMessage(2, ModeEventSchemas.RequestGetBun, reqGet.body);
+            var relayed = arbSim.OutgoingTcpEvents.FirstOrDefault(e => e.schemaId == ModeEventSchemas.NotifyPlayerGetBun);
+            Assert(relayed.body != null && arbSim.TryGetCarriedBun(2, out byte peerColour) && peerColour == 1 && arbSim.BunCarrierPlayerId == 2,
+                "Arbitrator did not confirm 0x0FB6 -> 0x0FB7");
+            arbSim.ApplyRemoteMessage(2, ModeEventSchemas.RequestGetBun, reqGet.body);
+            Assert(arbSim.OutgoingTcpEvents.Count(e => e.schemaId == ModeEventSchemas.NotifyPlayerGetBun) == 1, "a repeated request must not be confirmed twice");
+            peerBunSim.ApplyRemoteMessage(1, ModeEventSchemas.NotifyPlayerGetBun, relayed.body);
+            Assert(peerBunSim.IsCarryingBun(2) && peerBunSim.FindBunBase(1).StoredOf(1) == 0, "the requester applies the arbitrator's confirmation");
+            // A defeated carrier drops its bun loose where it stands; the owner can take it back (form 1) and restore it.
+            arbPeerView.State = ActorLifeState.Dead;
+            arbSim.Step(25, BattleDirection.None, false);
+            Assert(arbSim.LooseBuns.Count == 1 && arbSim.LooseBuns[0].ColourTeam == 1 && !arbSim.IsCarryingBun(2), "defeated carrier must drop the bun loose");
+            GridCell looseCell = arbSim.LooseBuns[0].Cell;
+            var retake = WalkLocalInto(arbSim, looseCell);
+            var retakeEv = retake.FirstOrDefault(e => e.schemaId == ModeEventSchemas.NotifyPlayerGetBun);
+            Assert(retakeEv.body != null && BunActionEventData.Parse(retakeEv.body).BunId == 1 && arbSim.LooseBuns.Count == 0 && arbSim.IsCarryingBun(1),
+                "a loose bun is picked up with form 1");
+            WalkLocalInto(arbSim, arbSim.FindBunBase(1).TriggerCell);
+            Assert(arbSim.FindBunBase(1).StoredOf(1) == 1 && !arbSim.IsFinished, "returning the own bun restores the house without concluding");
 
-            // 2. Online Rule 13 (Tank) -> flame on enemy base emits RequestTankBaseHp (0x15B3)
+            Assert(overData.GameMode == Rule1BattleSimulation.SettlementGameModeCompetitive && overData.Results.Count == 2,
+                $"competitive GAME_OVER must carry settlement mode 0 and one row per participant (mode={overData.GameMode})");
+
+            // 2. Online Rule 13 (Tank): the native base only accepts +30 / -10 / -5 from producers this client does not
+            //    reproduce (server match RecordTankBaseHPChange), so a flame on the base must not author 0x15B3.
             var tankMap = MapDataLoader.BuildFallbackArena(1301);
             tankMap.NativeRule = 13;
             tankMap.ObjectiveCells.Add(new GridCell(1, 1));
@@ -538,7 +764,7 @@ namespace Qqtang.Core.Tests
             tankSim.Step(3000, BattleDirection.None, false);
             tankSim.Flames.Add(new ActiveFlame { Cell = new GridCell(1, 3), OwnerId = 1, ExpireAtMs = 5000 });
             tankSim.Step(25, BattleDirection.None, false);
-            Assert(tankSim.OutgoingTcpEvents.Any(e => e.schemaId == ModeEventSchemas.RequestTankBaseHp), "Online Rule 13 did not emit 0x15B3 RequestTankBaseHp");
+            Assert(!tankSim.OutgoingTcpEvents.Any(e => e.schemaId == ModeEventSchemas.RequestTankBaseHp), "Online Rule 13 must not invent 0x15B3 base damage");
 
             // 3. Boss Patrol AI & Offline MachineDodge / BoxPush / KickBomb setup
             var mSim = new Rule1BattleSimulation { IsOfflineSoloMode = true };
@@ -555,7 +781,7 @@ namespace Qqtang.Core.Tests
             bSim.Step(3000, BattleDirection.None, false);
             for (int i = 0; i < 10; i++) bSim.Step(50, BattleDirection.None, false);
             Assert(bSim.Bosses[0].PosX != bossStartX || bSim.Bosses[0].PosY != bossStartY, "Boss Patrol AI did not move toward player");
-            Pass("Phase 6 Arbitrator GameOver + Online Bun(0x0FB6/0x0FB8) + TankBase(0x15B3) + Boss Patrol AI + Offline MachineDodge");
+            Pass("Phase 6 Arbitrator GameOver (mode 0) + Online Bun(0x0FB6/0x0FB8) + no invented TankBase(0x15B3) + Boss Patrol AI + Offline MachineDodge");
         }
 
         private static void TestStaticCatalogs()
@@ -564,7 +790,7 @@ namespace Qqtang.Core.Tests
             string serverDir = Path.Combine(repoRoot, "server");
             string localMapsDir = Path.Combine(repoRoot, "client", "Assets", "StreamingAssets", "LocalMaps");
             var catalogs = new StaticCatalogs();
-            catalogs.LoadFromDirectories(localMapsDir, serverDir, @"C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched");
+            catalogs.LoadFromDirectories(localMapsDir, serverDir, ResolveOriginalClientRoot());
             Assert(catalogs.Maps.Count >= 300, $"Expected >=300 maps, got {catalogs.Maps.Count}");
             Assert(catalogs.ItemsById.Count >= 2000, $"Expected >=2000 items, got {catalogs.ItemsById.Count}");
             Assert(catalogs.CombineRecipes.Count >= 10, $"Expected >=10 combine recipes, got {catalogs.CombineRecipes.Count}");
@@ -598,15 +824,29 @@ namespace Qqtang.Core.Tests
                 storeCheck.ApplyLocalMapSelected(801);
                 Assert(storeCheck.MapId == 801 && storeCheck.StateVersion > vBefore, "ApplyLocalMapSelected must update MapId and bump StateVersion");
             }
+
+            // Chat lists are capped at 120 lines, so views must dirty-check on the revision counters, never on Count.
+            var chatStore = new ClientStateStore();
+            for (int i = 0; i < 125; i++) chatStore.AppendLocalLobbyChat("测试", $"line {i}");
+            Assert(chatStore.LobbyChat.Count == 120 && chatStore.LobbyChatRevision == 125 && chatStore.LobbyChat[119].Content == "line 124",
+                $"a capped chat list must keep advancing its revision (count={chatStore.LobbyChat.Count}, rev={chatStore.LobbyChatRevision})");
+            int roomChatRevision = chatStore.RoomChatRevision;
+            chatStore.ApplyEnterRoom(new EnterRoomResponseData { ResultId = 0, RoomId = 2, MapId = 201, GameType = RoomGameType.CompetitiveNoItem }, "Test");
+            Assert(chatStore.RoomChatRevision == roomChatRevision + 1, "entering a room must advance the room chat revision");
             Pass($"StaticCatalogs (maps={catalogs.Maps.Count}, pve={catalogs.AdventureMaps.Count}, items={catalogs.ItemsById.Count}, recipes={catalogs.CombineRecipes.Count}, pets={catalogs.PetsByTypeId.Count}, shop={catalogs.ShopCommodities.Count})");
         }
 
+        /// <summary>$QQTANG_ORIG_CLIENT_DIR, else the ~/Downloads locations tools/prepare-art-cache.py probes.</summary>
         private static string ResolveOriginalClientRoot()
         {
+            string env = Environment.GetEnvironmentVariable("QQTANG_ORIG_CLIENT_DIR");
+            if (!string.IsNullOrWhiteSpace(env) && Directory.Exists(env)) return env;
+            string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
             string[] candidates =
             {
-                @"C:\Users\luyua\Downloads\ABDM\Compressed\QQTang-Local\QQTang-Local\runtime\client-patched",
-                @"C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched"
+                Path.Combine(downloads, "ABDM", "Compressed", "QQTang-Local", "QQTang-Local", "runtime", "client-patched"),
+                Path.Combine(downloads, "QQTang-Local", "QQTang-Local", "runtime", "client-patched"),
+                Path.Combine(downloads, "QQTang-Local", "runtime", "client-patched")
             };
             foreach (string c in candidates)
                 if (Directory.Exists(c)) return c;
@@ -693,6 +933,7 @@ namespace Qqtang.Core.Tests
             Directory.CreateDirectory(tempDir);
             string serverExe = Path.Combine(tempDir, "qqt-server.exe");
             Process serverProc = null;
+            string deliberateRefusal = null; // the forged 0x0FA9 of the log-scanner self-check (section 7b)
 
             try
             {
@@ -909,6 +1150,35 @@ namespace Qqtang.Core.Tests
                 Assert(sim2.Bombs.Count == 1, "C2 simulation did not materialize C1's relayed bomb");
                 Pass("Live QQTPPP Type-2 UDP Relay (PlayerMove + PlayerUseBomb synced C1 -> Go Server -> C2)");
 
+                // 6b. A sender that goes silent (a defeated player sends no heartbeat) still delivers the repeats of its
+                // last key package in two datagrams of their own; the receiver's sequence filter drops every copy.
+                var liveDedupe = new PeerMessageDeduplicator();
+                foreach (var msg in receivedBatch.Entries[0].Package.Messages)
+                    liveDedupe.TryAccept(receivedBatch.Entries[0].Package.PlayerId, msg.Sequence);
+                Assert(c1.HasPendingGameplayRepeats, "a key package must owe its repeats after the first datagram");
+                await c1.FlushGameplayRepeatsAsync(begin1.GameId, peersForC1);
+                await c1.FlushGameplayRepeatsAsync(begin1.GameId, peersForC1);
+                Assert(!c1.HasPendingGameplayRepeats, "two repeat datagrams settle the redundancy window");
+                await c1.FlushGameplayRepeatsAsync(begin1.GameId, peersForC1); // nothing left: must not send a datagram
+                int repeatBatches = 0, repeatedMessages = 0, freshMessages = 0;
+                for (int i = 0; i < 40 && repeatBatches < 2; i++)
+                {
+                    if (!c2.TryDequeueUdpBatch(out var repeatBatch)) { await Task.Delay(50); continue; }
+                    repeatBatches++;
+                    foreach (var repeatEntry in repeatBatch.Entries)
+                    {
+                        foreach (var msg in repeatEntry.Package.Messages)
+                        {
+                            repeatedMessages++;
+                            if (liveDedupe.TryAccept(repeatEntry.Package.PlayerId, msg.Sequence)) freshMessages++;
+                        }
+                    }
+                }
+                await Task.Delay(200);
+                Assert(repeatBatches == 2 && repeatedMessages > 0 && freshMessages == 0 && !c2.TryDequeueUdpBatch(out _),
+                    $"expected exactly two repeat-only datagrams (batches={repeatBatches}, messages={repeatedMessages}, fresh={freshMessages})");
+                Pass("Live QQTPPP tail repeats (silent sender still delivers its last key package twice more; copies are dropped by sequence)");
+
                 // 7. Report C2 death over TCP GameEvent (0x0083) -> verify Go server settles match with NotifyGameOver (0x0FBB)
                 var death = new PlayerDeathMessage
                 {
@@ -927,6 +1197,126 @@ namespace Qqtang.Core.Tests
                 Assert(p1Res.Result == GameResultCode.Win && p2Res.Result == GameResultCode.Loss,
                     $"Unexpected settlement: P1={p1Res.Result} P2={p2Res.Result}");
                 Pass($"Live Match Settlement (P1={p1Res.Result}, P2={p2Res.Result})");
+
+                // 7b. Rematch in the same room: a contact kill resolved by the elected rule object. The arbitrator is the
+                // victim, so the toucher's REQUEST_KILL_PLAYER (0x0FA8) must cross the live Type-2 relay, the arbitrator
+                // must answer NOTIFY_PLAYER_BE_KILLED (0x0FA9) with its death-drop list, the toucher must apply that
+                // answer, and the server must accept every reliable copy and credit exactly one kill.
+                int rejectionsBefore = ReadServerRejections(logPath).Count;
+                ushort rematchRes = 0xFFFF;
+                for (int attempt = 0; attempt < 10 && rematchRes != 0; attempt++)
+                {
+                    if (attempt > 0) await Task.Delay(200);
+                    await c2.SetReadyAsync(roomId, true); // CompleteMatch cleared the ready flags
+                    rematchRes = await c1.StartGameAsync(roomId);
+                }
+                Assert(rematchRes == 0, $"Rematch StartGame rejected with 0x{rematchRes:X4}");
+                GameBeginData rb1 = await WaitForCommandAsync(c1, GameCommands.GameBeginNotify, p => GameBeginData.ParseLengthPrefixed(p.Payload));
+                GameBeginData rb2 = await WaitForCommandAsync(c2, GameCommands.GameBeginNotify, p => GameBeginData.ParseLengthPrefixed(p.Payload));
+                Assert(rb1.GameId == rb2.GameId && rb1.GameId != begin1.GameId && rb1.MapId == 201 && rb1.Players.Count == 2,
+                    "Rematch GameBegin mismatch between clients");
+                Assert(rb1.ArbitratorPlayerId == c1.PlayerId || rb1.ArbitratorPlayerId == c2.PlayerId,
+                    $"Rematch arbitrator {rb1.ArbitratorPlayerId} is not a participant");
+                bool c1Arbitrates = rb1.ArbitratorPlayerId == c1.PlayerId;
+                var victim = new LiveMatchClient(c1Arbitrates ? c1 : c2, roomId, c1Arbitrates ? rb1 : rb2, mapData);
+                var toucher = new LiveMatchClient(c1Arbitrates ? c2 : c1, roomId, c1Arbitrates ? rb2 : rb1, mapData);
+                ushort victimId = victim.Client.PlayerId, toucherId = toucher.Client.PlayerId;
+                victim.Peers.Add(new LegacyUdpMulticastTarget { PlayerId = toucherId, Uin = toucher.Client.Uin });
+                toucher.Peers.Add(new LegacyUdpMulticastTarget { PlayerId = victimId, Uin = victim.Client.Uin });
+                var victimOnToucher = toucher.Sim.GetActor(victimId);
+                Assert(victimOnToucher != null && victimOnToucher.TeamId != toucher.Sim.LocalActor.TeamId, "The rematch needs opposing teams");
+
+                // Log-scanner self-check, so "no refused packet" below means something: the server refuses a
+                // NOTIFY_PLAYER_BE_KILLED from anyone but the elected rule object (probe requireMatchArbitrator).
+                var forged = new PlayerKilledMessage
+                {
+                    Interaction = new PlayerInteractionMessage { PlayerId = toucherId, DestinationPlayerId = victimId }
+                };
+                await toucher.Client.SendGameEventTcpAsync(roomId, GameEventSchemas.NotifyPlayerKilled, forged.Marshal());
+                List<string> refusedSoFar = ReadServerRejections(logPath);
+                for (int i = 0; i < 40 && refusedSoFar.Count == rejectionsBefore; i++)
+                {
+                    await Task.Delay(50);
+                    refusedSoFar = ReadServerRejections(logPath);
+                }
+                Assert(refusedSoFar.Count == rejectionsBefore + 1 &&
+                       DescribeRejection(refusedSoFar[rejectionsBefore]).Contains("is not the competitive match arbitrator"),
+                    "The server must refuse a non-arbitrator's 0x0FA9 and the log scanner must see it: " +
+                    string.Join(" | ", refusedSoFar.Skip(rejectionsBefore).Select(DescribeRejection)));
+                deliberateRefusal = DescribeRejection(refusedSoFar[rejectionsBefore]);
+                rejectionsBefore = refusedSoFar.Count;
+                for (int i = 0; i < 120; i++) // Ready/Go
+                {
+                    await victim.FrameAsync();
+                    await toucher.FrameAsync();
+                }
+
+                // The arbitrator drops a bubble where it stands and stays on it until its own blast traps it.
+                await victim.FrameAsync(bomb: true);
+                await toucher.FrameAsync();
+                Assert(victim.Sim.Bombs.Count == 1, "The arbitrator's bubble was not placed");
+                for (int i = 0; i < 160 && victim.Sim.LocalActor.State == ActorLifeState.Active; i++)
+                {
+                    await victim.FrameAsync();
+                    await toucher.FrameAsync();
+                }
+                Assert(victim.Sim.LocalActor.State == ActorLifeState.Trapped, "The arbitrator's own blast did not trap it");
+                await toucher.AwaitAppliedAsync(GameEventSchemas.PlayerBeExploded, "The relayed 0x0FA5 never reached the toucher");
+                Assert(victimOnToucher.State == ActorLifeState.Trapped && toucher.Sim.LocalActor.State == ActorLifeState.Active,
+                    "The relayed 0x0FA5 must trap the victim, and only the victim, on the toucher's client");
+
+                // Let the flames die out on both clients (the bubble holds 6 s of oxygen), then walk into the bubble.
+                for (int i = 0; i < 24; i++)
+                {
+                    await victim.FrameAsync();
+                    await toucher.FrameAsync();
+                }
+                GridCell bubbleCell = victimOnToucher.CurrentCell;
+                Assert(bubbleCell.Equals(victim.Sim.LocalActor.CurrentCell), "Both clients must place the bubble in the same cell");
+                BattleDirection approach = PlaceLocalBeside(toucher.Sim, bubbleCell);
+                for (int i = 0; i < 80 && !toucher.SentTcp.Any(e => e.schemaId == GameEventSchemas.RequestKillPlayer); i++)
+                    await toucher.FrameAsync(approach);
+                Assert(toucher.SentTcp.Any(e => e.schemaId == GameEventSchemas.RequestKillPlayer) &&
+                       toucher.SentPeer.Contains(GameEventSchemas.RequestKillPlayer),
+                    "The non-arbitrator's contact must author REQUEST_KILL_PLAYER (0x0FA8) on both channels");
+                Assert(victimOnToucher.State == ActorLifeState.Trapped && toucher.Sim.LocalActor.KillCount == 0,
+                    "A contact request alone must not change the victim");
+
+                // Staged: a no-item room has no basic pickups, so the victim gets three for the arbitrator's 0x0FA9 to
+                // carry a real QQT_GAME_ITEM list through the relay and the server's parser.
+                victim.Sim.LocalActor.BasicPickupDelta[0] = 1;
+                victim.Sim.LocalActor.BasicPickupDelta[2] = 2;
+                await victim.AwaitAppliedAsync(GameEventSchemas.RequestKillPlayer, "The relayed 0x0FA8 never reached the arbitrator");
+                var killAnswer = victim.SentTcp.FirstOrDefault(e => e.schemaId == GameEventSchemas.NotifyPlayerKilled);
+                Assert(killAnswer.body != null && victim.SentPeer.Contains(GameEventSchemas.NotifyPlayerKilled),
+                    "The arbitrator must answer 0x0FA8 with NOTIFY_PLAYER_BE_KILLED (0x0FA9) on both channels in the same frame");
+                var killed = PlayerKilledMessage.Parse(killAnswer.body);
+                Assert(killed.Interaction.PlayerId == toucherId && killed.Interaction.DestinationPlayerId == victimId && killed.Items.Count == 3,
+                    $"0x0FA9 must name {toucherId} -> {victimId} with the 3 staged drops (got {killed.Interaction.PlayerId} -> {killed.Interaction.DestinationPlayerId}, items={killed.Items.Count})");
+                Assert(victim.Sim.LocalActor.State == ActorLifeState.Dead && victim.Sim.GetActor(toucherId).KillCount == 1,
+                    "The arbitrator must apply its own outcome once");
+
+                await toucher.AwaitAppliedAsync(GameEventSchemas.NotifyPlayerKilled, "The relayed 0x0FA9 never reached the toucher");
+                Assert(victimOnToucher.State == ActorLifeState.Dead && toucher.Sim.LocalActor.KillCount == 1,
+                    "The toucher must apply the relayed 0x0FA9 exactly once");
+                foreach (var drop in killed.Items)
+                {
+                    Assert(toucher.Sim.Pickups.Any(p => !p.Consumed && p.SceneId == drop.ItemId && p.Cell.Row == drop.Row && p.Cell.Col == drop.Column),
+                        $"Death drop {drop.ItemId} at ({drop.Row},{drop.Column}) is missing on the toucher's client");
+                }
+
+                GameOverData killOver1 = await WaitForGameOverAsync(c1);
+                GameOverData killOver2 = await WaitForGameOverAsync(c2);
+                var toucherRow = killOver1.Results.First(r => r.PlayerId == toucherId);
+                var victimRow = killOver1.Results.First(r => r.PlayerId == victimId);
+                uint toucherKills = toucherRow.Fields.Count > 0 ? toucherRow.Fields[0].count : 0;
+                uint victimKills = victimRow.Fields.Count > 0 ? victimRow.Fields[0].count : 0;
+                Assert(killOver2.Results.Count == 2 && toucherRow.Result == GameResultCode.Win && victimRow.Result == GameResultCode.Loss &&
+                       toucherKills == 1 && victimKills == 0,
+                    $"Kill settlement mismatch: toucher={toucherRow.Result}/kills={toucherKills} victim={victimRow.Result}/kills={victimKills}");
+                var killRejections = ReadServerRejections(logPath).Skip(rejectionsBefore).Select(DescribeRejection).ToList();
+                Assert(killRejections.Count == 0, "The server refused client packets of the kill exchange: " + string.Join(" | ", killRejections));
+                Pass($"Live kill arbitration (arbitrator {victimId} trapped -> {toucherId} 0x0FA8 over Type-2 -> 0x0FA9 with {killed.Items.Count} drops on both clients -> server kills=1, Win/Loss, no refused packet; a forged non-arbitrator 0x0FA9 is refused)");
 
                 // 8. Live Room Chat, Seat Lock, ModifyRoom, ChangeRoomType, KickOffPlayer, QuickJoin
                 c1.ShopPort = shopPort;
@@ -1159,6 +1549,19 @@ namespace Qqtang.Core.Tests
             finally
             {
                 try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(true); } catch { }
+                try
+                {
+                    // Diagnostic: every client packet the real server refused during the whole live run.
+                    var refused = ReadServerRejections(Path.Combine(tempDir, "server.jsonl")).Select(DescribeRejection).ToList();
+                    if (deliberateRefusal != null) refused.Remove(deliberateRefusal);
+                    if (refused.Count > 0)
+                    {
+                        Console.WriteLine($"[INFO] The live server refused {refused.Count} client packet(s):");
+                        foreach (var group in refused.GroupBy(s => s))
+                            Console.WriteLine($"[INFO]   {group.Count()}x {group.Key}");
+                    }
+                }
+                catch { }
                 try { Directory.Delete(tempDir, true); } catch { }
             }
         }

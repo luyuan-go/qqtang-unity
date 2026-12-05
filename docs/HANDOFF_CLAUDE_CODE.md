@@ -10,7 +10,7 @@
 
 ### 已验证基线
 - **Unity 版本**：`7000.0.0a22`（Unity 7.0 Alpha · CoreCLR；`tools/build-unity-client.ps1` 自动识别 `$env:UNITY_EDITOR_EXE`、Unity Hub 或最新 `7000.*` 安装目录）
-- **核心单测**：`dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only` → **23/23 全过**
+- **核心单测**：`dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only` → **35/35 全过**；去掉 `-- --unit-only` 再跑 14 项真服端到端（现编未改动的 `server/`，Go 1.26 由 `GOTOOLCHAIN=auto` 自动切换；编不了时退回 `local-runtime/qqt-server.exe`）→ **49/49 全过**（2026-12-05）
 - **独立客户端编译**：`powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare` → **`Result=Succeeded Errors=0 Warnings=0`**，产物输出至 `local-runtime/build/QqtangDaoistClient.exe`
 - **本地服务端**：已编译就绪于 `local-runtime/qqt-server.exe` + `local-runtime/server-unity-local.json`（使用 `local-runtime/legacy-client` 匹配 v848 `Commodity.ini`）。测试账号：`1000001 / 123456`、`1000002 / 123456`（初始 5000 积分、99999 糖币、自带 AI/BOSS/单人探险卡）。
 - **美术缓存**：`tools/prepare-art-cache.py` 从配套美术仓 `qqtang-daoist-remake`（自动探测 `$env:QQTANG_DAOIST_ART_DIR` / 同级目录 / GitHub Raw）与原版客户端同步本地缓存资源到 gitignored 的 `client/Assets/StreamingAssets/ArtCache/`（含 987 条精确地图元件几何元数据 `map_elem_meta.txt`、174 帧 4 方向跑步序列帧 `motion_meta.txt`、全套 9-slice 道风与春节 v6 UI 皮肤、18 个战场道具、护体玉罩/云爆/火焰/救援云弧特效），以及 377 张原生 `.map` 文件到 `StreamingAssets/LocalMaps/`。
@@ -110,6 +110,58 @@
 **给 UI 侧（Gemini）的只读遥测字段**：`QqtangSessionClient.LastHelloRttMs`（大厅/战斗 HELLO 往返 ms，-1 表示未测）、`Rule1BattleSimulation.TryGetPeerClockLeadMs(playerId, out float)`（对端场景时钟领先量 EMA，含单程延迟）、`BattleCell.IsRetiring`/`RetireAtMs`（墙体销毁倒计时）、`BattleActor.VisualOffsetX/Y`（远端渲染纠偏量）。
 
 **仍待处理**：`BattleHudAndSettlementView.UpdateHud` 每帧字符串拼接（UI 目录，归 Gemini）——建议按秒数/状态值脏检查后再写 `Text.text`；`RoomPanelView` 座位对象池同理。
+
+### 客户端复查与修复（Claude Code，2026-12-05）
+对照 `server/internal/game/battleengine`、`match/*.go`、`probe/*dispatch*.go` 逐条核实后修正；`server/` 零改动。`CoreTests` 现为单测 35 项（本轮新增 11 项，期望值均取自服务端实现）+ 真服端到端 14 项（新增 UDP 尾包补发、击杀仲裁两项）。
+
+**A. 战斗引擎（已修）**
+
+| 问题 | 原因 → 现在的行为 |
+|---|---|
+| 击杀/救援不走仲裁 | 原实现接触即本地生效，且把 `0x0FA8/0x0FAA`（请求）与 `0x0FA9/0x0FAB`（通知）当同一件事处理；Unity 当仲裁者时从不应答请求，原版客户端/服务端虚拟玩家发来的击杀、救援永远没有结果。现在：非仲裁者只发请求（TCP+UDP，坐标是**请求者自己**的位置），状态只在仲裁者的通知到达时改变一次；仲裁者校验（请求者存活、目标被困、队伍关系）后应答，`0x0FA9` 携带死亡掉落（`PlayerKilledMessage`，新协议类型）。击杀/救援计数对所有人一致，重复通知不重复计数/掉落。 |
+| 死亡掉落 | `0x0FA9` 的掉落数组原先被丢弃；现按 `installDeathDrops` 落到指定格（替换同格旧物）。仲裁者撒落规则对齐 `death_drop.go`：上限 64、仅空地（无地图物件/泡泡/活人 ±19 占位/已有道具/陷阱场），先前上限 16 且不排除活人脚下。阵亡时清空持有道具、变身、移动状态（`eliminateActorWithDrops`）。 |
+| 复活越权 | `0x0FBA` 只能由仲裁者发（服务端 `requireMatchArbitrator`，否则被拒且服务端认为该玩家一直未复活，之后其击杀/救援全部校验失败）。原实现非仲裁者会自己复活并发 `0x0FBA`。现在只有仲裁者给**所有**阵亡者计时并下发，其他客户端（含阵亡者本人）等通知；离场玩家（`BattleActor.Departed`）不复活；仲裁者易主后由新仲裁者重新计时。 |
+| 耐久模式（规则 7/8）收发包 | 发送：每次非变身受击 `0x10F4`（LossHP=0）后紧跟同 Time/Pos 的 `0x0FA7`（原版逐层上报），变身受击改发 `0x10F4 IsAvatar=1`（不跟 `0x0FA7`）。接收：真人房间的 Type-2 UDP 是**逐字节原样转发**（`room_peer_udp.go handleLegacyUDPMulticast`，服务端只在 TCP `0x0065` 镜像上记账、不过滤转发内容），所以对端每一层都会收到 `0x10F4 + 0x0FA7`。接收端按 `match/competitive_durability.go` 的账本逐层配对（`ApplyDurabilityHarmReport` / `ApplyDurabilityDeathReport`）：`0x10F4` 扣一层并登记一条待配对上报；`0x0FA7` 先消耗待配对上报，没有 `0x10F4` 预告时（规则 NPC 击杀）自己扣一层；只有扣到 0 的那条 `0x0FA7` 才是死亡；`0x0FA7` 先于它的 `0x10F4` 到达也只算一层；完全相同的记录只生效一次。**原实现收到任何 `0x0FA7` 即判死，真人对局里第一次受击就会在对端“死亡”。** `IsAvatar` 只消耗变身不扣层；`0x1162`（箱子击退观测）不扣层。 |
+| 夺宝（规则 5） | 宝石是场景道具 150/151/152（1/2/3 分），随 `GAME_BEGIN.NewItems` 藏在箱子里；携带分 = 1×n150 + 2×n151 + 3×n152，目标 = 每名队员 22 分，达标由**服务端**在仲裁者的 `0x0FAD` 上结算（`match/competitive_treasure.go`）。原实现只累加 `TreasureScore`：阵亡不清零（服务端在 `0x0FA7/0x0FA9` 上清空携带镜像，两边分数从此不一致），携带的宝石也不回到场上（宝石总量恰好等于一队的目标，死一次就再也无法达标）。现在：按宝石种类记数（`BattleActor.TreasureGems`），阵亡时宝石进入死亡掉落列表并在所有客户端清零；掉落的宝石可再次拾取计分。宝石在掉落列表中的**次序未核实**（现排在最前，保证 64 上限不会丢掉目标物）。 |
+| UDP 尾包 | 关键事件靠“随后两个数据报重复携带”抗丢包，但本地玩家阵亡后不再产生 `PLAYER_MOVE` 心跳，最后一个关键包（典型是自己的 `0x0FA7`）的重复永远发不出去，丢一个 UDP 包对端就看不到这次死亡。现在无新事件且仍有欠发重复时，按 150 ms 心跳节奏单独补发（`QqtangSessionClient.FlushGameplayRepeatsAsync`，接收端按序号去重）。 |
+| 结算 | `GAME_OVER.GameMode` 竞技固定为 0（原先写入规则号，服务端校验不过）；超时不再用自创的“击杀数/存活数”决胜；客户端仲裁者只为状态完整的规则结算：3（抢包子）与 7/8（仅剩一队或到时平局）。规则 4/5/6/13 由服务端在自己的到时点裁决（`ConcludeTimeout`）。 |
+| 回合时长 | 竞技场取原版规则对象时钟（规则 4/5 = 180 s，其余 240 s），不再用 `GAME_BEGIN.GameTime`（竞技恒为 240000 的遗留标量）；探险（`Rule1BattleSimulation.IsAdventureMatch`）仍用 `GameTime`。HUD 倒计时随之正确。 |
+| 坦克基地 | 删除自创的在线 `0x15B3` 上报（“基地 1000 血、每次 −50”）；服务端只接受 +30/−10/−5 且基地 100 血，原上报全部被拒。 |
+| Boss | 非仲裁者不再用本地火焰给竞技 Boss 扣血（与仲裁者的 `0x10F4` 重复，Boss 在非仲裁端半血即死）；Boss 触碰变身玩家改为受击方自报 `0x0FA5 IsAvatar=1`（原先越权发仲裁者专属的 `0x10E0`）；收到 Boss 的 `0x0FA7` 时标记死亡。 |
+| 道具使用 | `0x0FAF` 只是请求，由服务端回 `0x0FB0` 后才生效（原先本地立即生效再被通知二次生效）；飞镖/斧头的方向、威力、终点、目标泡泡身份按原版写入 Flag1..4；地图物件格不可使用；救命针不再附带无敌。 |
+| 拾取/场地物 | `0x0FAC` 仅表意、`0x0FAD` 才是拾取凭证；先结算道具再结算香蕉皮/胶水；同格可叠放并按放置顺序触发；爆炸清除格内所有场地物（42/43 列入 `0x0FBF`，陷阱 41 由接收端按爆炸十字同步清除）；随机属性（场景 5）下限 0；持有道具上限 255（`BattleActor.MaxHeldActionStack`，**HUD 数量可能超过 9**）。 |
+| 状态时序 | 移动状态/变身在“起始时钟 > 到期时刻”的那一步才结束，飞镖/斧头在到达时刻的下一步结算，与 `step.go` 顺序一致。 |
+| 杂项 | `QqtangGameApp`、`CoreTests`、`tools/start-local-server.ps1` 里写死的个人目录改为 `$env:QQTANG_ORIG_CLIENT_DIR` → `~/Downloads/...` 探测（移动端/小游戏构建不探测）。 |
+
+**B. 新增只读字段/接口（UI 侧可直接用）**
+- `ClientStateStore.RoomChatRevision` / `LobbyChatRevision` / `KinChatRevision`：聊天列表每次变化自增（列表有 120 行上限，**不要用 `Count` 做脏检查**）；`AppendLocalLobbyChat(sender, text)`。
+- `Rule1BattleSimulation.IsCarryingBun(playerId)` / `TryGetCarriedBun(playerId, out colour)` / `BunBases` / `LooseBuns`（抢包子原版规则状态）。
+- `Rule1BattleSimulation.RoundDurationMs`（现为规则时钟）、`IsAdventureMatch`、`SettlementGameModeCompetitive`、`TimedRespawnDelayMs`、`RespawnProtectionMs`。
+- `BattleActor.Departed`（已离场）、`KillCount` / `RescueCount`（现在对所有玩家都准确，可做实时计分板）、`NativeHitPoints`（规则 7/8 四滴血）。
+- 夺宝（规则 5）：`BattleActor.TreasureGems[0..2]`（150/151/152 的携带数）、`BattleActor.TreasureScore`（携带分，阵亡清零）、`Rule1BattleSimulation.GetTeamTreasureScore(teamId)` / `GetTeamTreasureTarget(teamId)` / `TreasureTargetPerTeamMember`（=22）。
+- `QqtangSessionClient.HasPendingGameplayRepeats` / `FlushGameplayRepeatsAsync(gameId, peers)`（仅 `QqtangGameApp` 调用，UI 无需关心）。
+
+**C. 给 Gemini 的 UI 问题（Claude 未改 `Unity/UI/*`）**
+1. `RoomPanelView.cs:396` 房间聊天按 `RoomChat.Count` 脏检查：满 120 行后计数不再变化，新消息不显示；换房后行数相同也不刷新。改用 `RoomChatRevision`（大厅/仙门同理）。
+2. `LobbyAndNavView.Refresh()` 每次刷新都 `ClearChildren` 重建房间列表、玩家列表和聊天（GC 与滚动位置重置），建议按修订号/对象池增量更新。
+3. 延迟显示取 `LastHelloRttMs`，该值只随 15 s 一次的 HELLO 更新；若要更实时需要新的测量来源（归 Core，需求明确后再加）。
+4. `docs/ART_FALLBACK_POLICY.md` 的示例命令仍写着个人目录。
+5. 夺宝模式 HUD 没有任何分数显示（`BattleHudAndSettlementView` 只画了包子分与坦克基地血量）。可用 `sim.NativeRule == 5` 时的 `GetTeamTreasureScore(teamId)` / `GetTeamTreasureTarget(teamId)` 画“队伍分/目标”，个人携带用 `local.TreasureScore`。
+
+**D. 已核实但未实现 / 未能核实（不要当作已对齐原版）**
+- 规则 13 坦克（基地 100 血、+30/−10/−5、道具 201/203/204、基地被毁后不复活）、规则 6 雕塑、规则 4 摔跤技能：客户端没有完整规则状态，在线只同步通用战斗事件，由服务端到时裁决。规则 5 夺宝的拾取/携带/掉落已对齐服务端镜像，胜负（达标或 180 s 到时）仍完全由服务端裁决，客户端不发 `GAME_OVER`。
+- 规则 7/8 的受击模型（火焰直接扣一层 + `DurabilityHitProtectionMs`=1500 ms、不进入被困）、箱子击退伤害的产生方、机关装置：参考代码里没有原版规则对象实现，属近似。
+- 定时复活的延迟（3000 ms）、复活保护（2000 ms）、复活点（原出生格）：原版由规则对象决定，参考里没有数值，仅在 Unity 当仲裁者时生效。
+- Boss/PVE NPC 的巡逻速度、接触半径、技能间隔，以及离线练习的抢包山/雕塑攻防/机关躲避玩法，均为自拟。
+- 引擎遗留：离线 Bot 的步序与踢/推；墙体二次被炸的倒计时细节；`0x0FB3` 推箱请求从未发出；变身结束后保护期有 ≤1 帧的时钟标签偏差。
+- 平台：`StreamingAssets` 仍走 `System.IO`（Android/WebGL 不可用）、WebGL 无原生 TCP/UDP，见 [THREE_PLATFORM_ARCHITECTURE.md](THREE_PLATFORM_ARCHITECTURE.md)。
+- 传输模型（已核实，写新逻辑前先看）：真人房间里对端**只**通过 Type-2 UDP 收到场景事件，且是原样转发、不经服务端过滤或去重；TCP `0x0065` 镜像与 `0x0083` 可靠副本只用于服务端校验/记账/结算（`room_fast_dispatch.go` 对玩法包记账后即返回，`game_event_dispatch.go` 对 `0x0FA7/0x0FA9/0x0FAD` 等只回 ACK），不会再下发给对端。因此请求类消息（`0x0FA8/0x0FAA/0x0FAC`…）所有对端都会收到，非仲裁者必须忽略；同一事件不会经 TCP 再来一遍。先前文档里“耐久模式 TCP 先到会导致 UDP 转发被丢弃”的说法是误读，已更正。
+- 死亡掉落里持有道具的次序：参考实现按道具栏槽位顺序，客户端按固定道具顺序（只影响哪件物品落在哪一格，物品集合与落点集合一致）。
+- **尚未做过真机双开对局验证**：以上为单元测试 + 无头构建 + CoreTests 真服端到端（两个协议会话对现编 `server/`：登录/房间/开局、Type-2 转发与尾包补发、自报死亡结算、击杀仲裁 `0x0FA8 → 0x0FA9` 带掉落、探险多关、竞技 Boss）通过；还没有人工双开 Unity 客户端实际对战，手感需真人对照原版确认。
+
+**E. 测试工具（CoreTests，写新的联机逻辑时先用它验证）**
+- `LiveMatchClient`（`client/CoreTests/Program.cs`）按 `QqtangGameApp` 的帧流程驱动一个真实会话：收 Type-2 包并按序号去重 → 收集仲裁者在收包时产生的应答 → 定步 25 ms → 一个 QQTPPP 数据报（含玩法以外事件时附 `0x0065` 镜像）+ 逐条 `0x0083` 可靠副本。两个实例即可对真服务端写双端场景（见第 7b 段击杀仲裁）。
+- 真服段落结束时列出服务端拒收的客户端包（读服务端日志的 `game_event_rejected` / `room_fast_packet_rejected`，输出 `[INFO] The live server refused …`）；目前为 0。击杀仲裁用例断言该段零拒收，并先用一个伪造的非仲裁者 `0x0FA9` 自检扫描器确实能看到拒收。
 
 ### P1 附带发现（抢包子 `bun01_8.map` 触发格中心）
 - `bun01_8.map` 的 `ObjectiveCells` 为 `[(1, 2), (9, 10)]`，这是 3×3 包子铺元件 `QQTMapElem8009 / 8010` 的**左上角锚点**；其 `GridAttr = (0, 7967, 0, 7967, 7967, 7967, 0, 7967, 0)` 中 `(0,0)` 角是不可通行的实心格，真正可步入的包子铺中心格是 `(anchorRow + 1, anchorCol + 1)` 即 `(2, 3)` 和 `(10, 11)`。优化抢包子实战手感时可检查 `Rule1BattleSimulation.cs:2207` 与 `BattleArena3DView.cs:1087`，对齐原版包子铺拾取/交付位置。

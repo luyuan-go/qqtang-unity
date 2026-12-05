@@ -888,6 +888,8 @@ namespace Qqtang.Core.Network
         /// batch index and message sequences, in the next two datagrams. PLAYER_MOVE needs no repeats because the
         /// 150 ms heartbeat re-states the complete path. Receivers drop already-applied sequences
         /// (<see cref="PeerMessageDeduplicator"/>). The TCP 0x0065 mirror is server accounting only and never repeats.
+        /// When no further datagram follows on its own, the owner sends the repeats alone
+        /// (<see cref="FlushGameplayRepeatsAsync"/>).
         /// </summary>
         public const int RedundantRepeatsPerKeyPackage = 2;
         public const int MaxRedundantKeyPackages = 3;
@@ -901,6 +903,38 @@ namespace Qqtang.Core.Network
             foreach (var m in pkg.Messages)
                 if (m.DataId != GameEventSchemas.PlayerMove) return true;
             return false;
+        }
+
+        /// <summary>True while a key package still owes repeats that no later datagram has carried yet.</summary>
+        public bool HasPendingGameplayRepeats
+        {
+            get { lock (_redundancyLock) return _redundantEntries.Count > 0; }
+        }
+
+        /// <summary>
+        /// Sends the outstanding repeats in a datagram of their own. A sender with nothing new to say (a defeated
+        /// player no longer produces PLAYER_MOVE heartbeats) would otherwise never deliver the repeats of its last key
+        /// package, such as its own 0x0FA7, and that package would depend on one single datagram.
+        /// </summary>
+        public async Task FlushGameplayRepeatsAsync(uint gameId, IReadOnlyList<LegacyUdpMulticastTarget> peers)
+        {
+            if (peers == null || peers.Count == 0 || _udp == null || _udpServerEndPoint == null) return;
+            byte[] encrypted;
+            lock (_redundancyLock)
+            {
+                if (_redundancyGameId != gameId || _redundantEntries.Count == 0) return;
+                var batch = new GameplayBatch { GameId = gameId, FirstIndex = 0 };
+                for (int i = 0; i < _redundantEntries.Count; i++)
+                {
+                    batch.Entries.Add(_redundantEntries[i].Entry);
+                    _redundantEntries[i] = (_redundantEntries[i].Entry, _redundantEntries[i].RepeatsLeft - 1);
+                }
+                _redundantEntries.RemoveAll(e => e.RepeatsLeft <= 0);
+                encrypted = batch.EncodeEncrypted();
+            }
+            uint pktNum = (uint)Interlocked.Increment(ref _udpPacketNumber);
+            byte[] dgram = QqtPppUdpCodec.EncodeMulticast(pktNum, PlayerId, Uin, peers, encrypted);
+            await _udp.SendAsync(dgram, dgram.Length, _udpServerEndPoint).ConfigureAwait(false);
         }
 
         /// <summary>Drops the redundancy window, e.g. when a match ends, so no late repeats reach the next match.</summary>

@@ -892,6 +892,58 @@ namespace Qqtang.Core.Protocol
         }
     }
 
+    /// <summary>
+    /// NOTIFY_PLAYER_BE_KILLED (0x0FA9): the common player-interaction body followed by the QQT_GAME_ITEM array of
+    /// death drops the elected arbitrator selected (server protocol/game/combat_event.go PlayerKilledEvent).
+    /// </summary>
+    public sealed class PlayerKilledMessage
+    {
+        public const int InteractionWireSize = 12;
+        public const int MaxItems = 64;
+
+        public PlayerInteractionMessage Interaction;
+        public List<GameItemCell> Items = new List<GameItemCell>();
+
+        public byte[] Marshal()
+        {
+            int count = Math.Min(Items.Count, MaxItems);
+            var w = new BigEndianBuffer(InteractionWireSize + 1 + count * 6);
+            w.WriteUInt16(Interaction.PlayerId);
+            w.WriteUInt32(Interaction.ClientTime);
+            w.WriteUInt16(Interaction.DestinationPlayerId);
+            w.WriteUInt16(Interaction.PosX);
+            w.WriteUInt16(Interaction.PosY);
+            w.WriteByte((byte)count);
+            for (int i = 0; i < count; i++)
+            {
+                w.WriteUInt32(Items[i].ItemId);
+                w.WriteByte(Items[i].Row);
+                w.WriteByte(Items[i].Column);
+            }
+            return w.ToArray();
+        }
+
+        public static PlayerKilledMessage Parse(byte[] body)
+        {
+            var r = new BigEndianReader(body);
+            var msg = new PlayerKilledMessage
+            {
+                Interaction = new PlayerInteractionMessage
+                {
+                    PlayerId = r.ReadUInt16(), ClientTime = r.ReadUInt32(),
+                    DestinationPlayerId = r.ReadUInt16(), PosX = r.ReadUInt16(), PosY = r.ReadUInt16()
+                }
+            };
+            if (body.Length <= InteractionWireSize) return msg;
+            int count = r.ReadByte();
+            int available = (body.Length - InteractionWireSize - 1) / 6;
+            if (count > available) count = available;
+            for (int i = 0; i < count; i++)
+                msg.Items.Add(new GameItemCell { ItemId = r.ReadUInt32(), Row = r.ReadByte(), Column = r.ReadByte() });
+            return msg;
+        }
+    }
+
     public sealed class PlayerDeathMessage
     {
         public ushort PlayerId;

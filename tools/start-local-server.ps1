@@ -11,13 +11,17 @@ $runtimeDir = Join-Path $repoRoot "local-runtime"
 New-Item -ItemType Directory -Force -Path $runtimeDir, (Join-Path $runtimeDir "captures") | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($ClientRoot)) {
+    # Same search order as tools/prepare-art-cache.py: $env:QQTANG_ORIG_CLIENT_DIR, then the usual ~/Downloads spots.
+    $downloads = Join-Path $HOME "Downloads"
     $candidates = @(
+        $env:QQTANG_ORIG_CLIENT_DIR,
         (Join-Path $runtimeDir "legacy-client"),
-        "C:\Users\luyua\Downloads\ABDM\Compressed\QQTang-Local\QQTang-Local\runtime\client-patched",
-        "C:\Users\luyua\Downloads\QQTang-Local\runtime\client-patched"
+        (Join-Path $downloads "ABDM\Compressed\QQTang-Local\QQTang-Local\runtime\client-patched"),
+        (Join-Path $downloads "QQTang-Local\QQTang-Local\runtime\client-patched"),
+        (Join-Path $downloads "QQTang-Local\runtime\client-patched")
     )
     foreach ($c in $candidates) {
-        if (Test-Path $c) { $ClientRoot = $c; break }
+        if (![string]::IsNullOrWhiteSpace($c) -and (Test-Path $c)) { $ClientRoot = $c; break }
     }
 }
 
