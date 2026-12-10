@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Qqtang.Core.Protocol;
 
 namespace Qqtang.Core.State
 {
@@ -230,12 +231,41 @@ namespace Qqtang.Core.State
         public string GetItemCategory(ushort itemId) =>
             ItemsById.TryGetValue(itemId, out var it) ? it.Category : "item";
 
+        /// <summary>
+        /// The bubble skin worn on the role being played; 0 = default bubble. Equip state is the server's ITEM_INFO
+        /// projection (equipment/loadout.go ProjectInventory): Status 1 plus the role the item is worn on.
+        /// </summary>
+        public ushort EquippedBubbleSkin(List<ItemInfoData> items, byte roleId)
+        {
+            foreach (var it in items)
+                if (it.Status == 1 && it.RoleId == roleId && it.Quantity > 0 && GetItemCategory(it.ItemId) == "bomb")
+                    return it.ItemId;
+            return 0;
+        }
+
+        // These items wear the Daoist bubble skins, so their names follow the new art instead of
+        // Commodity.ini / item-id-catalog.json (copied from the original client and read-only server/docs).
+        private static readonly Dictionary<ushort, string> BubbleSkinNames = new Dictionary<ushort, string>
+        {
+            [1189] = "春雷灯笼糖泡",
+            [1445] = "金龙贺岁糖泡",
+        };
+
+        private void ApplyBubbleSkinNames()
+        {
+            foreach (var c in ShopCommodities)
+                if (BubbleSkinNames.TryGetValue(c.ItemId, out string name)) c.Name = name;
+            foreach (var kv in BubbleSkinNames)
+                if (ItemsById.TryGetValue(kv.Key, out var item)) item.Name = kv.Value;
+        }
+
         public string GetPetTypeName(uint petTypeId) =>
             PetsByTypeId.TryGetValue(petTypeId, out var p) ? p.Name : $"灵宠#{petTypeId}";
 
         public StaticCatalogs()
         {
             SeedBuiltInDefaults();
+            ApplyBubbleSkinNames();
         }
 
         public void LoadFromDirectories(params string[] searchRoots)
@@ -256,6 +286,7 @@ namespace Qqtang.Core.State
                 TryLoadCommodityIni(Path.Combine(root, "Commodity.ini"));
                 TryLoadCommodityIni(Path.Combine(root, "config", "Commodity.ini"));
             }
+            ApplyBubbleSkinNames();
         }
 
         private void SeedBuiltInDefaults()
@@ -306,7 +337,8 @@ namespace Qqtang.Core.State
                     CommodityType = c.type, Quantity = c.qty, SugarPrice = 1000, QPrice = 10
                 });
                 if (!ItemsById.ContainsKey(c.iid))
-                    ItemsById[c.iid] = new ItemCatalogEntry { Id = c.iid, Name = c.name, Category = c.type == 769 ? "bubble" : "item" };
+                    // "bomb" is the registry category of bubble skins (itemCFG.py / item-id-catalog.json).
+                    ItemsById[c.iid] = new ItemCatalogEntry { Id = c.iid, Name = c.name, Category = c.type == 769 ? "bomb" : "item" };
             }
         }
 

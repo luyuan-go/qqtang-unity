@@ -254,13 +254,21 @@ namespace Qqtang.UnityClient
 
         public Sprite GetAnimatedBubbleSprite(uint bubbleStyleId, int frameIndex)
         {
-            if (bubbleStyleId > 0)
+            int frame = Math.Abs(frameIndex) % 3;
+            string frameKey = $"effects/bubble_f{frame}";
+            if (bubbleStyleId > 0 && HasCachedAsset(frameKey))
             {
-                string styleKey = $"effects/bubble_{bubbleStyleId}";
-                if (HasCachedAsset(styleKey))
-                    return GetCenteredSprite(styleKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
+                // Skins are Daoist-only art (never the original bomb*_stand art) and must match the default frame's
+                // pixel size exactly: sprites are scaled by their longest side, so equal size = equal footprint.
+                string skinKey = $"skins/bubble_{bubbleStyleId}_f{frame}";
+                if (File.Exists(Path.Combine(_cacheRoot, "daoist", "skins", $"bubble_{bubbleStyleId}_f{frame}.png")))
+                {
+                    Texture2D skin = GetTexture(skinKey, Color.clear), standard = GetTexture(frameKey, Color.clear);
+                    if (skin.width == standard.width && skin.height == standard.height)
+                        return GetCenteredSprite(skinKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
+                    Debug.LogWarning($"Bubble skin {skinKey} is {skin.width}x{skin.height}, default frame is {standard.width}x{standard.height}: showing the default bubble.");
+                }
             }
-            string frameKey = $"effects/bubble_f{Math.Abs(frameIndex) % 3}";
             if (HasCachedAsset(frameKey))
                 return GetCenteredSprite(frameKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
             return GetCenteredSprite("effects/bubble", new Color(0.18f, 0.68f, 1f), circleMask: true);

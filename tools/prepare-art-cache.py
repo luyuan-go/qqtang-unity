@@ -132,6 +132,14 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "effects/bubble_alt_f1": "assets/effects/bubbles/bomb-4/01.png",
     "effects/bubble_alt_f2": "assets/effects/bubbles/bomb-4/02.png",
     "effects/bubble_alt_f3": "assets/effects/bubbles/bomb-4/03.png",
+    # Cosmetic bubble skins, keyed by the equipped bubble item ID; Daoist art only, frames sized like bubble_f0..f2
+    # (scripts/export-bubble-skins.py in the art repo).
+    "skins/bubble_1189_f0": "assets/effects/bubbles/skins/1189/00.png",
+    "skins/bubble_1189_f1": "assets/effects/bubbles/skins/1189/01.png",
+    "skins/bubble_1189_f2": "assets/effects/bubbles/skins/1189/02.png",
+    "skins/bubble_1445_f0": "assets/effects/bubbles/skins/1445/00.png",
+    "skins/bubble_1445_f1": "assets/effects/bubbles/skins/1445/01.png",
+    "skins/bubble_1445_f2": "assets/effects/bubbles/skins/1445/02.png",
     # Full 9-frame Daoist cloud flame10 sequence
     "effects/flame": "assets/effects/flames/flame10/00.png",
     "effects/flame_f0": "assets/effects/flames/flame10/00.png",
@@ -916,7 +924,6 @@ def main() -> int:
                 (re.compile(r"(?:^|\\)mapelem\\.*?elem([0-9]+)_stand\.img$", re.IGNORECASE), "maps/elem_{}"),
                 (re.compile(r"(?:^|\\)mapelem\\.*?([0-9]+)\.img$", re.IGNORECASE), "maps/elem_{}"),
                 (re.compile(r"(?:^|\\)item\\item([0-9]+)_stand\.img$", re.IGNORECASE), "pickups/scene_{}"),
-                (re.compile(r"(?:^|\\)bomb\\bomb([0-9]+)_stand\.img$", re.IGNORECASE), "effects/bubble_{}"),
                 (re.compile(r"(?:^|\\)flame\\flame([0-9]+)_stand\.img$", re.IGNORECASE), "effects/flame_{}"),
                 (re.compile(r"(?:^|\\)pet\\pet([0-9]+)_stand\.img$", re.IGNORECASE), "pets/pet_{}"),
                 (re.compile(r"(?:^|\\)chatbg\\chat([0-9]+)_stand\.img$", re.IGNORECASE), "chatbg/chat_{}"),
@@ -946,7 +953,6 @@ def main() -> int:
 
         loose_dirs = [
             (args.original_client / "object" / "pet", re.compile(r"^pet([0-9]+)_stand\.img$", re.IGNORECASE), "pets/pet_{}"),
-            (args.original_client / "object" / "bomb", re.compile(r"^bomb([0-9]+)_stand\.img$", re.IGNORECASE), "effects/bubble_{}"),
         ]
         for ldir, pat, fmt in loose_dirs:
             if not ldir.is_dir():

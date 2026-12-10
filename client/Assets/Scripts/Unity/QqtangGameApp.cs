@@ -524,7 +524,6 @@ namespace Qqtang.UnityClient
             var activePet = !_isOfflineSolo ? _store.Pets.Find(p => p.IsActive) : null;
             _arenaView.HasActivePet = activePet != null;
             _arenaView.ActivePetTypeId = activePet != null ? activePet.PetTypeId : 0u;
-            _arenaView.LocalBubbleStyleId = ResolveEquippedBubbleStyleId();
             float interpAlpha = Mathf.Clamp01((float)Math.Min(_battleClockLagMs, BattleFixedStepMs) / BattleFixedStepMs);
             _arenaView.SyncView(_sim, interpAlpha);
             _battleView.UpdateHud(_sim, _activeBattleMapId);
@@ -564,15 +563,19 @@ namespace Qqtang.UnityClient
             }
         }
 
-        private uint ResolveEquippedBubbleStyleId()
+        /// <summary>
+        /// Bubble skin per player for this match: the local player from the live inventory (fresh after an in-room
+        /// change), everyone else from the room snapshot the server sent. Offline bots keep the default bubble.
+        /// </summary>
+        private void AssignBubbleSkins(List<PlayerGameInfoData> players)
         {
-            if (_isOfflineSolo) return 0u;
-            foreach (var it in _store.Inventory)
+            _arenaView.BubbleSkinByPlayer.Clear();
+            foreach (var p in players)
             {
-                if (it.Status == 1 && it.Quantity > 0 && _catalogs.GetItemCategory(it.ItemId) == "bubble")
-                    return it.ItemId;
+                List<ItemInfoData> items = p.PlayerId == _sim.LocalPlayerId ? _store.Inventory
+                    : _isOfflineSolo ? null : _store.RoomMembers.Find(m => m.PlayerId == p.PlayerId)?.Items;
+                if (items != null) _arenaView.BubbleSkinByPlayer[p.PlayerId] = _catalogs.EquippedBubbleSkin(items, p.RoleId);
             }
-            return 0u;
         }
 
         private void PlayBattleAudioCues(BattleAudioCue cues)
@@ -672,6 +675,7 @@ namespace Qqtang.UnityClient
             foreach (var m in _store.RoomMembers)
                 _sim.RegisterParticipantUin(m.Uin, m.PlayerId);
 
+            AssignBubbleSkins(begin.Players);
             _arenaView.BuildArena(_sim);
             SetScreen(ClientScreenState.Battle);
             ShowToast($"对局开始！地图: {_catalogs.GetMapName((ushort)begin.MapId)}");
@@ -725,6 +729,7 @@ namespace Qqtang.UnityClient
             ResetBattleInputAndTraffic();
             _battleTrafficClosed = true;
 
+            AssignBubbleSkins(begin.Players);
             _arenaView.BuildArena(_sim);
             SetScreen(ClientScreenState.Battle);
             string modeName;
@@ -1170,6 +1175,12 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 await _session.SetItemStatusAsync(itemId, newStatus, _session.RoleId);
+                if (newStatus == 1 && _catalogs.GetItemCategory(itemId) == "bomb")
+                {
+                    // The server keeps one item per role slot (player_loadouts ON CONFLICT): the old bubble skin comes off.
+                    ushort previous = _catalogs.EquippedBubbleSkin(_store.Inventory, _session.RoleId);
+                    if (previous != 0 && previous != itemId) _store.SetInventoryItemStatusLocal(previous, 0, 0);
+                }
                 _store.SetInventoryItemStatusLocal(itemId, newStatus, _session.RoleId);
                 ShowToast(newStatus == 1 ? "道具已装备/启用" : "道具已卸下");
             });

@@ -34,6 +34,7 @@ namespace Qqtang.Core.Tests
                 TestPhase5NativeModesAndCodecs();
                 TestPhase6ArbitratorObjectivesAndBossAi();
                 TestStaticCatalogs();
+                TestBubbleSkinResolution();
                 TestRealMapFileIfPresent();
                 RealMapSoakTests.Run(
                     Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..")), "client", "Assets", "StreamingAssets", "LocalMaps"),
@@ -796,6 +797,10 @@ namespace Qqtang.Core.Tests
             Assert(catalogs.CombineRecipes.Count >= 10, $"Expected >=10 combine recipes, got {catalogs.CombineRecipes.Count}");
             Assert(catalogs.PetsByTypeId.Count >= 10, $"Expected >=10 pet types, got {catalogs.PetsByTypeId.Count}");
             Assert(StaticCatalogs.GetRankTitle(1).Contains("QQ堂平民"), "Rank title mismatch");
+            Assert(catalogs.GetItemCategory(1189) == "bomb", $"bubble skins must keep registry category 'bomb', got '{catalogs.GetItemCategory(1189)}'");
+            string skinShopName = catalogs.ShopCommodities.Find(c => c.ItemId == 1445)?.Name;
+            Assert(catalogs.GetItemName(1189) == "春雷灯笼糖泡" && skinShopName == "金龙贺岁糖泡",
+                $"bubble skins must show their Daoist names after loading, got '{catalogs.GetItemName(1189)}' / '{skinShopName}'");
             string mapDescPath = Path.Combine(localMapsDir, "mapDesc.py");
             if (File.Exists(mapDescPath))
             {
@@ -834,6 +839,21 @@ namespace Qqtang.Core.Tests
             chatStore.ApplyEnterRoom(new EnterRoomResponseData { ResultId = 0, RoomId = 2, MapId = 201, GameType = RoomGameType.CompetitiveNoItem }, "Test");
             Assert(chatStore.RoomChatRevision == roomChatRevision + 1, "entering a room must advance the room chat revision");
             Pass($"StaticCatalogs (maps={catalogs.Maps.Count}, pve={catalogs.AdventureMaps.Count}, items={catalogs.ItemsById.Count}, recipes={catalogs.CombineRecipes.Count}, pets={catalogs.PetsByTypeId.Count}, shop={catalogs.ShopCommodities.Count})");
+        }
+
+        /// <summary>A bubble skin shows only while worn (Status 1) on the role being played, and only for bubble items.</summary>
+        private static void TestBubbleSkinResolution()
+        {
+            var catalogs = new StaticCatalogs(); // built-in seed: 1189 is a bubble skin, 9021 a ring
+            ItemInfoData Item(ushort id, byte status, byte role, uint qty = 1) =>
+                new ItemInfoData { ItemId = id, Quantity = qty, Status = status, RoleId = role };
+            var worn = new List<ItemInfoData> { Item(9021, 1, 2), Item(1189, 1, 2) };
+            Assert(catalogs.EquippedBubbleSkin(worn, 2) == 1189, "a bubble skin worn on the played role must be used");
+            Assert(catalogs.EquippedBubbleSkin(worn, 1) == 0, "a skin worn on another role must not show");
+            Assert(catalogs.EquippedBubbleSkin(new List<ItemInfoData> { Item(1189, 2, 0) }, 2) == 0, "a collection-cabinet (status 2) skin is not worn");
+            Assert(catalogs.EquippedBubbleSkin(new List<ItemInfoData> { Item(1189, 1, 2, 0) }, 2) == 0, "a zero-quantity row is not owned");
+            Assert(catalogs.EquippedBubbleSkin(new List<ItemInfoData> { Item(9021, 1, 2) }, 2) == 0, "only bubble items are skins");
+            Pass("Bubble skin resolution (worn + role + category)");
         }
 
         /// <summary>$QQTANG_ORIG_CLIENT_DIR, else the ~/Downloads locations tools/prepare-art-cache.py probes.</summary>
@@ -1380,6 +1400,21 @@ namespace Qqtang.Core.Tests
                 var pets = await c1.RefreshPetsAsync();
                 Assert(pets != null, "RefreshPets returned null");
                 Pass($"Live Economy/Shop/Egg/Pets (ShopVer={shopList.LatestShopListVersion}, Bought=294, EggReward={eggRes.ShowItemId}, Pets={pets.Pets.Count})");
+
+                // 10b. A bubble skin worn on role 1 reaches the other room member, which is what the arena renders for them.
+                var skinBuy = await c1.BuyCommodityAsync(1189, ShopPaymentMethod.GameMoney, shopList.LatestShopListVersion);
+                Assert(skinBuy.ResultId == 0 && skinBuy.ItemIds.Contains(1189u), $"Bubble skin purchase failed: res={skinBuy.ResultId} msg={skinBuy.ResultString}");
+                await c1.SetItemStatusAsync(1189, 1, 1);
+                ushort skinRoomId = await c1.CreateRoomAsync("SkinRoom", RoomPropertyFlag.Standard, RoomGameType.CompetitiveNoItem);
+                var skinEnter = await c2.EnterRoomAsync(skinRoomId, roleId: 2);
+                var wearer = skinEnter.Players.FirstOrDefault(m => m.Uin == c1.Uin);
+                var skinCatalog = new StaticCatalogs();
+                Assert(skinEnter.ResultId == 0 && wearer != null && skinCatalog.EquippedBubbleSkin(wearer.Items, 1) == 1189 &&
+                       skinCatalog.EquippedBubbleSkin(wearer.Items, 2) == 0,
+                    $"Room member did not carry the worn bubble skin: res={skinEnter.ResultId} 1189 rows={string.Join(",", wearer?.Items.Where(i => i.ItemId == 1189).Select(i => $"status {i.Status} role {i.RoleId}") ?? Array.Empty<string>())}");
+                await c2.LeaveRoomAsync(skinRoomId);
+                await c1.LeaveRoomAsync(skinRoomId);
+                Pass("Live bubble skin: bought + worn on role 1 -> other member's room snapshot resolves skin 1189");
 
                 // 11. Live Friends (Add -> Notify -> Answer -> FriendUpdate -> FindFriend -> Remove)
                 await c1.AddFriendAsync(c2.Uin, "HiFriend");

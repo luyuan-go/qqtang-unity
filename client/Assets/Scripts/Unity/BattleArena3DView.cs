@@ -77,7 +77,8 @@ namespace Qqtang.UnityClient
 
         public bool HasActivePet { get; set; }
         public uint ActivePetTypeId { get; set; }
-        public uint LocalBubbleStyleId { get; set; }
+        /// <summary>PlayerId → equipped bubble skin item ID for this match (absent or 0 = default bubble).</summary>
+        public Dictionary<ushort, ushort> BubbleSkinByPlayer { get; } = new Dictionary<ushort, ushort>();
         public float CameraZoom { get; set; } = 1.0f;
 
         private Vector3 _boardCenter;
@@ -489,7 +490,8 @@ namespace Qqtang.UnityClient
             for (int i = 0; i < 3; i++)
             {
                 CachedBubbleSprite(0u, i);
-                if (LocalBubbleStyleId != 0) CachedBubbleSprite(LocalBubbleStyleId, i);
+                foreach (ushort skin in BubbleSkinByPlayer.Values)
+                    if (skin != 0) CachedBubbleSprite(skin, i);
             }
             for (int i = 0; i < 36; i++) CachedFlameSprite(i);
             for (int i = 0; i < 8; i++)
@@ -1136,7 +1138,8 @@ namespace Qqtang.UnityClient
                 float amp = remainSec < 0.75f ? 0.13f : 0.08f;
                 float pulse = 1.0f + amp * Mathf.Sin(Time.time * freq + b.BombId);
                 bv.Body.transform.localScale = new Vector3(0.96f * pulse, 0.96f / pulse, 1f);
-                bv.Body.sprite = CachedBubbleSprite(b.OwnerId == sim.LocalPlayerId ? LocalBubbleStyleId : 0u, bubbleFrame + (int)(b.BombId % 3));
+                BubbleSkinByPlayer.TryGetValue(b.OwnerId, out ushort skin);
+                bv.Body.sprite = CachedBubbleSprite(skin, bubbleFrame + (int)(b.BombId % 3));
 
                 var owner = sim.GetActor(b.OwnerId);
                 bool hasPassive = owner != null && owner.PassiveEffects != Qqtang.Core.Protocol.PassiveFunctionEffectMask.None;
