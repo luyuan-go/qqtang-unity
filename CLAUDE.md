@@ -76,3 +76,8 @@ Start-Process ".\local-runtime\build\QqtangDaoistClient.exe" -ArgumentList "-scr
 - `client/Assets/Scripts/Unity/` — `QqtangGameApp.cs` (app coordinator), `BattleArena3DView.cs` (2.5D orthographic Y-sorted renderer), `ArtAssetResolver.cs` (3-tier Daoist → Original → Procedural loader), `AudioPlayer.cs`.
 - `client/Assets/Scripts/Unity/UI/` — `UiFactory.cs`, `LoginPanelView.cs`, `LobbyAndNavView.cs`, `RoomPanelView.cs`, `InventoryShopCraftView.cs`, `PetAndSocialView.cs`, `BattleHudAndSettlementView.cs`, `BattleTouchControlsView.cs`, `SafeAreaFitter.cs`.
 - `server/` — **READ-ONLY** Go server (inspect for exact wire protocol / validation rules only).
+
+## 必装游戏开发 Agent Skills（38 仓全量）
+
+- 完整 38 仓明细（来源 `https://github.com/luyuan-cpp/gamedev-agent-skills-list`）、96 项三端直装列表与本项目 5 维度（代码/策划数值/UI/角色动画特效/场景手感客户端）优先调用映射见 [AGENTS.md](AGENTS.md)（Codex / Claude Code / Antigravity / Copilot 通用，总路由 `gamedev-skills-hub`）。
+- **成品标杆四大品质门禁（强制）**：核心代码逻辑已实现，UI 1:1 母图/场景三层光影/角色 4 段手感/Python 万局数值仿真 90 分成品标准见 [AGENTS.md](AGENTS.md) §2.5。

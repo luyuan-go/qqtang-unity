@@ -31,7 +31,7 @@ namespace Qqtang.UnityClient.UI
         private readonly RectTransform _chatContent;
         private readonly InputField _chatInput;
         private readonly Text _cardsStatusText;
-        private int _lastRoomChatCount = -1;
+        private int _lastRoomChatRevision = -1;
 
         private sealed class SeatSlotView
         {
@@ -392,10 +392,10 @@ namespace Qqtang.UnityClient.UI
                 }
             }
 
-            // Room chat (update only when count changes to avoid GC & scroll reset)
-            if (s.RoomChat.Count != _lastRoomChatCount)
+            // Room chat (update only when revision changes to avoid GC, scroll reset, and 120-cap freeze)
+            if (s.RoomChatRevision != _lastRoomChatRevision)
             {
-                _lastRoomChatCount = s.RoomChat.Count;
+                _lastRoomChatRevision = s.RoomChatRevision;
                 UiFactory.ClearChildren(_chatContent);
                 foreach (var msg in s.RoomChat)
                 {

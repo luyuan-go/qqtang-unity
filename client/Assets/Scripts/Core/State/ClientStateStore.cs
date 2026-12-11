@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Qqtang.Core.Commerce;
 using Qqtang.Core.Protocol;
 
 namespace Qqtang.Core.State
@@ -48,6 +49,12 @@ namespace Qqtang.Core.State
         public GameInfoData GameInfo { get; private set; } = new GameInfoData();
         public List<ItemInfoData> Inventory { get; } = new List<ItemInfoData>();
         public List<uint> AvailableBackgrounds { get; } = new List<uint>();
+
+        // Commerce service (shop, 灵石 wallet, pass). Each is null until the service has answered for this login,
+        // so views hide the shop while CommerceCatalog is null. See docs/COMMERCE_SERVICE.md.
+        public CommerceCatalog CommerceCatalog { get; private set; }
+        public CommerceMe CommerceMe { get; private set; }
+        public CommercePass CommercePass { get; private set; }
 
         // Lobby
         public List<RoomListEntryData> Rooms { get; } = new List<RoomListEntryData>();
@@ -123,6 +130,9 @@ namespace Qqtang.Core.State
             Nickname = string.Empty;
             GameInfo = new GameInfoData();
             Inventory.Clear();
+            CommerceCatalog = null;
+            CommerceMe = null;
+            CommercePass = null;
             Rooms.Clear();
             OnlinePlayers.Clear();
             ClearRoomInternal();
@@ -350,6 +360,7 @@ namespace Qqtang.Core.State
             KinBase = null;
             KinMembers.Clear();
             KinChat.Clear();
+            KinChatRevision++;
             NotifyChanged();
         }
 
@@ -368,6 +379,34 @@ namespace Qqtang.Core.State
                 if (newRoleId > 0) item.RoleId = newRoleId;
                 NotifyChanged();
             }
+        }
+
+        public void ApplyCommerceCatalog(CommerceCatalog catalog)
+        {
+            CommerceCatalog = catalog;
+            NotifyChanged();
+        }
+
+        /// <summary>
+        /// Stores the player's commerce account. The game server sends the inventory only at login, so an item
+        /// bought or received as a gift since then is added here once the service reports it delivered; the
+        /// player can then wear it without signing in again.
+        /// </summary>
+        public void ApplyCommerceMe(CommerceMe me)
+        {
+            CommerceMe = me;
+            foreach (var owned in me.Items)
+            {
+                if (owned.Delivered && !Inventory.Exists(i => i.ItemId == owned.ItemId))
+                    Inventory.Add(new ItemInfoData { ItemId = owned.ItemId, Quantity = 1, AvailPeriod = uint.MaxValue }); // permanent, as the server sends it
+            }
+            NotifyChanged();
+        }
+
+        public void ApplyCommercePass(CommercePass pass)
+        {
+            CommercePass = pass;
+            NotifyChanged();
         }
 
         public void UpsertInventoryItems(IReadOnlyList<ItemInfoData> items)

@@ -38,6 +38,7 @@ namespace Qqtang.UnityClient.UI
         private readonly RectTransform _roomListContent;
         private readonly RectTransform _playerListContent;
         private readonly RectTransform _chatContent;
+        private int _lastLobbyChatRevision = -1;
         private readonly InputField _chatInput;
         private readonly Toggle _bugleToggle;
         private readonly Text _whisperTargetText;
@@ -467,14 +468,18 @@ namespace Qqtang.UnityClient.UI
                 }
             }
 
-            // Lobby chat
-            UiFactory.ClearChildren(_chatContent);
-            foreach (var msg in s.LobbyChat)
+            // Lobby chat (revision-checked to avoid unnecessary ClearChildren on 6s lobby poll & fix 120-cap stall)
+            if (s.LobbyChatRevision != _lastLobbyChatRevision)
             {
-                var line = UiFactory.CreateText(_chatContent,
-                    $"[{msg.Timestamp}] {msg.Sender}: {msg.Content}",
-                    13, msg.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
-                UiFactory.SetLayout(line.gameObject, prefH: 20f);
+                _lastLobbyChatRevision = s.LobbyChatRevision;
+                UiFactory.ClearChildren(_chatContent);
+                foreach (var msg in s.LobbyChat)
+                {
+                    var line = UiFactory.CreateText(_chatContent,
+                        $"[{msg.Timestamp}] {msg.Sender}: {msg.Content}",
+                        13, msg.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
+                    UiFactory.SetLayout(line.gameObject, prefH: 20f);
+                }
             }
         }
 

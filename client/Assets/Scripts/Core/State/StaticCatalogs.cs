@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Qqtang.Core.Commerce;
 using Qqtang.Core.Protocol;
 
 namespace Qqtang.Core.State
@@ -72,6 +73,15 @@ namespace Qqtang.Core.State
     /// Pure-C# loader for server JSON catalogs, optional local Commodity.ini, and exact progression rank titles.
     /// Zero Unity or NuGet dependencies so it works identically in headless CoreTests and Unity builds.
     /// </summary>
+    /// <summary>Item IDs of the cosmetics one player shows in battle; 0 = the default look. None of them changes play.</summary>
+    public struct BattleCosmetics
+    {
+        public ushort Bubble;    // bubble skin, with its own explosion art when the skin has one
+        public ushort Phantom;   // afterimage trail
+        public ushort Footprint;
+        public ushort Entrance;  // played once during the round-start countdown
+    }
+
     public sealed class StaticCatalogs
     {
         public readonly List<MapCatalogEntry> Maps = new List<MapCatalogEntry>();
@@ -232,6 +242,43 @@ namespace Qqtang.Core.State
             ItemsById.TryGetValue(itemId, out var it) ? it.Category : "item";
 
         /// <summary>
+        /// Maps an equippable item ID to its exclusive per-role server loadout slot
+        /// (mirroring server/internal/game/equipment/loadout.go categorySlots), or null if not an equipment item.
+        /// </summary>
+        public string GetEquipmentSlot(ushort itemId)
+        {
+            if (itemId == 199 || itemId == 467 || itemId == 468)
+                return "platform_effect";
+            switch (GetItemCategory(itemId))
+            {
+                case "cap":
+                case "fhadorn": return "head_front";
+                case "bhadorn": return "head_back";
+                case "thadorn": return "head_top";
+                case "hair": return "hair";
+                case "mask":
+                case "eye": return "face";
+                case "mouth": return "mouth";
+                case "ear": return "ear";
+                case "cloth": return "cloth";
+                case "cladorn": return "cloth_adornment";
+                case "fpack": return "front_pack";
+                case "npack": return "back_pack";
+                case "leg": return "leg";
+                case "foot": return "foot";
+                case "bomb": return "bubble";
+                case "huanying": return "phantom";
+                case "footprint": return "footprint";
+                case "bg": return "background";
+                case "frame": return "frame";
+                case "enter": return "entrance";
+                case "namecard": return "namecard";
+                case "namecardbound": return "namecard_bound";
+                default: return null;
+            }
+        }
+
+        /// <summary>
         /// The bubble skin worn on the role being played; 0 = default bubble. Equip state is the server's ITEM_INFO
         /// projection (equipment/loadout.go ProjectInventory): Status 1 plus the role the item is worn on.
         /// </summary>
@@ -241,6 +288,46 @@ namespace Qqtang.Core.State
                 if (it.Status == 1 && it.RoleId == roleId && it.Quantity > 0 && GetItemCategory(it.ItemId) == "bomb")
                     return it.ItemId;
             return 0;
+        }
+
+        /// <summary>
+        /// The cosmetics a player shows in battle, read like <see cref="EquippedBubbleSkin"/>: worn (Status 1) on the
+        /// role being played. The loadout allows one item per slot and role, so the first match is the only one.
+        /// </summary>
+        public BattleCosmetics EquippedBattleCosmetics(List<ItemInfoData> items, byte roleId)
+        {
+            var worn = new BattleCosmetics { Bubble = EquippedBubbleSkin(items, roleId) };
+            foreach (var it in items)
+            {
+                if (it.Status != 1 || it.RoleId != roleId || it.Quantity == 0) continue;
+                switch (GetItemCategory(it.ItemId))
+                {
+                    case "huanying": if (worn.Phantom == 0) worn.Phantom = it.ItemId; break;
+                    case "footprint": if (worn.Footprint == 0) worn.Footprint = it.ItemId; break;
+                    case "enter": if (worn.Entrance == 0) worn.Entrance = it.ItemId; break;
+                }
+            }
+            return worn;
+        }
+
+        /// <summary>
+        /// Puts the local player's running try-ons (rewarded-ad previews) over what they wear. Only the local
+        /// player's own screen uses the result: nobody else is told about a try-on. The newest one wins a slot.
+        /// </summary>
+        public BattleCosmetics WithTryOns(BattleCosmetics worn, List<CommerceTryOn> tryOns, long nowUnix)
+        {
+            foreach (var tryOn in tryOns)
+            {
+                if (tryOn.ExpiresAtUnix <= nowUnix) continue;
+                switch (GetItemCategory(tryOn.ItemId))
+                {
+                    case "bomb": worn.Bubble = tryOn.ItemId; break;
+                    case "huanying": worn.Phantom = tryOn.ItemId; break;
+                    case "footprint": worn.Footprint = tryOn.ItemId; break;
+                    case "enter": worn.Entrance = tryOn.ItemId; break;
+                }
+            }
+            return worn;
         }
 
         // These items wear the Daoist bubble skins, so their names follow the new art instead of
@@ -695,7 +782,7 @@ namespace Qqtang.Core.State
             d.TryGetValue(k, out var v) && v is bool b && b;
 
         // Minimal self-contained JSON parser so Qqtang.Core stays dependency-free.
-        private sealed class MiniJson
+        internal sealed class MiniJson
         {
             private readonly string _s;
             private int _i;
@@ -810,6 +897,7 @@ namespace Qqtang.Core.State
                         _i++;
                     else break;
                 }
+                if (_i == start) _i++; // not a number: step over it, or an array of garbage would never end
                 string token = _s.Substring(start, _i - start);
                 if (!isFloat && long.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l))
                     return l;

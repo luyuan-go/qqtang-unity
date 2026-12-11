@@ -206,7 +206,8 @@ namespace Qqtang.UnityClient.UI
                 AddItemIcon(row, it.ItemId);
 
                 bool active = it.Status == 1;
-                string statusTag = active ? "[已装备/启用]" : (it.Status == 2 ? "[已收藏]" : "[背包中]");
+                string roleTag = active && it.RoleId > 0 ? $" · 角{it.RoleId}" : string.Empty;
+                string statusTag = active ? $"[已装备{roleTag}]" : (it.Status == 2 ? "[已收藏]" : "[背包中]");
                 var lbl = UiFactory.CreateText(row, $"#{it.ItemId}  {name}  ×{it.Quantity}   {statusTag}", 13,
                     active ? UiFactory.AccentGold : UiFactory.TextLight);
                 UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 32f);

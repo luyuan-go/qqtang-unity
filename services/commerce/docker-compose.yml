@@ -1,0 +1,10 @@
+# Local PostgreSQL for the commerce service: docker compose up -d
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: commerce
+      POSTGRES_PASSWORD: commerce
+      POSTGRES_DB: commerce
+    ports:
+      - "127.0.0.1:5432:5432"

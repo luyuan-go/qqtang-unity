@@ -50,7 +50,7 @@ namespace Qqtang.UnityClient.UI
         private readonly RectTransform _miniChatFeed;
         private readonly RectTransform _miniChatInputRow;
         private readonly InputField _miniChatInput;
-        private int _lastMiniChatCount = -1;
+        private int _lastMiniChatRevision = -1;
 
         // Hidden Treasure Room overlay
         private readonly Text _treasureTitle;
@@ -483,6 +483,12 @@ namespace Qqtang.UnityClient.UI
                 partHash = partHash * 31 + (kv.Key * 1009 + kv.Value);
             foreach (var kv in sim.TankBaseHpByTeam)
                 partHash = partHash * 31 + (kv.Key * 2027 + kv.Value);
+            if (sim.NativeRule == 5)
+            {
+                partHash = partHash * 31 + 5;
+                for (int i = 0; i < sim.Actors.Count; i++)
+                    partHash = partHash * 31 + (int)sim.Actors[i].TreasureScore;
+            }
 
             bool advCleared = !sim.IsOfflineSoloMode && _ctx.Store.GameType == RoomGameType.Adventure && sim.AllBossesDefeated;
             if (advCleared && string.IsNullOrEmpty(bossSpeech))
@@ -531,6 +537,24 @@ namespace Qqtang.UnityClient.UI
                     _hudSb.Append("| 基地HP:");
                     foreach (var kv in sim.TankBaseHpByTeam)
                         _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
+                }
+                if (sim.NativeRule == 5)
+                {
+                    _hudSb.Append("| 夺宝:");
+                    uint seenTeamMask = 0;
+                    for (int i = 0; i < sim.Actors.Count; i++)
+                    {
+                        byte tid = sim.Actors[i].TeamId;
+                        uint bit = 1u << (tid & 31);
+                        if ((seenTeamMask & bit) != 0) continue;
+                        seenTeamMask |= bit;
+                        _hudSb.Append('队').Append(tid).Append('=')
+                              .Append(sim.GetTeamTreasureScore(tid)).Append('/')
+                              .Append(sim.GetTeamTreasureTarget(tid)).Append(' ');
+                    }
+                    var localPlayer = sim.LocalActor;
+                    if (localPlayer != null)
+                        _hudSb.Append("(自:").Append(localPlayer.TreasureScore).Append(") ");
                 }
                 _participantsText.text = _hudSb.ToString();
             }
@@ -608,11 +632,12 @@ namespace Qqtang.UnityClient.UI
                 }
             }
 
-            // 7. Refresh mini chat feed only when message count changes
+            // 7. Refresh mini chat feed only when revision changes (avoids 120-cap stall)
             var chat = _ctx.Store.RoomChat;
-            if (!sim.IsOfflineSoloMode && chat.Count != _lastMiniChatCount)
+            int chatRev = _ctx.Store.RoomChatRevision;
+            if (!sim.IsOfflineSoloMode && chatRev != _lastMiniChatRevision)
             {
-                _lastMiniChatCount = chat.Count;
+                _lastMiniChatRevision = chatRev;
                 UiFactory.ClearChildren(_miniChatFeed);
                 int start = Math.Max(0, chat.Count - 5);
                 for (int i = start; i < chat.Count; i++)

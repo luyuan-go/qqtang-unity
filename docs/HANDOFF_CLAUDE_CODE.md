@@ -12,6 +12,7 @@
 - **Unity 版本**：`7000.0.0a22`（Unity 7.0 Alpha · CoreCLR；`tools/build-unity-client.ps1` 自动识别 `$env:UNITY_EDITOR_EXE`、Unity Hub 或最新 `7000.*` 安装目录）
 - **核心单测**：`dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only` → **35/35 全过**；去掉 `-- --unit-only` 再跑 14 项真服端到端（现编未改动的 `server/`，Go 1.26 由 `GOTOOLCHAIN=auto` 自动切换；编不了时退回 `local-runtime/qqt-server.exe`）→ **49/49 全过**（2026-12-05）
 - **独立客户端编译**：`powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare` → **`Result=Succeeded Errors=0 Warnings=0`**，产物输出至 `local-runtime/build/QqtangDaoistClient.exe`
+- **渲染管线（2026-12-07）**：Unity 7 已移除内置渲染管线；不指定渲染管线资产时，播放器**什么都不画**（连登录界面也没有，窗口看起来“卡住”，Player.log 里是 “No Render Pipeline Asset is assigned, so cameras render nothing”）。无头编译通过不代表能显示，改动渲染相关设置后要实际打开一次客户端。现已加入 `com.unity.render-pipelines.universal` 17.7.0（编辑器自带），`HeadlessBuilder.EnsureUniversalRenderPipeline()` 每次构建前确保 `Assets/Settings/QqtangURP.asset`（前向 Universal Renderer）已设为默认管线。运行时创建的 `SpriteRenderer` / UGUI 在播放器里仍用内置不受光的 `Sprites-Default` / `UI-Default` 材质（URP 的默认 2D 材质只在编辑器内生效）。
 - **本地服务端**：已编译就绪于 `local-runtime/qqt-server.exe` + `local-runtime/server-unity-local.json`（使用 `local-runtime/legacy-client` 匹配 v848 `Commodity.ini`）。测试账号：`1000001 / 123456`、`1000002 / 123456`（初始 5000 积分、99999 糖币、自带 AI/BOSS/单人探险卡）。
 - **美术缓存**：`tools/prepare-art-cache.py` 从配套美术仓 `qqtang-daoist-remake`（自动探测 `$env:QQTANG_DAOIST_ART_DIR` / 同级目录 / GitHub Raw）与原版客户端同步本地缓存资源到 gitignored 的 `client/Assets/StreamingAssets/ArtCache/`（含 987 条精确地图元件几何元数据 `map_elem_meta.txt`、174 帧 4 方向跑步序列帧 `motion_meta.txt`、全套 9-slice 道风与春节 v6 UI 皮肤、18 个战场道具、护体玉罩/云爆/火焰/救援云弧特效），以及 377 张原生 `.map` 文件到 `StreamingAssets/LocalMaps/`。
 
@@ -158,13 +159,16 @@
 - 传输模型（已核实，写新逻辑前先看）：真人房间里对端**只**通过 Type-2 UDP 收到场景事件，且是原样转发、不经服务端过滤或去重；TCP `0x0065` 镜像与 `0x0083` 可靠副本只用于服务端校验/记账/结算（`room_fast_dispatch.go` 对玩法包记账后即返回，`game_event_dispatch.go` 对 `0x0FA7/0x0FA9/0x0FAD` 等只回 ACK），不会再下发给对端。因此请求类消息（`0x0FA8/0x0FAA/0x0FAC`…）所有对端都会收到，非仲裁者必须忽略；同一事件不会经 TCP 再来一遍。先前文档里“耐久模式 TCP 先到会导致 UDP 转发被丢弃”的说法是误读，已更正。
 - 死亡掉落里持有道具的次序：参考实现按道具栏槽位顺序，客户端按固定道具顺序（只影响哪件物品落在哪一格，物品集合与落点集合一致）。
 - **尚未做过真机双开对局验证**：以上为单元测试 + 无头构建 + CoreTests 真服端到端（两个协议会话对现编 `server/`：登录/房间/开局、Type-2 转发与尾包补发、自报死亡结算、击杀仲裁 `0x0FA8 → 0x0FA9` 带掉落、探险多关、竞技 Boss）通过；还没有人工双开 Unity 客户端实际对战，手感需真人对照原版确认。
+- **2026-12-10 复核（Claude Code）**：以上各项这次都没有动，原因分三类。① 没有权威依据：规则 13 / 6 / 4 的完整状态、规则 7 / 8 的受击模型、定时复活的数值、包子铺触发格，参考实现里都没有原版规则对象，补上就等于自创规则。② 属于手感和同步代码：离线 Bot 步序与踢推、墙体二次被炸的倒计时、`0x0FB3` 推箱请求、变身结束的时钟标签；用户明确要求不改任何手感和同步代码。③ 属于单独的平台工程：`StreamingAssets` 读取方式和 WebGL 传输通道，后者还需要服务端配合，而 `server/` 只读。这一轮做的是商业服和战场外观，见 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md)；它们只读显示位置，没有改 `Core/Battle`、`Core/Network`、`Core/Protocol`。
 
 **E. 测试工具（CoreTests，写新的联机逻辑时先用它验证）**
 - `LiveMatchClient`（`client/CoreTests/Program.cs`）按 `QqtangGameApp` 的帧流程驱动一个真实会话：收 Type-2 包并按序号去重 → 收集仲裁者在收包时产生的应答 → 定步 25 ms → 一个 QQTPPP 数据报（含玩法以外事件时附 `0x0065` 镜像）+ 逐条 `0x0083` 可靠副本。两个实例即可对真服务端写双端场景（见第 7b 段击杀仲裁）。
 - 真服段落结束时列出服务端拒收的客户端包（读服务端日志的 `game_event_rejected` / `room_fast_packet_rejected`，输出 `[INFO] The live server refused …`）；目前为 0。击杀仲裁用例断言该段零拒收，并先用一个伪造的非仲裁者 `0x0FA9` 自检扫描器确实能看到拒收。
 
-### P1 附带发现（抢包子 `bun01_8.map` 触发格中心）
-- `bun01_8.map` 的 `ObjectiveCells` 为 `[(1, 2), (9, 10)]`，这是 3×3 包子铺元件 `QQTMapElem8009 / 8010` 的**左上角锚点**；其 `GridAttr = (0, 7967, 0, 7967, 7967, 7967, 0, 7967, 0)` 中 `(0,0)` 角是不可通行的实心格，真正可步入的包子铺中心格是 `(anchorRow + 1, anchorCol + 1)` 即 `(2, 3)` 和 `(10, 11)`。优化抢包子实战手感时可检查 `Rule1BattleSimulation.cs:2207` 与 `BattleArena3DView.cs:1087`，对齐原版包子铺拾取/交付位置。
+### P1 附带发现（抢包子 `bun01_8.map` 触发格中心）—— 已处理
+- `bun01_8.map` 的 `ObjectiveCells` 为 `[(1, 2), (9, 10)]`，这是 3×3 包子铺元件 `QQTMapElem8009 / 8010` 的**左上角锚点**；其 `GridAttr = (0, 7967, 0, 7967, 7967, 7967, 0, 7967, 0)` 中 `(0,0)` 角是不可通行的实心格，真正可步入的包子铺中心格是 `(anchorRow + 1, anchorCol + 1)` 即 `(2, 3)` 和 `(10, 11)`。
+- 现状（2026-12-05 起）：`Rule1BattleSimulation.BunObjective.cs` 的 `ResolveBunTriggerCell` 把锚点解析为 `BunBase.TriggerCell`（锚点可进入就用锚点，否则用 3×3 中心，再否则用 3×3 内第一个可进入格）；拾取/交付判定与 `BattleArena3DView.SyncBunObjective` 的包子标记都用 `TriggerCell`。`CoreTests` 的真实地图浸泡测试逐张检查每张规则 3 地图的两座包子铺都落在可进入且位于锚点 3×3 内的格子上（2026-12-07 加）。
+- 仍未核实：原版到底在包子铺哪一格触发拾取/交付。服务端 `competitive_bun.go` 不校验格子，参考代码里也没有原版规则对象，目前取中心格属推断。
 
 ---
 

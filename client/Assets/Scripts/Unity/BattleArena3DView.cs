@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Qqtang.Core.Battle;
+using Qqtang.Core.State;
 using UnityEngine;
 
 namespace Qqtang.UnityClient
@@ -45,6 +46,11 @@ namespace Qqtang.UnityClient
         private readonly List<OneShotBurstFx> _activeBursts = new List<OneShotBurstFx>();
         private readonly List<RescueArcFx> _activeRescues = new List<RescueArcFx>();
         private readonly List<SparkParticle> _activeSparks = new List<SparkParticle>();
+        private readonly Stack<OneShotBurstFx> _burstPool = new Stack<OneShotBurstFx>(16);
+        private readonly Stack<RescueArcFx> _rescuePool = new Stack<RescueArcFx>(8);
+        private readonly Stack<SparkParticle> _sparkPool = new Stack<SparkParticle>(32);
+        private readonly List<CosmeticStamp> _activeStamps = new List<CosmeticStamp>();
+        private readonly Stack<CosmeticStamp> _stampPool = new Stack<CosmeticStamp>(64);
         private readonly HashSet<int> _prevFlameCells = new HashSet<int>();
         private readonly HashSet<int> _currFlameCells = new HashSet<int>();
 
@@ -69,6 +75,18 @@ namespace Qqtang.UnityClient
         private const long SpriteKindFlame = 7L << 56;
         private const long SpriteKindPickup = 8L << 56;
         private const long SpriteKindBurst = 9L << 56;
+        private const long SpriteKindCosmetic = 10L << 56;
+
+        // Cosmetic trails and entrances are floor decals: above every ground tile (those sort below -2400), below
+        // everything that is Y-sorted (0 and up). They can therefore never cover a bubble, a flame, a block or a player.
+        private const int FloorCosmeticOrder = -2000;
+        /// <summary>Pixels a player travels between two trail stamps.</summary>
+        private const float TrailStepPx = 16f;
+        /// <summary>A longer jump in one frame is a respawn or teleport: the trail restarts there.</summary>
+        private const float TrailJumpPx = 60f;
+
+        private enum CosmeticKind { Footprint, Phantom, Entrance }
+        private static readonly string[] CosmeticArtNames = { "footprint", "phantom", "entrance" };
         private GameObject _localPetVisual;
         private SpriteRenderer _localPetSr;
         private uint _localPetVisualTypeId;
@@ -77,13 +95,17 @@ namespace Qqtang.UnityClient
 
         public bool HasActivePet { get; set; }
         public uint ActivePetTypeId { get; set; }
-        /// <summary>PlayerId → equipped bubble skin item ID for this match (absent or 0 = default bubble).</summary>
-        public Dictionary<ushort, ushort> BubbleSkinByPlayer { get; } = new Dictionary<ushort, ushort>();
+        /// <summary>PlayerId → the cosmetics that player shows this match (absent = default look). Fill it before BuildArena.</summary>
+        public Dictionary<ushort, BattleCosmetics> CosmeticsByPlayer { get; } = new Dictionary<ushort, BattleCosmetics>();
         public float CameraZoom { get; set; } = 1.0f;
 
+        public bool ReduceShake { get; set; }
+
         private Vector3 _boardCenter;
-        private float _shakeTimer;
-        private float _shakeIntensity;
+        private float _shakeTrauma;
+        private float _shakeTimeAccum;
+        private float _shakeMaxOffset = 0.20f;
+        private float _shakeDecayRate = 2.8f;
         private uint _lastSimElapsedMs = uint.MaxValue;
 
         private sealed class CanopyEntry
@@ -112,6 +134,8 @@ namespace Qqtang.UnityClient
             public float CurrPosX, CurrPosY;
             public bool PosInitialized;
             public float WalkCycleTime;
+            public BattleCosmetics Look;
+            public float TrailX, TrailY; // where this player's last trail stamp was left, in pixels
             // Zero-GC nameplate: rebuilt only when the displayed HP / local flag actually changes.
             public int NameplateHp = int.MinValue;
             public int NameplateMaxHp = int.MinValue;
@@ -182,6 +206,16 @@ namespace Qqtang.UnityClient
             public float Duration;
         }
 
+        /// <summary>One fading floor decal of a cosmetic: a footprint, an afterimage puff or an entrance ring.</summary>
+        private sealed class CosmeticStamp
+        {
+            public GameObject Go;
+            public SpriteRenderer Sr;
+            public float Age, Life;
+            public float Scale, Grow; // size at birth in tiles, and the factor it reaches at the end
+            public Color Tint;        // its alpha is the starting alpha
+        }
+
         private sealed class SparkParticle
         {
             public GameObject Go;
@@ -195,8 +229,11 @@ namespace Qqtang.UnityClient
 
         public void TriggerShake(float intensity = 0.14f, float duration = 0.16f)
         {
-            _shakeIntensity = Mathf.Max(_shakeIntensity, intensity);
-            _shakeTimer = Mathf.Max(_shakeTimer, duration);
+            if (ReduceShake) return;
+            float addTrauma = Mathf.Clamp01(intensity / 0.22f);
+            _shakeTrauma = Mathf.Clamp01(Mathf.Max(_shakeTrauma, addTrauma) + addTrauma * 0.25f);
+            _shakeMaxOffset = Mathf.Max(_shakeMaxOffset, Mathf.Clamp(intensity * 1.45f, 0.08f, 0.36f));
+            _shakeDecayRate = duration > 0.02f ? Mathf.Clamp(1.0f / duration, 1.5f, 6.0f) : 3.2f;
         }
 
         public void Initialize(ArtAssetResolver art)
@@ -309,14 +346,14 @@ namespace Qqtang.UnityClient
             return sprite;
         }
 
-        private Sprite CachedFlameSprite(int frameIndex)
+        private Sprite CachedFlameSprite(uint bubbleStyleId, int frameIndex)
         {
             // The resolver tries a 9-frame cycle first and a legacy 4-frame cycle second: 36 covers both.
             int idx = FrameMod(frameIndex, 36);
-            long key = SpriteKindFlame | (long)idx;
+            long key = SpriteKindFlame | ((long)bubbleStyleId << 6) | (long)idx;
             if (!_spriteCache.TryGetValue(key, out Sprite sprite))
             {
-                sprite = _art.GetAnimatedFlameSprite(idx);
+                sprite = _art.GetAnimatedFlameSprite(bubbleStyleId, idx);
                 _spriteCache[key] = sprite;
             }
             return sprite;
@@ -472,6 +509,9 @@ namespace Qqtang.UnityClient
                 vis.PrevPosY = vis.CurrPosY = actor.PosY;
                 vis.PosInitialized = true;
                 _actorVisuals[actor.PlayerId] = vis;
+                // The entrance plays once, inside the round-start countdown during which nobody can act yet.
+                if (vis.Look.Entrance != 0)
+                    SpawnCosmeticStamp(CosmeticKind.Entrance, vis.Look.Entrance, PixelToWorld(actor.PosX, actor.PosY));
             }
 
             PrewarmBattleSprites(sim);
@@ -490,10 +530,15 @@ namespace Qqtang.UnityClient
             for (int i = 0; i < 3; i++)
             {
                 CachedBubbleSprite(0u, i);
-                foreach (ushort skin in BubbleSkinByPlayer.Values)
-                    if (skin != 0) CachedBubbleSprite(skin, i);
+                foreach (BattleCosmetics look in CosmeticsByPlayer.Values)
+                    if (look.Bubble != 0) CachedBubbleSprite(look.Bubble, i);
             }
-            for (int i = 0; i < 36; i++) CachedFlameSprite(i);
+            for (int i = 0; i < 36; i++) CachedFlameSprite(0u, i);
+            foreach (BattleCosmetics look in CosmeticsByPlayer.Values)
+            {
+                if (look.Bubble == 0) continue;
+                for (int i = 0; i < 36; i++) CachedFlameSprite(look.Bubble, i);
+            }
             for (int i = 0; i < 8; i++)
             {
                 CachedShieldSprite(i);
@@ -755,7 +800,10 @@ namespace Qqtang.UnityClient
                 LocalArrow = arrowSr,
                 Nameplate = tm,
                 NameplateShadow = tmShadow,
-                RoleId = actor.RoleId
+                RoleId = actor.RoleId,
+                Look = CosmeticsByPlayer.TryGetValue(actor.PlayerId, out BattleCosmetics look) ? look : default,
+                TrailX = actor.PosX,
+                TrailY = actor.PosY
             };
         }
 
@@ -820,13 +868,17 @@ namespace Qqtang.UnityClient
             _camera.orthographicSize = baseSize / Mathf.Clamp(CameraZoom, 0.72f, 1.38f);
 
             Vector3 pos = new Vector3(_boardCenter.x, _boardCenter.y, -10f);
-            if (_shakeTimer > 0f)
+            if (_shakeTrauma > 0f && !ReduceShake)
             {
-                _shakeTimer -= Time.deltaTime;
-                Vector2 jitter = UnityEngine.Random.insideUnitCircle * _shakeIntensity;
-                pos.x += jitter.x;
-                pos.y += jitter.y;
-                if (_shakeTimer <= 0f) _shakeIntensity = 0f;
+                float udt = Time.unscaledDeltaTime;
+                _shakeTimeAccum += udt;
+                float shake = _shakeTrauma * _shakeTrauma * _shakeMaxOffset;
+                float ox = Mathf.Sin(_shakeTimeAccum * 47.3f) * 0.65f + Mathf.Cos(_shakeTimeAccum * 29.1f) * 0.35f;
+                float oy = Mathf.Cos(_shakeTimeAccum * 41.7f) * 0.65f + Mathf.Sin(_shakeTimeAccum * 23.9f) * 0.35f;
+                pos.x += ox * shake;
+                pos.y += oy * shake;
+                _shakeTrauma = Mathf.Max(0f, _shakeTrauma - _shakeDecayRate * udt);
+                if (_shakeTrauma <= 0f) _shakeMaxOffset = 0.20f;
             }
             _camera.transform.position = pos;
             _camera.transform.rotation = Quaternion.identity;
@@ -1055,6 +1107,33 @@ namespace Qqtang.UnityClient
                 else if (actor.MovementStatus == MovementStatusKind.ForcedSlide) vis.Body.color = new Color(1f, 0.98f, 0.68f, 1f);
                 else vis.Body.color = Color.white;
 
+                // Cosmetic trail: one stamp per TrailStepPx of rendered travel. It reads the drawn position only and
+                // feeds nothing back, so it cannot touch movement or timing. A trapped player floats and leaves none,
+                // and neither does a player under a hide-under tile: a cosmetic must never give a hiding player away.
+                if (vis.Look.Footprint != 0 || vis.Look.Phantom != 0)
+                {
+                    float trailDx = interpX - vis.TrailX, trailDy = interpY - vis.TrailY;
+                    float travelled = trailDx * trailDx + trailDy * trailDy;
+                    if (travelled >= TrailStepPx * TrailStepPx && IsUnderCanopy(actor.CurrentCell))
+                    {
+                        vis.TrailX = interpX;
+                        vis.TrailY = interpY;
+                    }
+                    else if (isTrapped || travelled > TrailJumpPx * TrailJumpPx)
+                    {
+                        vis.TrailX = interpX;
+                        vis.TrailY = interpY;
+                    }
+                    else if (travelled >= TrailStepPx * TrailStepPx)
+                    {
+                        vis.TrailX = interpX;
+                        vis.TrailY = interpY;
+                        Vector3 at = vis.Root.transform.position;
+                        if (vis.Look.Footprint != 0) SpawnCosmeticStamp(CosmeticKind.Footprint, vis.Look.Footprint, at);
+                        if (vis.Look.Phantom != 0) SpawnCosmeticStamp(CosmeticKind.Phantom, vis.Look.Phantom, at);
+                    }
+                }
+
                 // Nameplate text & ordering
                 if (vis.Nameplate != null && (vis.NameplateHp != actor.NativeHitPoints || vis.NameplateMaxHp != actor.MaxNativeHitPoints))
                 {
@@ -1138,8 +1217,8 @@ namespace Qqtang.UnityClient
                 float amp = remainSec < 0.75f ? 0.13f : 0.08f;
                 float pulse = 1.0f + amp * Mathf.Sin(Time.time * freq + b.BombId);
                 bv.Body.transform.localScale = new Vector3(0.96f * pulse, 0.96f / pulse, 1f);
-                BubbleSkinByPlayer.TryGetValue(b.OwnerId, out ushort skin);
-                bv.Body.sprite = CachedBubbleSprite(skin, bubbleFrame + (int)(b.BombId % 3));
+                CosmeticsByPlayer.TryGetValue(b.OwnerId, out BattleCosmetics bombLook);
+                bv.Body.sprite = CachedBubbleSprite(bombLook.Bubble, bubbleFrame + (int)(b.BombId % 3));
 
                 var owner = sim.GetActor(b.OwnerId);
                 bool hasPassive = owner != null && owner.PassiveEffects != Qqtang.Core.Protocol.PassiveFunctionEffectMask.None;
@@ -1197,7 +1276,8 @@ namespace Qqtang.UnityClient
                 var f = sim.Flames[i];
                 var fv = _pooledFlames[i];
                 fv.Root.transform.position = CellCenterWorld(f.Cell.Row, f.Cell.Col);
-                fv.Body.sprite = CachedFlameSprite(flameFrame + i);
+                CosmeticsByPlayer.TryGetValue(f.OwnerId, out BattleCosmetics flameLook);
+                fv.Body.sprite = CachedFlameSprite(flameLook.Bubble, flameFrame + i);
 
                 bool connH = (f.Cell.Col > 0 && _currFlameCells.Contains(f.Cell.Row * _width + f.Cell.Col - 1)) ||
                              (f.Cell.Col + 1 < _width && _currFlameCells.Contains(f.Cell.Row * _width + f.Cell.Col + 1));
@@ -1418,14 +1498,27 @@ namespace Qqtang.UnityClient
         private void SpawnCloudburstFx(Vector3 pos)
         {
             if (_fxRoot == null) return;
-            var go = new GameObject("CloudburstFx");
-            go.transform.SetParent(_fxRoot, false);
-            go.transform.position = pos;
-            go.transform.localScale = Vector3.one * 1.65f;
-            var sr = go.AddComponent<SpriteRenderer>();
-            sr.sprite = _art.GetAnimatedBurstSprite(0);
-            sr.sortingOrder = 9300;
-            _activeBursts.Add(new OneShotBurstFx { Go = go, Sr = sr, Age = 0f, Duration = 0.36f });
+            OneShotBurstFx b;
+            if (_burstPool.Count > 0)
+            {
+                b = _burstPool.Pop();
+                b.Go.SetActive(true);
+            }
+            else
+            {
+                var go = new GameObject("CloudburstFx");
+                go.transform.SetParent(_fxRoot, false);
+                var sr = go.AddComponent<SpriteRenderer>();
+                sr.sortingOrder = 9300;
+                b = new OneShotBurstFx { Go = go, Sr = sr };
+            }
+            b.Go.transform.position = pos;
+            b.Go.transform.localScale = Vector3.one * 1.65f;
+            b.Sr.sprite = CachedBurstSprite(0);
+            b.Sr.color = Color.white;
+            b.Age = 0f;
+            b.Duration = 0.36f;
+            _activeBursts.Add(b);
         }
 
         private void SpawnRescueArcFx(Vector3 pos)
@@ -1435,27 +1528,42 @@ namespace Qqtang.UnityClient
             Sprite hi = _art.GetRescueUpperSprite();
             if (lo == null || hi == null) return;
 
-            var root = new GameObject("RescueArcFx");
-            root.transform.SetParent(_fxRoot, false);
-            root.transform.position = pos;
+            RescueArcFx r;
+            if (_rescuePool.Count > 0)
+            {
+                r = _rescuePool.Pop();
+                r.Root.SetActive(true);
+            }
+            else
+            {
+                var root = new GameObject("RescueArcFx");
+                root.transform.SetParent(_fxRoot, false);
 
-            var upGo = new GameObject("Upper");
-            upGo.transform.SetParent(root.transform, false);
-            upGo.transform.localPosition = new Vector3(0f, 0.65f, 0f);
-            upGo.transform.localScale = Vector3.one * 1.35f;
-            var upSr = upGo.AddComponent<SpriteRenderer>();
-            upSr.sprite = hi;
-            upSr.sortingOrder = 9400;
+                var upGo = new GameObject("Upper");
+                upGo.transform.SetParent(root.transform, false);
+                upGo.transform.localPosition = new Vector3(0f, 0.65f, 0f);
+                upGo.transform.localScale = Vector3.one * 1.35f;
+                var upSr = upGo.AddComponent<SpriteRenderer>();
+                upSr.sortingOrder = 9400;
 
-            var loGo = new GameObject("Lower");
-            loGo.transform.SetParent(root.transform, false);
-            loGo.transform.localPosition = new Vector3(0f, -0.05f, 0f);
-            loGo.transform.localScale = Vector3.one * 1.28f;
-            var loSr = loGo.AddComponent<SpriteRenderer>();
-            loSr.sprite = lo;
-            loSr.sortingOrder = 9400;
+                var loGo = new GameObject("Lower");
+                loGo.transform.SetParent(root.transform, false);
+                loGo.transform.localPosition = new Vector3(0f, -0.05f, 0f);
+                loGo.transform.localScale = Vector3.one * 1.28f;
+                var loSr = loGo.AddComponent<SpriteRenderer>();
+                loSr.sortingOrder = 9400;
 
-            _activeRescues.Add(new RescueArcFx { Root = root, Upper = upSr, Lower = loSr, Age = 0f, Duration = 0.42f });
+                r = new RescueArcFx { Root = root, Upper = upSr, Lower = loSr };
+            }
+            r.Root.transform.position = pos;
+            r.Root.transform.localScale = Vector3.one * 0.95f;
+            r.Upper.sprite = hi;
+            r.Lower.sprite = lo;
+            r.Upper.color = Color.white;
+            r.Lower.color = Color.white;
+            r.Age = 0f;
+            r.Duration = 0.42f;
+            _activeRescues.Add(r);
         }
 
         private void SpawnShatterSparks(Vector3 pos, Color color, int count)
@@ -1464,39 +1572,120 @@ namespace Qqtang.UnityClient
             Sprite glow = _art.GetSoftGlowSprite();
             for (int i = 0; i < count; i++)
             {
-                var go = new GameObject("Spark");
-                go.transform.SetParent(_fxRoot, false);
-                go.transform.position = pos;
+                SparkParticle sp;
+                if (_sparkPool.Count > 0)
+                {
+                    sp = _sparkPool.Pop();
+                    sp.Go.SetActive(true);
+                }
+                else
+                {
+                    var go = new GameObject("Spark");
+                    go.transform.SetParent(_fxRoot, false);
+                    var sr = go.AddComponent<SpriteRenderer>();
+                    sr.sortingOrder = 9350;
+                    sp = new SparkParticle { Go = go, Sr = sr };
+                }
                 float s = UnityEngine.Random.Range(0.22f, 0.42f);
-                go.transform.localScale = Vector3.one * s;
-                var sr = go.AddComponent<SpriteRenderer>();
-                sr.sprite = glow;
-                sr.color = color;
-                sr.sortingOrder = 9350;
+                sp.Go.transform.position = pos;
+                sp.Go.transform.localScale = Vector3.one * s;
+                sp.Sr.sprite = glow;
+                sp.Sr.color = color;
                 float ang = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
                 float spd = UnityEngine.Random.Range(1.4f, 3.6f);
-                _activeSparks.Add(new SparkParticle
-                {
-                    Go = go,
-                    Sr = sr,
-                    Vel = new Vector3(Mathf.Cos(ang) * spd, Mathf.Sin(ang) * spd + 1.2f, 0f),
-                    Age = 0f,
-                    Life = UnityEngine.Random.Range(0.24f, 0.42f),
-                    StartScale = s,
-                    BaseColor = color
-                });
+                sp.Vel = new Vector3(Mathf.Cos(ang) * spd, Mathf.Sin(ang) * spd + 1.2f, 0f);
+                sp.Age = 0f;
+                sp.Life = UnityEngine.Random.Range(0.24f, 0.42f);
+                sp.StartScale = s;
+                sp.BaseColor = color;
+                _activeSparks.Add(sp);
             }
+        }
+
+        private bool IsUnderCanopy(GridCell cell)
+        {
+            for (int i = 0; i < _canopies.Count; i++)
+            {
+                CanopyEntry ce = _canopies[i];
+                if (ce.Renderer != null && cell.Row >= ce.AnchorRow && cell.Row < ce.AnchorRow + ce.FootH &&
+                    cell.Col >= ce.AnchorCol && cell.Col < ce.AnchorCol + ce.FootW)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Leaves one cosmetic decal on the floor under a player standing at playerPos. Its art is
+        /// ArtCache/daoist/skins/&lt;footprint|phantom|entrance&gt;_&lt;itemId&gt;.png; an item without art yet shows a
+        /// soft placeholder in a colour picked from its ID, so every sellable item can be told apart before its art lands.
+        /// </summary>
+        private void SpawnCosmeticStamp(CosmeticKind kind, ushort itemId, Vector3 playerPos)
+        {
+            if (_fxRoot == null) return;
+            CosmeticStamp stamp;
+            if (_stampPool.Count > 0)
+            {
+                stamp = _stampPool.Pop();
+                stamp.Go.SetActive(true);
+            }
+            else
+            {
+                var go = new GameObject("CosmeticStamp");
+                go.transform.SetParent(_fxRoot, false);
+                stamp = new CosmeticStamp { Go = go, Sr = go.AddComponent<SpriteRenderer>() };
+            }
+
+            long key = SpriteKindCosmetic | ((long)kind << 16) | itemId;
+            if (!_spriteCache.TryGetValue(key, out Sprite art))
+            {
+                art = _art.GetCosmeticSprite(CosmeticArtNames[(int)kind], itemId);
+                _spriteCache[key] = art; // null is cached too: no art yet
+            }
+            stamp.Sr.sprite = art != null ? art : kind == CosmeticKind.Entrance ? _art.GetSoftRingSprite() : _art.GetSoftGlowSprite();
+            Color tint = art != null ? Color.white : Color.HSVToRGB(itemId * 0.618034f % 1f, 0.55f, 1f);
+
+            float feetY, alpha;
+            switch (kind)
+            {
+                case CosmeticKind.Footprint: feetY = -0.22f; stamp.Scale = 0.30f; stamp.Grow = 1f; alpha = 0.55f; stamp.Life = 0.70f; break;
+                case CosmeticKind.Phantom: feetY = -0.06f; stamp.Scale = 0.80f; stamp.Grow = 1.25f; alpha = 0.34f; stamp.Life = 0.32f; break;
+                default: feetY = -0.22f; stamp.Scale = 0.70f; stamp.Grow = 3.2f; alpha = 0.90f; stamp.Life = 1.20f; break; // entrance ring
+            }
+            stamp.Age = 0f;
+            stamp.Tint = new Color(tint.r, tint.g, tint.b, alpha);
+            stamp.Sr.color = stamp.Tint;
+            stamp.Sr.sortingOrder = FloorCosmeticOrder + (int)kind;
+            stamp.Go.transform.position = playerPos + new Vector3(0f, feetY, 0f);
+            stamp.Go.transform.localScale = Vector3.one * stamp.Scale;
+            _activeStamps.Add(stamp);
         }
 
         private void StepTransientEffects(float dt)
         {
+            for (int i = _activeStamps.Count - 1; i >= 0; i--)
+            {
+                var stamp = _activeStamps[i];
+                stamp.Age += dt;
+                if (stamp.Age >= stamp.Life)
+                {
+                    stamp.Go.SetActive(false);
+                    _stampPool.Push(stamp);
+                    _activeStamps.RemoveAt(i);
+                    continue;
+                }
+                float t = stamp.Age / stamp.Life;
+                stamp.Go.transform.localScale = Vector3.one * (stamp.Scale * Mathf.Lerp(1f, stamp.Grow, t));
+                stamp.Sr.color = new Color(stamp.Tint.r, stamp.Tint.g, stamp.Tint.b, stamp.Tint.a * (1f - t));
+            }
+
             for (int i = _activeBursts.Count - 1; i >= 0; i--)
             {
                 var b = _activeBursts[i];
                 b.Age += dt;
                 if (b.Age >= b.Duration)
                 {
-                    Destroy(b.Go);
+                    b.Go.SetActive(false);
+                    _burstPool.Push(b);
                     _activeBursts.RemoveAt(i);
                     continue;
                 }
@@ -1512,7 +1701,8 @@ namespace Qqtang.UnityClient
                 r.Age += dt;
                 if (r.Age >= r.Duration)
                 {
-                    Destroy(r.Root);
+                    r.Root.SetActive(false);
+                    _rescuePool.Push(r);
                     _activeRescues.RemoveAt(i);
                     continue;
                 }
@@ -1529,7 +1719,8 @@ namespace Qqtang.UnityClient
                 p.Age += dt;
                 if (p.Age >= p.Life)
                 {
-                    Destroy(p.Go);
+                    p.Go.SetActive(false);
+                    _sparkPool.Push(p);
                     _activeSparks.RemoveAt(i);
                     continue;
                 }
@@ -1718,6 +1909,11 @@ namespace Qqtang.UnityClient
             _activeBursts.Clear();
             _activeRescues.Clear();
             _activeSparks.Clear();
+            _burstPool.Clear();
+            _rescuePool.Clear();
+            _sparkPool.Clear();
+            _activeStamps.Clear();
+            _stampPool.Clear();
             _prevFlameCells.Clear();
             _currFlameCells.Clear();
             _bunOrbs.Clear();

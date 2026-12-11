@@ -3,7 +3,9 @@
   "rootNamespace": "Qqtang.UnityClient.Editor",
   "references": [
     "Qqtang.Core",
-    "Qqtang.Unity"
+    "Qqtang.Unity",
+    "Unity.RenderPipelines.Core.Runtime",
+    "Unity.RenderPipelines.Universal.Runtime"
   ],
   "includePlatforms": [
     "Editor"

@@ -1,0 +1,24 @@
+{
+  "items": [
+    { "sku": "bubble-1189", "item_id": 1189, "price": 120 },
+    { "sku": "bubble-1445", "item_id": 1445, "price": 120 }
+  ],
+  "topups": [
+    { "product_id": "spirit-60", "amount_cents": 600, "spirit": 60 },
+    { "product_id": "spirit-180", "amount_cents": 1800, "spirit": 180 },
+    { "product_id": "spirit-300", "amount_cents": 3000, "spirit": 300 },
+    { "product_id": "spirit-680", "amount_cents": 6800, "spirit": 680 },
+    { "product_id": "spirit-1280", "amount_cents": 12800, "spirit": 1280 },
+    { "product_id": "spirit-3280", "amount_cents": 32800, "spirit": 3280 },
+    { "product_id": "spirit-6480", "amount_cents": 64800, "spirit": 6480 }
+  ],
+  "pass_volumes": [
+    {
+      "volume": 1,
+      "sku": "pass-1-premium",
+      "price": 180,
+      "free": [0, 401, 0, 12002, 0, 231, 0, 13, 0, 256],
+      "premium": [400, 12003, 329, 1008, 12, 330, 1042, 12004, 1006, 414]
+    }
+  ]
+}

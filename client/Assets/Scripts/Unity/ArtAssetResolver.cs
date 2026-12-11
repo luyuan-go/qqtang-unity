@@ -30,6 +30,8 @@ namespace Qqtang.UnityClient
         private readonly Dictionary<string, string> _resolvedSources = new Dictionary<string, string>();
         private readonly Dictionary<int, MapElementMeta> _mapElemMeta = new Dictionary<int, MapElementMeta>();
         private readonly Dictionary<string, int> _motionFrameCounts = new Dictionary<string, int>();
+        private readonly HashSet<string> _missingAssets = new HashSet<string>();
+        private readonly Dictionary<string, bool> _daoistSkinExists = new Dictionary<string, bool>();
         private readonly List<int> _creatureIds = new List<int>();
 
         private Sprite _softShadowSprite;
@@ -256,22 +258,58 @@ namespace Qqtang.UnityClient
         {
             int frame = Math.Abs(frameIndex) % 3;
             string frameKey = $"effects/bubble_f{frame}";
-            if (bubbleStyleId > 0 && HasCachedAsset(frameKey))
-            {
-                // Skins are Daoist-only art (never the original bomb*_stand art) and must match the default frame's
-                // pixel size exactly: sprites are scaled by their longest side, so equal size = equal footprint.
-                string skinKey = $"skins/bubble_{bubbleStyleId}_f{frame}";
-                if (File.Exists(Path.Combine(_cacheRoot, "daoist", "skins", $"bubble_{bubbleStyleId}_f{frame}.png")))
-                {
-                    Texture2D skin = GetTexture(skinKey, Color.clear), standard = GetTexture(frameKey, Color.clear);
-                    if (skin.width == standard.width && skin.height == standard.height)
-                        return GetCenteredSprite(skinKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
-                    Debug.LogWarning($"Bubble skin {skinKey} is {skin.width}x{skin.height}, default frame is {standard.width}x{standard.height}: showing the default bubble.");
-                }
-            }
+            if (bubbleStyleId > 0 && HasCachedAsset(frameKey) && IsSameSizeDaoistSkin($"skins/bubble_{bubbleStyleId}_f{frame}", frameKey))
+                return GetCenteredSprite($"skins/bubble_{bubbleStyleId}_f{frame}", new Color(0.18f, 0.68f, 1f), circleMask: true);
             if (HasCachedAsset(frameKey))
                 return GetCenteredSprite(frameKey, new Color(0.18f, 0.68f, 1f), circleMask: true);
             return GetCenteredSprite("effects/bubble", new Color(0.18f, 0.68f, 1f), circleMask: true);
+        }
+
+        /// <summary>
+        /// True when a skin frame exists as Daoist art (skins never fall back to the original client's art) and has
+        /// exactly the standard frame's pixel size. Sprites are scaled by their longest side, so equal size means
+        /// equal footprint on the board: a skin can change how a bubble or its explosion looks, never how big it reads.
+        /// </summary>
+        private bool IsSameSizeDaoistSkin(string skinKey, string standardKey)
+        {
+            if (!_daoistSkinExists.TryGetValue(skinKey, out bool usable))
+            {
+                usable = File.Exists(Path.Combine(_cacheRoot, "daoist", skinKey.Replace('/', Path.DirectorySeparatorChar) + ".png"));
+                if (usable)
+                {
+                    Texture2D skin = GetTexture(skinKey, Color.clear), standard = GetTexture(standardKey, Color.clear);
+                    usable = skin.width == standard.width && skin.height == standard.height;
+                    if (!usable)
+                        Debug.LogWarning($"Skin {skinKey} is {skin.width}x{skin.height}, default frame is {standard.width}x{standard.height}: showing the default art.");
+                }
+                _daoistSkinExists[skinKey] = usable;
+            }
+            return usable;
+        }
+
+        /// <summary>
+        /// Art of a battle cosmetic that has no default to match (kind is "phantom", "footprint" or "entrance"):
+        /// ArtCache/daoist/skins/&lt;kind&gt;_&lt;itemId&gt;.png, or null when that item has no art yet and the
+        /// battle view draws its tinted placeholder.
+        /// </summary>
+        public Sprite GetCosmeticSprite(string kind, ushort itemId)
+        {
+            string key = $"skins/{kind}_{itemId}";
+            if (!_daoistSkinExists.TryGetValue(key, out bool present))
+            {
+                present = File.Exists(Path.Combine(_cacheRoot, "daoist", "skins", $"{kind}_{itemId}.png"));
+                _daoistSkinExists[key] = present;
+            }
+            return present ? GetCenteredSprite(key, Color.white) : null;
+        }
+
+        /// <summary>The explosion of a bubble skin: skins/flame_&lt;skinId&gt;_f0..f8 when the skin brings its own, else the default flame.</summary>
+        public Sprite GetAnimatedFlameSprite(uint bubbleStyleId, int frameIndex)
+        {
+            int frame = Math.Abs(frameIndex) % 9;
+            if (bubbleStyleId > 0 && HasCachedAsset($"effects/flame_f{frame}") && IsSameSizeDaoistSkin($"skins/flame_{bubbleStyleId}_f{frame}", $"effects/flame_f{frame}"))
+                return GetCenteredSprite($"skins/flame_{bubbleStyleId}_f{frame}", new Color(1f, 0.65f, 0.18f), circleMask: true);
+            return GetAnimatedFlameSprite(frameIndex);
         }
 
         public Sprite GetAnimatedFlameSprite(int frameIndex)
@@ -468,35 +506,42 @@ namespace Qqtang.UnityClient
         public bool HasCachedAsset(string key)
         {
             if (_textures.ContainsKey(key)) return true;
+            if (_missingAssets.Contains(key)) return false;
             string rel = key.Replace('/', Path.DirectorySeparatorChar) + ".png";
-            return File.Exists(Path.Combine(_cacheRoot, "daoist", rel)) ||
-                   File.Exists(Path.Combine(_cacheRoot, "original", rel));
+            bool exists = File.Exists(Path.Combine(_cacheRoot, "daoist", rel)) ||
+                          File.Exists(Path.Combine(_cacheRoot, "original", rel));
+            if (!exists) _missingAssets.Add(key);
+            return exists;
         }
 
         public Texture2D GetTexture(string key, Color fallbackColor, bool circleMask = false)
         {
             if (_textures.TryGetValue(key, out var cached)) return cached;
 
-            string daoistPath = Path.Combine(_cacheRoot, "daoist", key.Replace('/', Path.DirectorySeparatorChar) + ".png");
-            if (TryLoadPng(daoistPath, out var tex))
+            if (!_missingAssets.Contains(key))
             {
-                _textures[key] = tex;
-                _resolvedSources[key] = "daoist";
-                return tex;
+                string daoistPath = Path.Combine(_cacheRoot, "daoist", key.Replace('/', Path.DirectorySeparatorChar) + ".png");
+                if (TryLoadPng(daoistPath, out var tex))
+                {
+                    _textures[key] = tex;
+                    _resolvedSources[key] = "daoist";
+                    return tex;
+                }
+
+                string origPath = Path.Combine(_cacheRoot, "original", key.Replace('/', Path.DirectorySeparatorChar) + ".png");
+                if (TryLoadPng(origPath, out tex))
+                {
+                    _textures[key] = tex;
+                    _resolvedSources[key] = "original";
+                    return tex;
+                }
+                _missingAssets.Add(key);
             }
 
-            string origPath = Path.Combine(_cacheRoot, "original", key.Replace('/', Path.DirectorySeparatorChar) + ".png");
-            if (TryLoadPng(origPath, out tex))
-            {
-                _textures[key] = tex;
-                _resolvedSources[key] = "original";
-                return tex;
-            }
-
-            tex = CreateProceduralTexture(fallbackColor, circleMask);
-            _textures[key] = tex;
+            var procTex = CreateProceduralTexture(fallbackColor, circleMask);
+            _textures[key] = procTex;
             _resolvedSources[key] = "procedural";
-            return tex;
+            return procTex;
         }
 
         public Sprite GetSprite(string key, Color fallbackColor, bool circleMask = false) =>

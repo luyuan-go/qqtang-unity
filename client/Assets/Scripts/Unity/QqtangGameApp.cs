@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using Qqtang.Core.Battle;
+using Qqtang.Core.Commerce;
 using Qqtang.Core.Network;
 using Qqtang.Core.Protocol;
 using Qqtang.Core.State;
@@ -43,6 +44,9 @@ namespace Qqtang.UnityClient
         private AudioPlayer _audio;
         private BattleArena3DView _arenaView;
         private Rule1BattleSimulation _sim;
+        // Shop, 灵石 wallet and pass (docs/COMMERCE_SERVICE.md). A release build points this at its own HTTPS address.
+        private const string DefaultCommerceUrl = "http://127.0.0.1:18200";
+        private CommerceClient _commerce;
 
         private Dictionary<uint, MapElementDef> _mapElements;
         private Dictionary<uint, string> _mapFileById;
@@ -107,6 +111,8 @@ namespace Qqtang.UnityClient
             _session = new QqtangSessionClient();
             _store = new ClientStateStore();
             _catalogs = new StaticCatalogs();
+            _commerce = new CommerceClient(new CommerceHttpTransport(), PlayerPrefs.GetString("qqt_commerce_url", DefaultCommerceUrl));
+            ClassicDisplay = PlayerPrefs.GetInt("qqt_classic_display", 0) != 0;
             _art = new ArtAssetResolver();
             _audio = gameObject.AddComponent<AudioPlayer>();
             _arenaView = gameObject.AddComponent<BattleArena3DView>();
@@ -249,6 +255,7 @@ namespace Qqtang.UnityClient
                 PlaySettlementAudio(over, _store.PlayerId);
                 SetScreen(ClientScreenState.Settlement);
                 _battleView.ShowSettlement(over, isOfflineSolo: false);
+                RequestCommerceRefresh(); // the settled match moved the pass forward
             };
             _store.OnBattleGameEventReceived += ev =>
             {
@@ -358,6 +365,7 @@ namespace Qqtang.UnityClient
             if (!_isOfflineSolo && _screen != ClientScreenState.Login && !_session.IsConnected)
             {
                 CloseBattleTraffic();
+                _commerce.SignOut();
                 _store.ResetAll();
                 _sim = null;
                 SetScreen(ClientScreenState.Login);
@@ -564,17 +572,25 @@ namespace Qqtang.UnityClient
         }
 
         /// <summary>
-        /// Bubble skin per player for this match: the local player from the live inventory (fresh after an in-room
-        /// change), everyone else from the room snapshot the server sent. Offline bots keep the default bubble.
+        /// Cosmetics per player for this match (bubble skin, afterimage, footprints, entrance): the local player
+        /// from the live inventory (fresh after an in-room change) plus their running try-ons, everyone else from
+        /// the room snapshot the server sent. Offline bots keep the default look, and so does everyone under
+        /// 「经典显示」.
         /// </summary>
-        private void AssignBubbleSkins(List<PlayerGameInfoData> players)
+        private void AssignBattleCosmetics(List<PlayerGameInfoData> players)
         {
-            _arenaView.BubbleSkinByPlayer.Clear();
+            _arenaView.CosmeticsByPlayer.Clear();
+            if (ClassicDisplay) return;
             foreach (var p in players)
             {
-                List<ItemInfoData> items = p.PlayerId == _sim.LocalPlayerId ? _store.Inventory
+                bool local = p.PlayerId == _sim.LocalPlayerId;
+                List<ItemInfoData> items = local ? _store.Inventory
                     : _isOfflineSolo ? null : _store.RoomMembers.Find(m => m.PlayerId == p.PlayerId)?.Items;
-                if (items != null) _arenaView.BubbleSkinByPlayer[p.PlayerId] = _catalogs.EquippedBubbleSkin(items, p.RoleId);
+                if (items == null) continue;
+                BattleCosmetics worn = _catalogs.EquippedBattleCosmetics(items, p.RoleId);
+                if (local && _store.CommerceMe != null)
+                    worn = _catalogs.WithTryOns(worn, _store.CommerceMe.TryOns, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                _arenaView.CosmeticsByPlayer[p.PlayerId] = worn;
             }
         }
 
@@ -675,7 +691,7 @@ namespace Qqtang.UnityClient
             foreach (var m in _store.RoomMembers)
                 _sim.RegisterParticipantUin(m.Uin, m.PlayerId);
 
-            AssignBubbleSkins(begin.Players);
+            AssignBattleCosmetics(begin.Players);
             _arenaView.BuildArena(_sim);
             SetScreen(ClientScreenState.Battle);
             ShowToast($"对局开始！地图: {_catalogs.GetMapName((ushort)begin.MapId)}");
@@ -729,7 +745,7 @@ namespace Qqtang.UnityClient
             ResetBattleInputAndTraffic();
             _battleTrafficClosed = true;
 
-            AssignBubbleSkins(begin.Players);
+            AssignBattleCosmetics(begin.Players);
             _arenaView.BuildArena(_sim);
             SetScreen(ClientScreenState.Battle);
             string modeName;
@@ -914,6 +930,8 @@ namespace Qqtang.UnityClient
                 RequestRefreshPets();
                 RequestRefreshSocial();
                 _ = _session.CheckConfigFilesAsync();
+                if (_commerce.Uin != uin) _commerce.SignOut(); // a shop session left over from another account
+                _ = StartCommerceAsync();
             }
             catch (Exception ex)
             {
@@ -927,6 +945,7 @@ namespace Qqtang.UnityClient
             {
                 if (_store.InRoom) await _session.LeaveRoomAsync(_store.RoomId);
                 await _session.LogoutAsync();
+                _commerce.SignOut();
                 _store.ResetAll();
                 SetScreen(ClientScreenState.Login);
                 _loginView.SetStatus("已安全注销。");
@@ -1175,11 +1194,23 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 await _session.SetItemStatusAsync(itemId, newStatus, _session.RoleId);
-                if (newStatus == 1 && _catalogs.GetItemCategory(itemId) == "bomb")
+                if (newStatus == 1)
                 {
-                    // The server keeps one item per role slot (player_loadouts ON CONFLICT): the old bubble skin comes off.
-                    ushort previous = _catalogs.EquippedBubbleSkin(_store.Inventory, _session.RoleId);
-                    if (previous != 0 && previous != itemId) _store.SetInventoryItemStatusLocal(previous, 0, 0);
+                    // Server keeps one item per (uin, role_id, slot) via player_loadouts ON CONFLICT:
+                    // clear any prior local item sharing the same slot on this role.
+                    string targetSlot = _catalogs.GetEquipmentSlot(itemId);
+                    if (!string.IsNullOrEmpty(targetSlot))
+                    {
+                        for (int i = _store.Inventory.Count - 1; i >= 0; i--)
+                        {
+                            var other = _store.Inventory[i];
+                            if (other.Status == 1 && other.RoleId == _session.RoleId && other.ItemId != itemId &&
+                                _catalogs.GetEquipmentSlot(other.ItemId) == targetSlot)
+                            {
+                                _store.SetInventoryItemStatusLocal(other.ItemId, 0, 0);
+                            }
+                        }
+                    }
                 }
                 _store.SetInventoryItemStatusLocal(itemId, newStatus, _session.RoleId);
                 ShowToast(newStatus == 1 ? "道具已装备/启用" : "道具已卸下");
@@ -1641,6 +1672,189 @@ namespace Qqtang.UnityClient
                 _store.ActiveTreasureRoom = null;
                 _battleView.HideTreasureRoom();
             });
+        }
+
+        // --- Commerce: shop, 灵石 wallet, gifts, pass and try-ons. The views read ClientStateStore.CommerceCatalog,
+        // CommerceMe and CommercePass, which stay null (shop hidden) while the commerce service is not reachable.
+
+        /// <summary>「经典显示」: everyone shows the default look in battle, with no skins, trails or entrances. Applies from the next match.</summary>
+        public bool ClassicDisplay { get; private set; }
+
+        public void SetClassicDisplay(bool on)
+        {
+            ClassicDisplay = on;
+            PlayerPrefs.SetInt("qqt_classic_display", on ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+
+        /// <summary>
+        /// Shows one rewarded video and reports whether the player watched it to the end. A mini-game platform
+        /// layer sets it while a video is loaded and clears it otherwise; while it is null the ad entry stays hidden.
+        /// </summary>
+        public Func<Task<bool>> ShowRewardedAd { get; set; }
+
+        /// <summary>The ad try-on entry may be shown only while this is true: ads are switched on, a video is loaded and this week's count is not used up.</summary>
+        public bool CanShowRewardedAd => ShowRewardedAd != null && _store.CommerceCatalog != null && _store.CommerceCatalog.AdsEnabled &&
+                                         _store.CommerceMe != null && _store.CommerceMe.AdsLeftThisWeek > 0;
+
+        /// <summary>The payment provider this build pays through: "dev" for local tests; a platform layer sets its own.</summary>
+        public string PaymentProvider { get; set; } = "dev";
+
+        /// <summary>
+        /// Pays a top-up order in the platform's payment SDK and reports whether the player completed it.
+        /// The platform layer sets it together with <see cref="PaymentProvider"/>; "dev" needs none.
+        /// </summary>
+        public Func<CommerceOrder, Task<bool>> PayOrder { get; set; }
+
+        /// <summary>
+        /// Platform sign-in (WeChat, Douyin, Steam, ...). The commerce service checks the platform credential, owns
+        /// the game account behind it and returns a one-time game password, which then logs in to the game server.
+        /// </summary>
+        public async void RequestPlatformLogin(string provider, string credential, string host, int port, byte roleId)
+        {
+            _loginView.SetStatus("正在登录 ...", busy: true);
+            try
+            {
+                CommerceSession session = await _commerce.LoginAsync(provider, credential);
+                RequestLogin(host, port, session.Uin, session.GamePassword, roleId);
+            }
+            catch (CommerceException ex)
+            {
+                _loginView.SetStatus($"登录失败: {(ex.Kind == CommerceException.Network ? "连不上登录服务" : ex.Message)}", busy: false);
+            }
+        }
+
+        /// <summary>Reloads the wallet, owned items and pass. Call it when the shop or the pass page opens.</summary>
+        public async void RequestCommerceRefresh()
+        {
+            if (_store.CommerceCatalog == null) return; // no commerce service behind this login
+            await RunCommerceAsync(RefreshCommerceAsync, silent: true);
+        }
+
+        /// <summary>Buys 灵石 with real money: productId is a CommerceCatalog.TopUps entry.</summary>
+        public async void RequestTopUp(string productId)
+        {
+            if (_store.CommerceCatalog == null) return;
+            await RunCommerceAsync(async () =>
+            {
+                if (!_store.CommerceCatalog.PaymentProviders.Contains(PaymentProvider))
+                {
+                    ShowToast("该平台暂未开放充值");
+                    return;
+                }
+                CommerceOrder order = await _commerce.CreateOrderAsync(productId, PaymentProvider);
+                if (PaymentProvider == "dev") order = await _commerce.DevPayOrderAsync(order.Id);
+                else if (PayOrder == null || !await PayOrder(order))
+                {
+                    ShowToast("支付未完成");
+                    return;
+                }
+                // The provider reports the payment to the service on its own; wait for that to land.
+                uint uin = _commerce.Uin;
+                for (int attempt = 0; attempt < 10 && order.State != "paid"; attempt++)
+                {
+                    await Awaitable.WaitForSecondsAsync(1f); // Task.Delay needs a timer thread, which a WebGL mini-game lacks
+                    if (_commerce.Uin != uin) return;        // logged out or switched account while waiting
+                    order = await _commerce.GetOrderAsync(order.Id);
+                }
+                await RefreshCommerceAsync();
+                ShowToast(order.State == "paid" ? $"充值成功，到账 {order.Spirit} 灵石" : "支付处理中，到账后会自动显示");
+            });
+        }
+
+        /// <summary>Buys a CommerceCatalog SKU with 灵石: a cosmetic or a pass volume's premium track. A non-zero recipientUin gifts a cosmetic.</summary>
+        public async void RequestCommercePurchase(string sku, uint recipientUin = 0)
+        {
+            if (_store.CommerceCatalog == null) return;
+            await RunCommerceAsync(async () =>
+            {
+                // One request id per click: if the answer is lost the client asks again with the same id, so the player pays once.
+                CommercePurchase bought = await _commerce.PurchaseAsync(CommerceClient.NewRequestId(), sku, recipientUin);
+                ShowToast(recipientUin == 0 ? $"购买成功！剩余灵石 {bought.Balance}" : $"已赠送给 {recipientUin}！剩余灵石 {bought.Balance}");
+                await RefreshUntilDeliveredAsync();
+            });
+        }
+
+        /// <summary>Claims every reward reached in a pass volume, on both tracks.</summary>
+        public async void RequestPassClaim(int volume)
+        {
+            if (_store.CommerceCatalog == null) return;
+            await RunCommerceAsync(async () =>
+            {
+                _store.ApplyCommercePass(await _commerce.ClaimPassAsync(volume));
+                ShowToast("奖励已领取");
+                await RefreshUntilDeliveredAsync();
+            });
+        }
+
+        /// <summary>Plays a rewarded video, then lets the player see a shop cosmetic on their own screen for an hour.</summary>
+        public async void RequestAdTryOn(ushort itemId)
+        {
+            if (!CanShowRewardedAd) return;
+            await RunCommerceAsync(async () =>
+            {
+                if (!await ShowRewardedAd()) return; // closed early: no reward, and nothing is counted
+                await _commerce.RewardAdAsync(CommerceClient.NewRequestId(), itemId);
+                await RefreshCommerceAsync();
+                ShowToast($"试穿 1 小时：{_catalogs.GetItemName(itemId)}（仅自己可见）");
+            });
+        }
+
+        // Runs after a game login. When no commerce service answers, the catalog stays null and the shop stays hidden.
+        private Task StartCommerceAsync() => RunCommerceAsync(async () =>
+        {
+            _store.ApplyCommerceCatalog(await _commerce.GetCatalogAsync());
+            await RefreshCommerceAsync();
+        }, silent: true);
+
+        private async Task RefreshCommerceAsync()
+        {
+            _store.ApplyCommerceMe(await _commerce.GetMeAsync());
+            _store.ApplyCommercePass(await _commerce.GetPassAsync());
+        }
+
+        // A bought or claimed item reaches the game inventory a second or two later. ApplyCommerceMe then adds
+        // it to the local inventory; one that takes longer appears on a later refresh.
+        private async Task RefreshUntilDeliveredAsync()
+        {
+            uint uin = _commerce.Uin;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                await RefreshCommerceAsync();
+                if (_store.CommerceMe.Items.TrueForAll(item => item.Delivered)) return;
+                await Awaitable.WaitForSecondsAsync(1f);
+                if (_commerce.Uin != uin) return; // logged out or switched account while waiting
+            }
+        }
+
+        private async Task RunCommerceAsync(Func<Task> action, bool silent = false)
+        {
+            if (!_store.IsLoggedIn) return;
+            try
+            {
+                // A commerce session lasts 12 hours. The local test sign-in (by UIN) is simply repeated here; a
+                // production service refuses it, and the player signs in again through the platform.
+                if (!_commerce.SignedIn) await _commerce.LoginAsync("dev", _store.Uin.ToString());
+                await action();
+            }
+            catch (CommerceException ex)
+            {
+                if (!silent && _store.IsLoggedIn) ShowToast(CommerceErrorText(ex)); // after a logout there is nobody to tell
+            }
+        }
+
+        private string CommerceErrorText(CommerceException ex)
+        {
+            if (ex.Kind == CommerceException.Network) return "商城暂时连不上，请稍后再试";
+            if (!_commerce.SignedIn) return "商城登录已过期，请重新登录";
+            switch (ex.Kind)
+            {
+                case "insufficient_funds": return "灵石不足";
+                case "already_owned": return "已经拥有了";
+                case "limit_reached": return "本周次数已用完（赠礼还需账号满 7 天）";
+                case "disabled": return "暂未开放";
+                default: return $"操作失败：{ex.Message}";
+            }
         }
 
         private async Task RunSafeAsync(Func<Task> action, bool silent = false)

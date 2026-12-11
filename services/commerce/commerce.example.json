@@ -1,0 +1,11 @@
+{
+  "environment": "development",
+  "listen_address": "127.0.0.1:18200",
+  "database_url": "postgres://commerce:commerce@127.0.0.1:5432/commerce?sslmode=disable",
+  "token_secret": "replace-with-at-least-32-random-bytes",
+  "catalog_path": "catalog.example.json",
+  "ads_enabled": false,
+  "sync_workers": 2,
+  "gm": { "base_url": "http://127.0.0.1:18100", "username": "", "password": "" },
+  "dev_payment_secret": "local-dev-only"
+}

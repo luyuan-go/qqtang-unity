@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Qqtang.Core.Battle;
+using Qqtang.Core.Commerce;
 using Qqtang.Core.Network;
 using Qqtang.Core.Protocol;
 using Qqtang.Core.State;
@@ -31,10 +32,14 @@ namespace Qqtang.Core.Tests
                 NativeParityTests.RunAll(Pass);
                 TestAuthenticBattleItemsAndTransformations();
                 TestOfflineSoloAiAndBossMechanics();
+                TestOfflineBotDefeatCleanupAndChainAi();
                 TestPhase5NativeModesAndCodecs();
                 TestPhase6ArbitratorObjectivesAndBossAi();
                 TestStaticCatalogs();
                 TestBubbleSkinResolution();
+                TestBattleCosmeticsAndTryOns();
+                await TestCommerceClientAsync();
+                TestCommerceStateMerge();
                 TestRealMapFileIfPresent();
                 RealMapSoakTests.Run(
                     Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..")), "client", "Assets", "StreamingAssets", "LocalMaps"),
@@ -583,6 +588,86 @@ namespace Qqtang.Core.Tests
             Pass("Offline Solo AI Bot + PVE Boss (0x138A/0x10F4) + Bun Objective (0x0FB7/0x0FB9)");
         }
 
+        private static void TestOfflineBotDefeatCleanupAndChainAi()
+        {
+            // 1. TimedRespawn offline rule 4: bot needle self-rescue + bot finishing contact invokes MarkActorDefeated
+            var map = MapDataLoader.BuildFallbackArena(201);
+            map.NativeRule = 4; // TimedRespawn (Duel)
+            var begin = new GameBeginData
+            {
+                GameId = 101, MapId = 201, SpawnSeed = 321, ItemSeed = 654,
+                ArbitratorPlayerId = 1, GameTimeMs = 180_000,
+                Players = new List<PlayerGameInfoData>
+                {
+                    new PlayerGameInfoData { PlayerId = 1, RoleId = 1, TeamId = 1 },
+                    new PlayerGameInfoData { PlayerId = 2, RoleId = 2, TeamId = 2 }
+                }
+            };
+            var sim = new Rule1BattleSimulation { IsOfflineSoloMode = true };
+            sim.Initialize(begin, map, 1, false);
+            sim.Step(3000, BattleDirection.None, false); // Start round clock
+
+            var p1 = sim.GetActor(1);
+            var bot2 = sim.GetActor(2);
+            Assert(sim.Lifecycle == BattleLifecycleKind.TimedRespawn, "NativeRule 4 must configure TimedRespawn");
+
+            // Bot 2 trapped on open cell (0,0) with Needle should self-rescue after >= 650 ms
+            bot2.State = ActorLifeState.Trapped;
+            bot2.TrappedElapsedMs = 0;
+            bot2.GrantHeldAction(63, 1);
+            bot2.PosX = 20;
+            bot2.PosY = 20;
+            for (int i = 0; i < 30 && bot2.State == ActorLifeState.Trapped; i++)
+                sim.Step(50, BattleDirection.None, false);
+            Assert(bot2.State == ActorLifeState.Active && bot2.NeedleCount == 0,
+                $"Trapped offline bot should consume Needle and self-rescue (state={bot2.State}, needles={bot2.NeedleCount})");
+
+            // Active bot2 crossing cell boundary onto trapped local player P1 must run MarkActorDefeated
+            p1.State = ActorLifeState.Trapped;
+            p1.TrappedElapsedMs = 0;
+            p1.TreasureScore = 5;
+            p1.GrantHeldAction(41, 1);
+            p1.PosX = 60;
+            p1.PosY = 20;
+            for (int i = 0; i < 16 && p1.State == ActorLifeState.Trapped; i++)
+            {
+                sim.StepOfflineBot(2, 25, BattleDirection.Right, false);
+                sim.Step(25, BattleDirection.None, false);
+            }
+            Assert(p1.State == ActorLifeState.Dead && p1.RespawnAtMs > sim.ElapsedMs && p1.TreasureScore == 0 && p1.TrapCount == 0,
+                $"Bot finishing kill must call MarkActorDefeated (state={p1.State}, respawn={p1.RespawnAtMs}, score={p1.TreasureScore})");
+
+            // 2. Bot trapped with 0 needles expires oxygen and calls MarkActorDefeated (RespawnAtMs > 0)
+            bot2.State = ActorLifeState.Trapped;
+            bot2.TrappedElapsedMs = bot2.OxygenMs - 25;
+            bot2.NeedleCount = 0;
+            bot2.TreasureScore = 7;
+            sim.Step(50, BattleDirection.None, false);
+            Assert(bot2.State == ActorLifeState.Dead && bot2.RespawnAtMs > sim.ElapsedMs && bot2.TreasureScore == 0,
+                $"Bot oxygen death must call MarkActorDefeated (state={bot2.State}, respawn={bot2.RespawnAtMs}, score={bot2.TreasureScore})");
+
+            // 3. Bomb-stopped blast ray + chain-aware danger avoidance in LocalBattleAiBot (reusable scratch grids)
+            var arena = MapDataLoader.BuildFallbackArena(201);
+            for (int r = 1; r < arena.Height - 1; r++)
+                for (int c = 1; c < arena.Width - 1; c++)
+                    if (arena.GetCell(r, c).Collision == CellCollision.Breakable)
+                        arena.Cells[r * arena.Width + c].ClearToOpenGround();
+            var chainSim = new Rule1BattleSimulation { IsOfflineSoloMode = true };
+            chainSim.Initialize(begin, arena, 1, false);
+            chainSim.Step(3000, BattleDirection.None, false);
+            var cb = chainSim.GetActor(2);
+            // Even row 4 has no solid pillars: (4,4) is open, (3,4)/(5,4) are open, (4,5) is still inside bomb (4,3) power=2.
+            cb.PosX = 4 * 40 + 20;
+            cb.PosY = 4 * 40 + 20;
+            chainSim.Bombs.Add(new ActiveBomb { BombId = 9001, OwnerId = 1, Cell = new GridCell(4, 2), Power = 1, PlacedAtMs = chainSim.ElapsedMs, ExplodeAtMs = chainSim.ElapsedMs + 200 });
+            chainSim.Bombs.Add(new ActiveBomb { BombId = 9002, OwnerId = 1, Cell = new GridCell(4, 3), Power = 2, PlacedAtMs = chainSim.ElapsedMs, ExplodeAtMs = chainSim.ElapsedMs + 3000 });
+            var ai = new LocalBattleAiBot(2, 99);
+            var (escDir, placeBomb) = ai.Decide(chainSim);
+            Assert(!placeBomb && (escDir == BattleDirection.Up || escDir == BattleDirection.Down),
+                $"AI standing in bomb (4,3) power=2 blast at (4,4) must dodge perpendicular, got {escDir}");
+            Pass("Offline Bot Needle Self-Rescue + MarkActorDefeated Cleanup + Chain-Bomb AI Evasion");
+        }
+
         private static void TestPhase5NativeModesAndCodecs()
         {
             // 1. Machine World (0x10EF / 0x10F0..0x10F3 / 0x115D) & Box (0x115E..0x1168 / 0x0FBE) & Prop Cancel/Trigger (0x10F5..0x10F7) & DispatchItem (0x0FAE)
@@ -838,6 +923,9 @@ namespace Qqtang.Core.Tests
             int roomChatRevision = chatStore.RoomChatRevision;
             chatStore.ApplyEnterRoom(new EnterRoomResponseData { ResultId = 0, RoomId = 2, MapId = 201, GameType = RoomGameType.CompetitiveNoItem }, "Test");
             Assert(chatStore.RoomChatRevision == roomChatRevision + 1, "entering a room must advance the room chat revision");
+            int kinRevBefore = chatStore.KinChatRevision;
+            chatStore.ClearKin();
+            Assert(chatStore.KinChatRevision == kinRevBefore + 1, "clearing kin state must advance kin chat revision");
             Pass($"StaticCatalogs (maps={catalogs.Maps.Count}, pve={catalogs.AdventureMaps.Count}, items={catalogs.ItemsById.Count}, recipes={catalogs.CombineRecipes.Count}, pets={catalogs.PetsByTypeId.Count}, shop={catalogs.ShopCommodities.Count})");
         }
 
@@ -853,7 +941,186 @@ namespace Qqtang.Core.Tests
             Assert(catalogs.EquippedBubbleSkin(new List<ItemInfoData> { Item(1189, 2, 0) }, 2) == 0, "a collection-cabinet (status 2) skin is not worn");
             Assert(catalogs.EquippedBubbleSkin(new List<ItemInfoData> { Item(1189, 1, 2, 0) }, 2) == 0, "a zero-quantity row is not owned");
             Assert(catalogs.EquippedBubbleSkin(new List<ItemInfoData> { Item(9021, 1, 2) }, 2) == 0, "only bubble items are skins");
+            Assert(catalogs.GetEquipmentSlot(1189) == "bubble", "bubble skin must resolve to bubble loadout slot");
+            Assert(catalogs.GetEquipmentSlot(199) == "platform_effect", "platform effect 199 must resolve to platform_effect slot");
+            Assert(catalogs.GetEquipmentSlot(9021) == null, "ring item 9021 should not claim a role loadout slot");
             Pass("Bubble skin resolution (worn + role + category)");
+        }
+
+        /// <summary>Battle cosmetics follow the same rule as bubble skins, and a try-on covers a slot only until it expires.</summary>
+        private static void TestBattleCosmeticsAndTryOns()
+        {
+            var catalogs = new StaticCatalogs(); // built-in seed: 1189 is a bubble skin
+            catalogs.ItemsById[7001] = new ItemCatalogEntry { Id = 7001, Category = "huanying" };
+            catalogs.ItemsById[7002] = new ItemCatalogEntry { Id = 7002, Category = "footprint" };
+            catalogs.ItemsById[7003] = new ItemCatalogEntry { Id = 7003, Category = "enter" };
+            catalogs.ItemsById[7004] = new ItemCatalogEntry { Id = 7004, Category = "footprint" };
+            ItemInfoData Worn(ushort id, byte role) => new ItemInfoData { ItemId = id, Quantity = 1, Status = 1, RoleId = role };
+            var items = new List<ItemInfoData> { Worn(1189, 2), Worn(7001, 2), Worn(7002, 2), Worn(7003, 1) };
+
+            BattleCosmetics worn = catalogs.EquippedBattleCosmetics(items, 2);
+            Assert(worn.Bubble == 1189 && worn.Phantom == 7001 && worn.Footprint == 7002, "cosmetics worn on the played role must show");
+            Assert(worn.Entrance == 0, "an entrance worn on another role must not show");
+            BattleCosmetics none = catalogs.EquippedBattleCosmetics(new List<ItemInfoData>(), 2);
+            Assert(none.Bubble == 0 && none.Phantom == 0 && none.Footprint == 0 && none.Entrance == 0, "nothing worn = default look");
+
+            var tryOns = new List<CommerceTryOn>
+            {
+                new CommerceTryOn { ItemId = 7003, ExpiresAtUnix = 100 },  // expired
+                new CommerceTryOn { ItemId = 7004, ExpiresAtUnix = 2000 }, // running: covers the worn footprint
+            };
+            BattleCosmetics tried = catalogs.WithTryOns(worn, tryOns, nowUnix: 1000);
+            Assert(tried.Footprint == 7004 && tried.Entrance == 0, "only a running try-on may replace a slot");
+            Assert(tried.Bubble == 1189 && tried.Phantom == 7001, "a try-on must leave the other slots alone");
+            Pass("Battle cosmetics (worn per role) + try-on overlay");
+        }
+
+        private sealed class FakeCommerceTransport : ICommerceTransport
+        {
+            public readonly Queue<CommerceHttpResult> Answers = new Queue<CommerceHttpResult>();
+            public readonly List<(string method, string url, string body, string token)> Sent = new List<(string, string, string, string)>();
+
+            /// <summary>When set, the next request waits for this answer instead of taking one from the queue.</summary>
+            public TaskCompletionSource<CommerceHttpResult> Held;
+
+            public void Answer(int status, string body) => Answers.Enqueue(new CommerceHttpResult { Status = status, Body = body });
+
+            public Task<CommerceHttpResult> SendAsync(string method, string url, string jsonBody, string bearerToken)
+            {
+                Sent.Add((method, url, jsonBody, bearerToken));
+                if (Held == null) return Task.FromResult(Answers.Dequeue());
+                Task<CommerceHttpResult> held = Held.Task;
+                Held = null;
+                return held;
+            }
+        }
+
+        /// <summary>The commerce client: request shapes, answer parsing, error kinds, and one request id across lost answers.</summary>
+        private static async Task TestCommerceClientAsync()
+        {
+            var http = new FakeCommerceTransport();
+            var client = new CommerceClient(http, "http://shop.test/");
+
+            http.Answer(200, "{\"uin\":1000001,\"token\":\"tok\",\"expires_at\":99}");
+            CommerceSession session = await client.LoginAsync("dev", "a\"b\\c");
+            Assert(session.Uin == 1000001 && session.Token == "tok" && session.GamePassword == "" && client.SignedIn && client.Uin == 1000001, "login must return the session");
+            Assert(http.Sent[0].method == "POST" && http.Sent[0].url == "http://shop.test/v1/auth/login" && http.Sent[0].token == null,
+                "login is an unauthenticated POST to /v1/auth/login");
+            Assert(http.Sent[0].body == "{\"provider\":\"dev\",\"credential\":\"a\\\"b\\\\c\"}", $"request strings must be JSON-escaped, got {http.Sent[0].body}");
+
+            http.Answer(200, "{\"items\":[{\"sku\":\"bubble-1189\",\"item_id\":1189,\"price\":120}]," +
+                             "\"topups\":[{\"product_id\":\"spirit-60\",\"amount_cents\":600,\"spirit\":60}]," +
+                             "\"pass_volumes\":[{\"volume\":1,\"sku\":\"pass-1\",\"price\":180,\"free\":[0,11],\"premium\":[20,21]}]," +
+                             "\"ads_enabled\":true,\"payment_providers\":[\"dev\"]}");
+            CommerceCatalog catalog = await client.GetCatalogAsync();
+            Assert(catalog.Items.Count == 1 && catalog.Items[0].Sku == "bubble-1189" && catalog.Items[0].ItemId == 1189 && catalog.Items[0].Price == 120, "catalog items");
+            Assert(catalog.TopUps[0].ProductId == "spirit-60" && catalog.TopUps[0].AmountCents == 600 && catalog.TopUps[0].Spirit == 60, "catalog top-ups");
+            Assert(catalog.PassVolumes[0].Sku == "pass-1" && catalog.PassVolumes[0].Free[1] == 11 && catalog.PassVolumes[0].Premium[0] == 20, "catalog pass volumes");
+            Assert(catalog.AdsEnabled && catalog.PaymentProviders.Count == 1 && catalog.PaymentProviders[0] == "dev", "catalog switches");
+
+            http.Answer(200, "{\"uin\":1000001,\"balance\":-120,\"items\":[{\"item_id\":1189,\"delivered\":true},{\"item_id\":1445,\"delivered\":false}]," +
+                             "\"premium_volumes\":[1],\"gifts_left_this_week\":4,\"ads_left_this_week\":13,\"try_ons\":[{\"item_id\":1445,\"expires_at\":1700000000}]}");
+            CommerceMe me = await client.GetMeAsync();
+            Assert(http.Sent[2].method == "GET" && http.Sent[2].body == null && http.Sent[2].token == "tok", "authenticated requests carry the session token");
+            Assert(me.Balance == -120 && me.Items.Count == 2 && me.Items[0].Delivered && !me.Items[1].Delivered, "a balance may be negative; delivery flags are per item");
+            Assert(me.PremiumVolumes[0] == 1 && me.GiftsLeftThisWeek == 4 && me.AdsLeftThisWeek == 13, "weekly counters");
+            Assert(me.TryOns[0].ItemId == 1445 && me.TryOns[0].ExpiresAtUnix == 1700000000, "try-ons");
+
+            http.Answer(200, "{\"points\":30,\"volumes\":[{\"volume\":1,\"progress\":30,\"tiers_reached\":2,\"premium\":true," +
+                             "\"claimed_free\":[2],\"claimed_premium\":[],\"claimable\":2}]}");
+            CommercePass pass = await client.ClaimPassAsync(1);
+            Assert(http.Sent[3].url.EndsWith("/v1/pass/claim") && http.Sent[3].body == "{\"volume\":1}", "claim names the volume");
+            Assert(pass.Points == 30 && pass.Volumes[0].TiersReached == 2 && pass.Volumes[0].Premium && pass.Volumes[0].ClaimedFree[0] == 2 &&
+                   pass.Volumes[0].ClaimedPremium.Count == 0 && pass.Volumes[0].Claimable == 2, "pass state");
+
+            // Two answers are lost (status 0), the third arrives: the same request id is sent every time, so the service charges once.
+            int before = http.Sent.Count;
+            http.Answer(0, null);
+            http.Answer(0, null);
+            http.Answer(200, "{\"id\":7,\"sku\":\"bubble-1189\",\"price\":120,\"recipient_uin\":1000002,\"item_id\":1189,\"balance\":180}");
+            CommercePurchase bought = await client.PurchaseAsync("req-1", "bubble-1189", 1000002);
+            Assert(http.Sent.Count == before + 3 && http.Sent[before].body == http.Sent[before + 2].body &&
+                   http.Sent[before].body == "{\"request_id\":\"req-1\",\"sku\":\"bubble-1189\",\"recipient_uin\":1000002}",
+                "a lost answer must be retried with the identical request");
+            Assert(bought.Id == 7 && bought.RecipientUin == 1000002 && bought.ItemId == 1189 && bought.Balance == 180, "purchase result");
+
+            http.Answer(0, null);
+            http.Answer(0, null);
+            http.Answer(0, null);
+            Assert(await CommerceKindAsync(() => client.PurchaseAsync("req-2", "bubble-1189")) == CommerceException.Network, "three lost answers surface as a network error");
+            Assert(http.Sent[http.Sent.Count - 1].body == "{\"request_id\":\"req-2\",\"sku\":\"bubble-1189\"}", "a purchase for oneself names no recipient");
+
+            http.Answer(402, "{\"error\":\"insufficient_funds\",\"message\":\"balance 0 is below price 120\"}");
+            Assert(await CommerceKindAsync(() => client.PurchaseAsync("req-3", "bubble-1189")) == "insufficient_funds", "the service's error kind must reach the caller");
+            http.Answer(502, "<html>bad gateway</html>");
+            Assert(await CommerceKindAsync(() => client.GetMeAsync()) == "http_502", "a non-JSON error still becomes a CommerceException");
+            http.Answer(200, "<html>sign in to this Wi-Fi</html>");
+            Assert(await CommerceKindAsync(() => client.GetMeAsync()) == CommerceException.Network, "a 2xx that is not this API's JSON must not be read as an empty success");
+            http.Answer(401, "{\"error\":\"unauthorized\",\"message\":\"sign in again\"}");
+            Assert(await CommerceKindAsync(() => client.GetMeAsync()) == CommerceException.Unauthorized && !client.SignedIn, "an expired session signs the client out");
+            client.SignOut();
+            Assert(client.Uin == 0, "signing out forgets the account");
+
+            // An answer that crosses a sign-out belongs to the previous player: it must not sign anyone in or be delivered.
+            var crossing = http.Held = new TaskCompletionSource<CommerceHttpResult>();
+            Task<CommerceSession> lateLogin = client.LoginAsync("dev", "1000001");
+            client.SignOut();
+            crossing.SetResult(new CommerceHttpResult { Status = 200, Body = "{\"uin\":1000001,\"token\":\"old\"}" });
+            Assert(await CommerceKindAsync(() => lateLogin) == CommerceException.Unauthorized && !client.SignedIn && client.Uin == 0,
+                "a sign-in answered after a sign-out must not be installed");
+
+            // "Expired" for a request sent with an older token must not end the session that replaced it.
+            http.Answer(200, "{\"uin\":1000002,\"token\":\"t1\"}");
+            await client.LoginAsync("dev", "1000002");
+            var stale = http.Held = new TaskCompletionSource<CommerceHttpResult>();
+            Task<CommerceMe> sentWithT1 = client.GetMeAsync();
+            http.Answer(200, "{\"uin\":1000002,\"token\":\"t2\"}");
+            await client.LoginAsync("dev", "1000002");
+            stale.SetResult(new CommerceHttpResult { Status = 401, Body = "{\"error\":\"unauthorized\",\"message\":\"expired\"}" });
+            Assert(await CommerceKindAsync(() => sentWithT1) == CommerceException.Unauthorized && client.SignedIn, "a newer session survives an older token's expiry");
+            http.Answer(200, "{\"balance\":5}");
+            await client.GetMeAsync();
+            Assert(http.Sent[http.Sent.Count - 1].token == "t2", "requests go on with the newer token");
+
+            // Garbage must end, not spin: the parser reads answers that come off the network.
+            StaticCatalogs.MiniJson.Parse("[<garbage");
+            StaticCatalogs.MiniJson.Parse("{\"a\":[1,,<");
+            Pass("Commerce client (requests, parsing, error kinds, idempotent retry, sign-out drops late answers)");
+        }
+
+        private static async Task<string> CommerceKindAsync(Func<Task> call)
+        {
+            try
+            {
+                await call();
+                return "no error";
+            }
+            catch (CommerceException e)
+            {
+                return e.Kind;
+            }
+        }
+
+        /// <summary>Items the commerce service reports as delivered join the local inventory once; undelivered ones wait.</summary>
+        private static void TestCommerceStateMerge()
+        {
+            var store = new ClientStateStore();
+            store.UpsertInventoryItems(new List<ItemInfoData> { new ItemInfoData { ItemId = 1189, Quantity = 1, Status = 1, RoleId = 2 } });
+            var me = new CommerceMe { Balance = 60 };
+            me.Items.Add(new CommerceOwnedItem { ItemId = 1189, Delivered = true });
+            me.Items.Add(new CommerceOwnedItem { ItemId = 1445, Delivered = true });
+            me.Items.Add(new CommerceOwnedItem { ItemId = 1500, Delivered = false });
+            int version = store.StateVersion;
+            store.ApplyCommerceMe(me);
+            store.ApplyCommerceMe(me);
+            Assert(store.Inventory.Count == 2 && store.StateVersion > version, $"delivered items join the inventory once (count={store.Inventory.Count})");
+            Assert(store.Inventory[0].Status == 1 && store.Inventory[0].RoleId == 2, "an item already in the inventory keeps its equip state");
+            ItemInfoData added = store.Inventory[1];
+            Assert(added.ItemId == 1445 && added.Quantity == 1 && added.Status == 0 && added.AvailPeriod == uint.MaxValue, "a delivered item arrives unworn and permanent");
+            Assert(store.CommerceMe.Balance == 60, "the wallet is kept");
+            store.ResetAll();
+            Assert(store.CommerceMe == null && store.CommerceCatalog == null && store.CommercePass == null, "logout clears the commerce state");
+            Pass("Commerce state (delivered items merge into the inventory)");
         }
 
         /// <summary>$QQTANG_ORIG_CLIENT_DIR, else the ~/Downloads locations tools/prepare-art-cache.py probes.</summary>

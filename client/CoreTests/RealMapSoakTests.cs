@@ -29,7 +29,7 @@ namespace Qqtang.Core.Tests
             }
             var elements = MapDataLoader.LoadMapElementsPy(elemPath);
             string[] files = Directory.GetFiles(localMapsDir, "*.map").OrderBy(f => f, StringComparer.Ordinal).ToArray();
-            int maps = 0, offlineSteps = 0, onlineSteps = 0, moveSamples = 0, blockedSpawns = 0;
+            int maps = 0, offlineSteps = 0, onlineSteps = 0, moveSamples = 0, blockedSpawns = 0, bunHouses = 0;
             var earlyConclusions = new List<string>();
             var modes = new[]
             {
@@ -47,6 +47,7 @@ namespace Qqtang.Core.Tests
                 try
                 {
                     blockedSpawns += CountBlockedSpawns(map);
+                    if (map.NativeRule == 3) bunHouses += CheckBunHouses(map, maps);
                     offlineSteps += RunOffline(map, modes[maps % modes.Length], maps);
                     int ran = RunOnlinePair(map, maps, ref moveSamples, out bool concludedEarly);
                     onlineSteps += ran;
@@ -62,7 +63,7 @@ namespace Qqtang.Core.Tests
             // Nobody dies in a 10 s scripted walk, so an arbitrator must never conclude a match in that window.
             Assert(earlyConclusions.Count == 0,
                 $"arbitrator concluded {earlyConclusions.Count} matches within 10 s of scripted walking: {string.Join(", ", earlyConclusions.Take(12))}");
-            pass($"Real-map engine soak ({maps} maps, {offlineSteps} offline + {onlineSteps} online steps, {moveSamples} PLAYER_MOVE samples replayed, {blockedSpawns} spawn cells not open)");
+            pass($"Real-map engine soak ({maps} maps, {offlineSteps} offline + {onlineSteps} online steps, {moveSamples} PLAYER_MOVE samples replayed, {blockedSpawns} spawn cells not open, {bunHouses} rule-3 bun houses enterable)");
         }
 
         private static int CountBlockedSpawns(LoadedMapData map)
@@ -71,6 +72,24 @@ namespace Qqtang.Core.Tests
             foreach (var c in map.SpawnGroupA.Concat(map.SpawnGroupB))
                 if (map.GetCell(c.Row, c.Col).Collision != CellCollision.Open) blocked++;
             return blocked;
+        }
+
+        // Rule 3: every bun house must resolve to a cell a player can enter, inside its anchor's 3x3 shop footprint
+        // (on shop maps the objective-table anchor is a solid corner, e.g. bun01_8 (1,2) -> house cell (2,3)).
+        private static int CheckBunHouses(LoadedMapData map, int seed)
+        {
+            if (map.ObjectiveCells.Count < 2) return 0;
+            var sim = new Rule1BattleSimulation();
+            sim.Initialize(Begin(seed, 2, 1), map, 1, false);
+            Assert(sim.UsesNativeBunObjective && sim.BunBases.Count == 2, "rule 3 map did not build two bun houses");
+            foreach (var house in sim.BunBases)
+            {
+                GridCell anchor = house.AnchorCell, cell = house.TriggerCell;
+                bool inFootprint = cell.Row >= anchor.Row && cell.Row <= anchor.Row + 2 && cell.Col >= anchor.Col && cell.Col <= anchor.Col + 2;
+                Assert(inFootprint && sim.Map.GetCell(cell.Row, cell.Col).PlayerPassable(BattleDirection.None),
+                    $"team {house.TeamId} bun house (anchor {anchor.Row},{anchor.Col}) resolved to ({cell.Row},{cell.Col}), which a player cannot enter");
+            }
+            return sim.BunBases.Count;
         }
 
         private static GameBeginData Begin(int seed, int players, ushort arbitrator)

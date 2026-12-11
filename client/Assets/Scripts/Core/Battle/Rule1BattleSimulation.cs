@@ -3268,15 +3268,42 @@ namespace Qqtang.Core.Battle
                         if (other.PlayerId == actor.PlayerId || other.State != ActorLifeState.Trapped) continue;
                         if (IsNativeContact(actor, other))
                         {
-                            if (other.TeamId == actor.TeamId) { other.State = ActorLifeState.Active; other.TrappedElapsedMs = 0; actor.RescueCount++; }
-                            else { other.State = ActorLifeState.Dead; actor.KillCount++; ScatterDeathDrops(other); }
+                            if (other.TeamId == actor.TeamId) ApplyRescue(actor, other);
+                            else { ScatterDeathDrops(other); ApplyKill(actor, other); }
                         }
                     }
                 }
                 else if (actor.State == ActorLifeState.Trapped)
                 {
                     actor.TrappedElapsedMs += deltaMs;
-                    if (actor.TrappedElapsedMs >= actor.OxygenMs) { actor.State = ActorLifeState.Dead; ScatterDeathDrops(actor); }
+                    // Offline bots pop a held needle (63) after a natural ~650 ms reaction delay, matching Web AI parity.
+                    if (actor.TrappedElapsedMs >= 650 && CanUseHeldAction(actor, 63))
+                    {
+                        GridCell ac = actor.CurrentCell;
+                        if (Map.InBounds(ac.Row, ac.Col))
+                        {
+                            var tile = Map.GetCell(ac.Row, ac.Col);
+                            if (tile.Collision == CellCollision.Open && !tile.MapElementOccupied)
+                            {
+                                ApplyWorldItemUse(actor, new WorldUseItemEventData
+                                {
+                                    PlayerId = actor.PlayerId,
+                                    ClientTime = ElapsedMs,
+                                    ItemId = 63,
+                                    PosX = (ushort)Math.Max(0, actor.PosX),
+                                    PosY = (ushort)Math.Max(0, actor.PosY)
+                                });
+                                StepAudioCues |= BattleAudioCue.Rescued;
+                                continue;
+                            }
+                        }
+                    }
+                    if (actor.TrappedElapsedMs >= actor.OxygenMs)
+                    {
+                        ScatterDeathDrops(actor);
+                        MarkActorDefeated(actor);
+                        StepAudioCues |= BattleAudioCue.Eliminated;
+                    }
                 }
             }
 
@@ -3391,16 +3418,87 @@ namespace Qqtang.Core.Battle
                 if (placed > 0) StepAudioCues |= BattleAudioCue.Wave;
             }
 
-            // Determine match end if <= 1 team remains alive or time elapsed
-            var aliveTeams = new HashSet<byte>();
-            foreach (var a in Actors) if (a.State != ActorLifeState.Dead) aliveTeams.Add(a.TeamId);
-            if (aliveTeams.Count <= 1 || ElapsedMs >= RoundDurationMs)
+            if (Lifecycle == BattleLifecycleKind.TimedRespawn)
             {
-                byte winTeam = 0;
-                if (aliveTeams.Count == 1)
-                    foreach (var t in aliveTeams) winTeam = t;
+                if (ElapsedMs >= RoundDurationMs)
+                    ConcludeOfflineMatch(DetermineOfflineTimedWinner());
+                return;
+            }
+
+            // Determine match end if <= 1 team remains alive or time elapsed (bitmask avoids per-tick HashSet alloc)
+            uint aliveTeamMask = 0;
+            int aliveTeamCount = 0;
+            byte lastAliveTeam = 0;
+            foreach (var a in Actors)
+            {
+                if (a.State == ActorLifeState.Dead) continue;
+                uint bit = 1u << (a.TeamId & 31);
+                if ((aliveTeamMask & bit) == 0)
+                {
+                    aliveTeamMask |= bit;
+                    aliveTeamCount++;
+                    lastAliveTeam = a.TeamId;
+                }
+            }
+            if (aliveTeamCount <= 1 || ElapsedMs >= RoundDurationMs)
+            {
+                byte winTeam = aliveTeamCount == 1 ? lastAliveTeam : (byte)0;
                 ConcludeOfflineMatch(winTeam);
             }
+        }
+
+        private byte DetermineOfflineTimedWinner()
+        {
+            if (TeamBunScores.Count > 0)
+            {
+                byte bestTeam = 0;
+                int bestVal = -1;
+                bool tied = false;
+                foreach (var kv in TeamBunScores)
+                {
+                    if (kv.Value > bestVal) { bestVal = kv.Value; bestTeam = kv.Key; tied = false; }
+                    else if (kv.Value == bestVal) tied = true;
+                }
+                if (bestVal > 0 && !tied) return bestTeam;
+            }
+            if (NativeRule == 5)
+                return FindBestTeamByMetric(team => (int)GetTeamTreasureScore(team));
+            if (TankBaseHpByTeam.Count > 0)
+            {
+                byte bestTeam = 0;
+                int bestVal = -1;
+                bool tied = false;
+                foreach (var kv in TankBaseHpByTeam)
+                {
+                    if (kv.Value > bestVal) { bestVal = kv.Value; bestTeam = kv.Key; tied = false; }
+                    else if (kv.Value == bestVal) tied = true;
+                }
+                if (!tied) return bestTeam;
+            }
+            return FindBestTeamByMetric(team =>
+            {
+                int k = 0;
+                foreach (var a in Actors) if (a.TeamId == team) k += a.KillCount;
+                return k;
+            });
+        }
+
+        private byte FindBestTeamByMetric(Func<byte, int> teamMetric)
+        {
+            uint seenMask = 0;
+            byte bestTeam = 0;
+            int bestScore = -1;
+            bool tied = false;
+            foreach (var a in Actors)
+            {
+                uint bit = 1u << (a.TeamId & 31);
+                if ((seenMask & bit) != 0) continue;
+                seenMask |= bit;
+                int score = teamMetric(a.TeamId);
+                if (score > bestScore) { bestScore = score; bestTeam = a.TeamId; tied = false; }
+                else if (score == bestScore) tied = true;
+            }
+            return tied ? (byte)0 : bestTeam;
         }
 
         private void ConcludeOfflineMatch(byte winTeam)

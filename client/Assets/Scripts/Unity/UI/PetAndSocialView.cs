@@ -44,6 +44,7 @@ namespace Qqtang.UnityClient.UI
         private readonly InputField _kinBadgeInput;
         private readonly RectTransform _kinMembersContent;
         private readonly RectTransform _kinChatContent;
+        private int _lastKinChatRevision = -1;
         private readonly RectTransform _kinTopContent;
         private readonly InputField _kinChatInput;
 
@@ -407,12 +408,16 @@ namespace Qqtang.UnityClient.UI
                     }
                 }
 
-                UiFactory.ClearChildren(_kinChatContent);
-                foreach (var msg in s.KinChat)
+                if (s.KinChatRevision != _lastKinChatRevision)
                 {
-                    var line = UiFactory.CreateText(_kinChatContent, $"[{msg.Timestamp}] {msg.Sender}: {msg.Content}", 13,
-                        msg.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
-                    UiFactory.SetLayout(line.gameObject, prefH: 20f);
+                    _lastKinChatRevision = s.KinChatRevision;
+                    UiFactory.ClearChildren(_kinChatContent);
+                    foreach (var msg in s.KinChat)
+                    {
+                        var line = UiFactory.CreateText(_kinChatContent, $"[{msg.Timestamp}] {msg.Sender}: {msg.Content}", 13,
+                            msg.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
+                        UiFactory.SetLayout(line.gameObject, prefH: 20f);
+                    }
                 }
 
                 UiFactory.ClearChildren(_kinTopContent);
