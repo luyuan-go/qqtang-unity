@@ -128,10 +128,13 @@ git push -u origin main
 1. **仓库与 Submodule + LFS 瘦身**：主控仓统一纳管美术、Unity 客户端、平台服、独立战斗服子模块；拆分大二进制与文本代码并控制 LFS 与小游戏首包体积。
 2. **服务端解耦架构**：局外平台服基于 `luyuan-cpp/xuanming-server-mmo` 保留上游同步链路（业务增量隔离在独立目录，低冲突跟进上游 Bug 修复）；多人联机战斗使用**独立新建的本游戏专属战斗服**（不依赖原 MMO 回合制战斗服），通过轻量建房/票据/结算接口解耦对接。
 3. **玩法核验与克制扩展**：所有核心玩法、UI 接线、服务端与客户端须通过实际编译与联调验证；仅扩展真正提升耐玩度与联机乐趣的内容，绝不硬扩展无玩点系统。
-4. **Gemini 与作图分工（首选 Image 2.6 API → 失效转 Codex）**：
+4. **Gemini 与作图两级自动兜底（首选 OpenAI API Key `gpt-image-2.6-sunburst / max` → 失效自动调用本机已登录 Codex 账号，换机可用）**：
    - 架构、协议、服务端/客户端代码、UI 接线、编译与测试全部由 **Gemini** 负责。
-   - 新增/修补 UI 与美术优先调用本机 DPAPI 多 Key 轮换脚本 `%LOCALAPPDATA%\DaoGameImageApi\Invoke-ImageApi.ps1`，锁定 **`gpt-image-2.6-sunburst` + `max` 最高画质**，实际传入道家 Q 版标准参照原图并自然融入春节元素；**每次作图必须汇报是否使用 OpenAI API Key 生成（槽位/掩码）、实际模型画质、参考图与 `.generation.json` 回执路径**；严禁将明文 Key 写入 Git。
-   - 仅当全部已配置 API Key 不可用（返回 `fallback: "CODEX"`）时改交 **Codex**（Codex 只作图与切图；除本地 `.md` 外必须在回复中直接贴可复制纯功能正文，不替 Codex 定画风，不含引擎/脚本/协议术语）。
+   - 新增/修补 UI 与美术统一调用 `%LOCALAPPDATA%\DaoGameImageApi\Invoke-ImageApi.ps1`（换新电脑可直接调用仓内 `tools/Invoke-ImageApi.ps1` 或主控工作区 `scripts/Invoke-ImageApi.ps1`，支持 Windows/macOS/Linux，严禁明文 Key 进 Git）：
+     - **第一顺位**：轮换本机已配置 OpenAI API Key（DPAPI 密钥库或 `$env:OPENAI_API_KEY`），锁定 **`gpt-image-2.6-sunburst` + `max` 最高画质**，按需传入道家 Q 版标准参照原图自然融入春节元素；
+     - **第二顺位（自动兜底）**：若 API Key 未配置、失效或额度耗尽，脚本自动调用**本机已登录的 Codex CLI 账号**（`codex exec --enable image_generation`，按 `gpt-image-2.6-sunburst / max` 最高规格生成并校验透明 PNG）；
+     - **每次作图必须如实汇报四项来源**：① 实际生成通道（`OpenAI API Key Slot/掩码` 或 `本地已登录 Codex 账号 local_codex_cli`）；② 实际模型与画质；③ 参考图；④ 成图与 `.generation.json` 回执路径。
+   - 仅当 OpenAI API Key 与本机 Codex CLI 均不可用（返回码 `2` 且 `fallback: "CODEX"`）时才停止生图并手动交接 **Codex**（Codex 只作图与切图；除本地 `.md` 外须在回复中直接贴可复制纯功能正文，不替 Codex 定画风，不含引擎/脚本/协议术语）。
 5. **每完成一个功能立即 Commit + Push（换电脑无缝接续）**：
    - 每完成一个独立功能、修复、图片产出或文档交付并验证后，立即正常 `git commit` + `git push`（先推子模块及 Git LFS 实图，再更新并推主控仓指针；禁止强推）。
    - 仓内一律使用相对路径并随仓维护进度、依赖说明与 `.generation.json` 回执，确保换新电脑 `git clone --recurse-submodules` 后可直接继续开发。

@@ -36,6 +36,18 @@
 
 **单项目 4 步推进闭环**：① 截实机 3 屏定视觉契约与 `target.png` 靶图 → ② 跑 Python 万局仿真调表并补齐动作 4 段手感与 `AudioMixer` → ③ 按靶图 1:1 换装成品 UI 与三层明暗场景 → ④ 真实编译/冒烟/截屏过关并沉淀复用。
 
+<!-- image-gen-2tier-policy:start -->
+## 2.6 AI 生图两级自动兜底规范（换任意电脑可用，强制）
+
+- **统一调用入口（跨电脑相对路径优先）**：优先调用 `%LOCALAPPDATA%\DaoGameImageApi\Invoke-ImageApi.ps1`；换新电脑若尚未初始化本机目录，直接调用随仓脚本 `./tools/Invoke-ImageApi.ps1` 或主控工作区 `scripts/Invoke-ImageApi.ps1`（支持 Windows / macOS / Linux，零明文 Key 进仓）。
+- **两级自动生图顺序（统一锁定 `gpt-image-2.6-sunburst` + `quality: "max"` 最高质量）**：
+  1. **第一顺位（OpenAI API Key）**：优先轮换已配置的 OpenAI API Key（Windows DPAPI 加密密钥库 `keys.dpapi.json` 多 Slot 或跨平台 `$env:OPENAI_API_KEY`），锁定 `gpt-image-2.6-sunburst` + `max` 生成或带参考图编辑；
+  2. **第二顺位（本机已登录 Codex 账号自动接管）**：若未配置 API Key 或全部 API Key 失效/无权限/额度耗尽，脚本自动调用本机已登录的 `codex exec`（内置 `image_generation`，按 `gpt-image-2.6-sunburst` / `max` 最高规格出图并校验 PNG 透明通道与文件头），直接落盘目标 PNG 与 `.generation.json` 回执；
+  3. **最终兜底**：仅当 API Key 与本机 `codex login` 均不可用（返回码 `2`）时停止生图，输出纯功能中文需求正文手动交接 Codex；严禁静默降档画质或用其他低档生图冒充。
+- **换电脑无缝恢复**：在新电脑只需任选其一——① 配置 `$env:OPENAI_API_KEY` / `Manage-Keys.ps1`；或 ② 执行一次 `codex login` 登录本地 Codex 账号——即可直接无缝生图。
+- **每次作图必须诚实汇报四项来源**：① 实际生成通道（`OpenAI API Key · Slot N / masked` 或 `本地已登录 Codex 账号 · local_codex_cli`，严禁混淆）；② 实际调用模型与画质；③ 实际传入参考图；④ 成图与 `.generation.json` 回执路径。
+<!-- image-gen-2tier-policy:end -->
+
 ## 3. 必装游戏开发专项 Skills 清单（38 仓全量，来源于 `luyuan-cpp/gamedev-agent-skills-list`）
 
 - **来源仓库**：`https://github.com/luyuan-cpp/gamedev-agent-skills-list`
