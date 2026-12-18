@@ -13,6 +13,7 @@ import (
 type PurchaseRequest struct {
 	RequestID    string `json:"request_id"` // client-generated idempotency key, reused on retry
 	SKU          string `json:"sku"`
+	Price        int64  `json:"price"`                   // the price the player was shown and agreed to
 	RecipientUIN uint32 `json:"recipient_uin,omitempty"` // another player's UIN to make this a gift
 }
 
@@ -42,6 +43,9 @@ func (s *Service) Purchase(ctx context.Context, uin uint32, request PurchaseRequ
 	if !ok {
 		return Purchase{}, fail(ErrNotFound, "no sku %q", request.SKU)
 	}
+	if request.Price != sku.Price {
+		return Purchase{}, fail(ErrPriceChanged, "%s costs %d, not %d", sku.ID, sku.Price, request.Price)
+	}
 	recipient := request.RecipientUIN
 	if recipient == 0 {
 		recipient = uin
@@ -61,6 +65,9 @@ func (s *Service) Purchase(ctx context.Context, uin uint32, request PurchaseRequ
 		}
 		if account.Owns(sku.ItemID) {
 			return Purchase{}, fail(ErrAlreadyOwned, "player %d already has item %d", recipient, sku.ItemID)
+		}
+		if !account.HasRoomFor(sku.ItemID) {
+			return Purchase{}, fail(ErrInventoryFull, "player %d already holds %d kinds of item", recipient, gm.MaxItemKinds)
 		}
 	}
 

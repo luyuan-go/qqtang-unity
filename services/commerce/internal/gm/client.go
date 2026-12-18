@@ -61,6 +61,27 @@ func (account Account) Owns(itemID uint16) bool {
 	return false
 }
 
+// MaxItemKinds is how many different items one account can hold (the game server's game.MaxItemInfoCount).
+const MaxItemKinds = 500
+
+// HasRoomFor reports whether the account can hold these items on top of what it
+// already has. The game server refuses any grant that would pass MaxItemKinds, so
+// an item sold without this check could be paid for and never arrive.
+func (account Account) HasRoomFor(itemIDs ...uint16) bool {
+	kinds := 0
+	for _, item := range account.Profile.Inventory {
+		if item.Quantity > 0 {
+			kinds++
+		}
+	}
+	for _, itemID := range itemIDs {
+		if !account.Owns(itemID) {
+			kinds++
+		}
+	}
+	return kinds <= MaxItemKinds
+}
+
 // Item is the part of the GM item catalog the commerce service checks its own catalog against.
 type Item struct {
 	ID        uint32 `json:"id"`

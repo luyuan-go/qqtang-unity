@@ -24,6 +24,7 @@ namespace Qqtang.Core.Commerce
     {
         public const string Network = "network";
         public const string Unauthorized = "unauthorized";
+        public const string PriceChanged = "price_changed";
         public readonly string Kind;
         public CommerceException(string kind, string message) : base(message) { Kind = kind; }
     }
@@ -65,6 +66,19 @@ namespace Qqtang.Core.Commerce
         public List<CommercePassVolume> PassVolumes = new List<CommercePassVolume>();
         public List<string> PaymentProviders = new List<string>();
         public bool AdsEnabled; // hide the whole rewarded-ad entry when false
+
+        /// <summary>Every item sold for 灵石 or given by the pass. The sugar-coin shop leaves these out: it would sell them for next to nothing.</summary>
+        public HashSet<uint> AllItemIds()
+        {
+            var ids = new HashSet<uint>();
+            foreach (var sku in Items) ids.Add(sku.ItemId);
+            foreach (var volume in PassVolumes)
+            {
+                foreach (ushort itemId in volume.Free) ids.Add(itemId);
+                foreach (ushort itemId in volume.Premium) ids.Add(itemId);
+            }
+            return ids;
+        }
     }
 
     public struct CommerceOwnedItem
@@ -229,12 +243,14 @@ namespace Qqtang.Core.Commerce
         /// Buys a cosmetic or a premium pass track with 灵石; a non-zero recipientUin makes it a gift.
         /// requestId is the idempotency key: make one per player action (see <see cref="NewRequestId"/>). If the
         /// answer is lost, the same key is sent again, so the player pays once however many attempts it takes.
+        /// price is the one the player was shown; if it has changed since, the service charges nothing and answers
+        /// <see cref="CommerceException.PriceChanged"/>.
         /// </summary>
-        public async Task<CommercePurchase> PurchaseAsync(string requestId, string sku, uint recipientUin = 0)
+        public async Task<CommercePurchase> PurchaseAsync(string requestId, string sku, long price, uint recipientUin = 0)
         {
             string body = recipientUin == 0
-                ? Json("request_id", requestId, "sku", sku)
-                : Json("request_id", requestId, "sku", sku, "recipient_uin", recipientUin);
+                ? Json("request_id", requestId, "sku", sku, "price", price)
+                : Json("request_id", requestId, "sku", sku, "price", price, "recipient_uin", recipientUin);
             var o = await SendIdempotent("/v1/purchases", body);
             return new CommercePurchase
             {

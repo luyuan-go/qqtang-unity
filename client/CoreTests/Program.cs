@@ -1017,6 +1017,7 @@ namespace Qqtang.Core.Tests
             Assert(catalog.TopUps[0].ProductId == "spirit-60" && catalog.TopUps[0].AmountCents == 600 && catalog.TopUps[0].Spirit == 60, "catalog top-ups");
             Assert(catalog.PassVolumes[0].Sku == "pass-1" && catalog.PassVolumes[0].Free[1] == 11 && catalog.PassVolumes[0].Premium[0] == 20, "catalog pass volumes");
             Assert(catalog.AdsEnabled && catalog.PaymentProviders.Count == 1 && catalog.PaymentProviders[0] == "dev", "catalog switches");
+            Assert(catalog.AllItemIds().SetEquals(new uint[] { 1189, 0, 11, 20, 21 }), "goods of the shelf and of both pass tracks are kept out of the sugar-coin shop");
 
             http.Answer(200, "{\"uin\":1000001,\"balance\":-120,\"items\":[{\"item_id\":1189,\"delivered\":true},{\"item_id\":1445,\"delivered\":false}]," +
                              "\"premium_volumes\":[1],\"gifts_left_this_week\":4,\"ads_left_this_week\":13,\"try_ons\":[{\"item_id\":1445,\"expires_at\":1700000000}]}");
@@ -1038,20 +1039,20 @@ namespace Qqtang.Core.Tests
             http.Answer(0, null);
             http.Answer(0, null);
             http.Answer(200, "{\"id\":7,\"sku\":\"bubble-1189\",\"price\":120,\"recipient_uin\":1000002,\"item_id\":1189,\"balance\":180}");
-            CommercePurchase bought = await client.PurchaseAsync("req-1", "bubble-1189", 1000002);
+            CommercePurchase bought = await client.PurchaseAsync("req-1", "bubble-1189", 120, 1000002);
             Assert(http.Sent.Count == before + 3 && http.Sent[before].body == http.Sent[before + 2].body &&
-                   http.Sent[before].body == "{\"request_id\":\"req-1\",\"sku\":\"bubble-1189\",\"recipient_uin\":1000002}",
+                   http.Sent[before].body == "{\"request_id\":\"req-1\",\"sku\":\"bubble-1189\",\"price\":120,\"recipient_uin\":1000002}",
                 "a lost answer must be retried with the identical request");
             Assert(bought.Id == 7 && bought.RecipientUin == 1000002 && bought.ItemId == 1189 && bought.Balance == 180, "purchase result");
 
             http.Answer(0, null);
             http.Answer(0, null);
             http.Answer(0, null);
-            Assert(await CommerceKindAsync(() => client.PurchaseAsync("req-2", "bubble-1189")) == CommerceException.Network, "three lost answers surface as a network error");
-            Assert(http.Sent[http.Sent.Count - 1].body == "{\"request_id\":\"req-2\",\"sku\":\"bubble-1189\"}", "a purchase for oneself names no recipient");
+            Assert(await CommerceKindAsync(() => client.PurchaseAsync("req-2", "bubble-1189", 120)) == CommerceException.Network, "three lost answers surface as a network error");
+            Assert(http.Sent[http.Sent.Count - 1].body == "{\"request_id\":\"req-2\",\"sku\":\"bubble-1189\",\"price\":120}", "a purchase for oneself names no recipient");
 
             http.Answer(402, "{\"error\":\"insufficient_funds\",\"message\":\"balance 0 is below price 120\"}");
-            Assert(await CommerceKindAsync(() => client.PurchaseAsync("req-3", "bubble-1189")) == "insufficient_funds", "the service's error kind must reach the caller");
+            Assert(await CommerceKindAsync(() => client.PurchaseAsync("req-3", "bubble-1189", 120)) == "insufficient_funds", "the service's error kind must reach the caller");
             http.Answer(502, "<html>bad gateway</html>");
             Assert(await CommerceKindAsync(() => client.GetMeAsync()) == "http_502", "a non-JSON error still becomes a CommerceException");
             http.Answer(200, "<html>sign in to this Wi-Fi</html>");

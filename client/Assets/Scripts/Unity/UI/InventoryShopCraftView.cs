@@ -247,8 +247,10 @@ namespace Qqtang.UnityClient.UI
             UiFactory.ClearChildren(_shopContent);
             string q = (_shopSearch.text ?? string.Empty).Trim();
             int shown = 0;
+            HashSet<uint> soldForSpirit = _ctx.Store.CommerceCatalog?.AllItemIds();
             foreach (var c in _ctx.Catalogs.ShopCommodities)
             {
+                if (soldForSpirit != null && soldForSpirit.Contains(c.ItemId)) continue;
                 if (_shopCategoryFilter == 1 && c.CommodityType != 513 && c.CommodityType != 515) continue;
                 if (_shopCategoryFilter == 2 && c.CommodityType != 769) continue;
                 if (_shopCategoryFilter == 3 && c.CommodityType != 514 && (c.ItemId < 9001 || c.ItemId > 9026)) continue;

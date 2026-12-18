@@ -249,7 +249,7 @@ func TestPurchaseChargesOnceAndDelivers(t *testing.T) {
 	uin := f.login("1000001")
 	f.topUp(uin)
 
-	first, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r1", SKU: "skin-1"})
+	first, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r1", SKU: "skin-1", Price: 120})
 	if err != nil || first.Balance != 180 {
 		t.Fatalf("purchase = %+v, %v; want balance 180", first, err)
 	}
@@ -258,17 +258,21 @@ func TestPurchaseChargesOnceAndDelivers(t *testing.T) {
 		t.Fatal("the bought skin must reach the game inventory")
 	}
 	// The retry arrives after delivery: it must still answer with the first result.
-	retry, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r1", SKU: "skin-1"})
+	retry, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r1", SKU: "skin-1", Price: 120})
 	if err != nil || retry.ID != first.ID || f.balance(uin) != 180 {
 		t.Fatalf("retry = %+v, %v, balance %d; want the first purchase and no second charge", retry, err, f.balance(uin))
 	}
-	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r2", SKU: "skin-1"}); !errors.Is(err, ErrAlreadyOwned) {
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r2", SKU: "skin-1", Price: 120}); !errors.Is(err, ErrAlreadyOwned) {
 		t.Fatalf("buying an owned skin again must fail with already_owned, got %v", err)
 	}
-	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r3", SKU: "pass-1"}); err != nil {
+	// The shop changed a price after the client loaded it: the player must not pay a price they never saw.
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r3", SKU: "pass-1", Price: 100}); !errors.Is(err, ErrPriceChanged) {
+		t.Fatalf("a purchase at another price must fail with price_changed, got %v", err)
+	}
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r3", SKU: "pass-1", Price: 180}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r4", SKU: "skin-2"}); !errors.Is(err, ErrInsufficientFunds) {
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "r4", SKU: "skin-2", Price: 120}); !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("balance 0 must not buy a 120 skin, got %v", err)
 	}
 	me, _ := f.Me(f.ctx, uin)
@@ -287,7 +291,7 @@ func TestConcurrentPurchasesOfOneSkinChargeOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, results[i] = f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: fmt.Sprint("c", i), SKU: "skin-1"})
+			_, results[i] = f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: fmt.Sprint("c", i), SKU: "skin-1", Price: 120})
 		}()
 	}
 	wg.Wait()
@@ -312,10 +316,10 @@ func TestRefundTakesBackGiftsUntilTheDebtIsCovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.pay(order, payment.Paid)
-	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "self", SKU: "skin-1"}); err != nil {
+	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "self", SKU: "skin-1", Price: 120}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "gift", SKU: "skin-2", RecipientUIN: friend}); err != nil {
+	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "gift", SKU: "skin-2", Price: 120, RecipientUIN: friend}); err != nil {
 		t.Fatal(err)
 	}
 	f.syncAll()
@@ -339,7 +343,7 @@ func TestRefundTakesBackGiftsUntilTheDebtIsCovered(t *testing.T) {
 	if f.game.has(friend, 2) || !f.game.has(payer, 1) {
 		t.Fatal("after logout the gift is removed; the payer's own skin stays")
 	}
-	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "debt", SKU: "skin-2"}); !errors.Is(err, ErrInsufficientFunds) {
+	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "debt", SKU: "skin-2", Price: 120}); !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("a negative balance must block purchases, got %v", err)
 	}
 }
@@ -357,10 +361,10 @@ func TestGiftLimitPerWeek(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "sixth", SKU: "skin-1", RecipientUIN: friend}); !errors.Is(err, ErrLimitReached) {
+	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "sixth", SKU: "skin-1", Price: 120, RecipientUIN: friend}); !errors.Is(err, ErrLimitReached) {
 		t.Fatalf("the sixth gift in 7 days must be refused, got %v", err)
 	}
-	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "own", SKU: "skin-1"}); err != nil {
+	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "own", SKU: "skin-1", Price: 120}); err != nil {
 		t.Fatalf("the gift limit must not block the payer's own purchases: %v", err)
 	}
 }
@@ -380,7 +384,7 @@ func TestPassClaimsReachedTiersOnce(t *testing.T) {
 	}
 	// Buying the premium track later unlocks its already-reached tiers at once.
 	f.topUp(uin)
-	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "premium", SKU: "pass-1"}); err != nil {
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "premium", SKU: "pass-1", Price: 180}); err != nil {
 		t.Fatal(err)
 	}
 	if state, _ = f.Pass(f.ctx, uin); state.Volumes[0].Claimable != 2 {
@@ -397,6 +401,35 @@ func TestPassClaimsReachedTiersOnce(t *testing.T) {
 		if !f.game.has(uin, itemID) {
 			t.Errorf("pass reward %d must reach the game inventory", itemID)
 		}
+	}
+}
+
+// The game server refuses any item beyond 500 kinds, so a sale to a full backpack could never be delivered.
+func TestAFullBackpackIsRefusedBeforeItCostsAnything(t *testing.T) {
+	f := newFixture(t)
+	payer, friend := f.login("1000001"), f.login("1000002")
+	f.topUp(payer)
+	f.game.wins[payer] = 10 // tier 2 of volume 1 is reached: its free reward is due
+	for uin, held := range map[uint32]int{payer: gm.MaxItemKinds - 1, friend: gm.MaxItemKinds} {
+		for i := range held {
+			f.game.inventory[uin][uint16(10000+i)] = true
+		}
+	}
+	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "gift", SKU: "skin-1", Price: 120, RecipientUIN: friend}); !errors.Is(err, ErrInventoryFull) {
+		t.Fatalf("a gift to a full backpack must be refused as inventory_full, got %v", err)
+	}
+	if got := f.balance(payer); got != 300 {
+		t.Fatalf("balance = %d after a refused gift, want 300", got)
+	}
+	if _, err := f.Purchase(f.ctx, payer, PurchaseRequest{RequestID: "last slot", SKU: "skin-1", Price: 120}); err != nil {
+		t.Fatalf("the last free slot must still be sold: %v", err)
+	}
+	f.syncAll()
+	if _, err := f.ClaimPass(f.ctx, payer, 1); !errors.Is(err, ErrInventoryFull) {
+		t.Fatalf("claiming into a full backpack must be refused as inventory_full, got %v", err)
+	}
+	if state, err := f.Pass(f.ctx, payer); err != nil || state.Volumes[0].Claimable != 1 {
+		t.Fatalf("a refused claim must leave the reward claimable: %+v, %v", state, err)
 	}
 }
 
@@ -448,7 +481,7 @@ func TestPlayersGiftingEachOtherAtOnceDoNotDeadlock(t *testing.T) {
 		if _, err := f.db.ExecContext(f.ctx, `UPDATE accounts SET balance = 120 WHERE uin IN ($1, $2)`, a, b); err != nil {
 			t.Fatal(err)
 		}
-		gifts := []PurchaseRequest{{RequestID: "gift", SKU: "skin-1", RecipientUIN: b}, {RequestID: "gift", SKU: "skin-2", RecipientUIN: a}}
+		gifts := []PurchaseRequest{{RequestID: "gift", SKU: "skin-1", Price: 120, RecipientUIN: b}, {RequestID: "gift", SKU: "skin-2", Price: 120, RecipientUIN: a}}
 		payers := []uint32{a, b}
 		errs := make([]error, len(gifts))
 		var wg sync.WaitGroup

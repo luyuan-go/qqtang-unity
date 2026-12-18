@@ -58,6 +58,7 @@ namespace Qqtang.UnityClient
         private RoomPanelView _roomView;
         private InventoryShopCraftView _ecoView;
         private PetAndSocialView _socialView;
+        private CommerceView _commerceView;
         private BattleHudAndSettlementView _battleView;
         private RectTransform _toastPanel;
         private Text _toastText;
@@ -224,6 +225,7 @@ namespace Qqtang.UnityClient
             _lobbyView = new LobbyAndNavView(_canvas.transform, ctx);
             _ecoView = new InventoryShopCraftView(_lobbyView.ContentArea, ctx);
             _socialView = new PetAndSocialView(_lobbyView.ContentArea, ctx);
+            _commerceView = new CommerceView(_lobbyView.ContentArea, _lobbyView.ShellRoot, ctx, _ecoView);
             _roomView = new RoomPanelView(_canvas.transform, ctx);
             _battleView = new BattleHudAndSettlementView(_canvas.transform, ctx);
 
@@ -321,6 +323,7 @@ namespace Qqtang.UnityClient
             else if (tab == MainTab.Social) RequestRefreshSocial();
             else if (tab == MainTab.Shop) _ecoView.RefreshShop();
             else if (tab == MainTab.Inventory) _ecoView.RefreshInventory();
+            _commerceView.SetActiveView(tab); // last: it decides which page of the 商城 tab shows
         }
 
         private void ShowToast(string message)
@@ -400,6 +403,7 @@ namespace Qqtang.UnityClient
                 _lobbyView.Refresh();
                 _ecoView.RefreshAllVisible();
                 _socialView.RefreshAllVisible();
+                _commerceView.RefreshAllVisible();
             }
             else if (_screen == ClientScreenState.Room)
             {
@@ -1706,6 +1710,10 @@ namespace Qqtang.UnityClient
         /// </summary>
         public Func<CommerceOrder, Task<bool>> PayOrder { get; set; }
 
+        /// <summary>The top-up entry may be shown only while this is true: there is something to buy, and both the service and this build can take the payment.</summary>
+        public bool CanTopUp => _store.CommerceCatalog != null && _store.CommerceCatalog.TopUps.Count > 0 &&
+                                _store.CommerceCatalog.PaymentProviders.Contains(PaymentProvider) && (PaymentProvider == "dev" || PayOrder != null);
+
         /// <summary>
         /// Platform sign-in (WeChat, Douyin, Steam, ...). The commerce service checks the platform credential, owns
         /// the game account behind it and returns a one-time game password, which then logs in to the game server.
@@ -1724,27 +1732,26 @@ namespace Qqtang.UnityClient
             }
         }
 
-        /// <summary>Reloads the wallet, owned items and pass. Call it when the shop or the pass page opens.</summary>
+        /// <summary>
+        /// Reloads the wallet, owned items and pass. Call it when the shop or the pass page opens. It also looks for
+        /// the service again when that did not answer at login, so a restart does not hide the shop until the next login.
+        /// </summary>
         public async void RequestCommerceRefresh()
         {
-            if (_store.CommerceCatalog == null) return; // no commerce service behind this login
-            await RunCommerceAsync(RefreshCommerceAsync, silent: true);
+            if (_store.CommerceCatalog == null) await StartCommerceAsync();
+            else await RunCommerceAsync(RefreshCommerceAsync, silent: true);
         }
 
         /// <summary>Buys 灵石 with real money: productId is a CommerceCatalog.TopUps entry.</summary>
         public async void RequestTopUp(string productId)
         {
-            if (_store.CommerceCatalog == null) return;
+            if (!CanTopUp) return;
+            ShowToast("正在下单 ...");
             await RunCommerceAsync(async () =>
             {
-                if (!_store.CommerceCatalog.PaymentProviders.Contains(PaymentProvider))
-                {
-                    ShowToast("该平台暂未开放充值");
-                    return;
-                }
                 CommerceOrder order = await _commerce.CreateOrderAsync(productId, PaymentProvider);
                 if (PaymentProvider == "dev") order = await _commerce.DevPayOrderAsync(order.Id);
-                else if (PayOrder == null || !await PayOrder(order))
+                else if (!await PayOrder(order))
                 {
                     ShowToast("支付未完成");
                     return;
@@ -1762,15 +1769,29 @@ namespace Qqtang.UnityClient
             });
         }
 
-        /// <summary>Buys a CommerceCatalog SKU with 灵石: a cosmetic or a pass volume's premium track. A non-zero recipientUin gifts a cosmetic.</summary>
-        public async void RequestCommercePurchase(string sku, uint recipientUin = 0)
+        /// <summary>
+        /// Buys a CommerceCatalog SKU with 灵石: a cosmetic or a pass volume's premium track. price is the one the
+        /// player was shown and agreed to. A non-zero recipientUin gifts a cosmetic.
+        /// </summary>
+        public async void RequestCommercePurchase(string sku, long price, uint recipientUin = 0)
         {
             if (_store.CommerceCatalog == null) return;
+            ShowToast("正在购买 ...");
             await RunCommerceAsync(async () =>
             {
-                // One request id per click: if the answer is lost the client asks again with the same id, so the player pays once.
-                CommercePurchase bought = await _commerce.PurchaseAsync(CommerceClient.NewRequestId(), sku, recipientUin);
-                ShowToast(recipientUin == 0 ? $"购买成功！剩余灵石 {bought.Balance}" : $"已赠送给 {recipientUin}！剩余灵石 {bought.Balance}");
+                CommercePurchase bought;
+                try
+                {
+                    // One request id per click: if the answer is lost the client asks again with the same id, so the player pays once.
+                    bought = await _commerce.PurchaseAsync(CommerceClient.NewRequestId(), sku, price, recipientUin);
+                }
+                catch (CommerceException ex) when (ex.Kind == CommerceException.PriceChanged)
+                {
+                    await StartCommerceAsync(); // show the new price, so the player can decide again
+                    throw;
+                }
+                string done = recipientUin != 0 ? $"已赠送给 {recipientUin}" : bought.ItemId != 0 ? "购买成功，到账后在背包里穿上" : "典藏轨已解锁";
+                ShowToast($"{done}！剩余灵石 {bought.Balance}");
                 await RefreshUntilDeliveredAsync();
             });
         }
@@ -1779,10 +1800,11 @@ namespace Qqtang.UnityClient
         public async void RequestPassClaim(int volume)
         {
             if (_store.CommerceCatalog == null) return;
+            ShowToast("正在领取 ...");
             await RunCommerceAsync(async () =>
             {
                 _store.ApplyCommercePass(await _commerce.ClaimPassAsync(volume));
-                ShowToast("奖励已领取");
+                ShowToast("奖励已领取，到账后在背包里查看");
                 await RefreshUntilDeliveredAsync();
             });
         }
@@ -1850,7 +1872,10 @@ namespace Qqtang.UnityClient
             switch (ex.Kind)
             {
                 case "insufficient_funds": return "灵石不足";
-                case "already_owned": return "已经拥有了";
+                case "already_owned": return "已经有这件了，没有扣灵石";
+                case "inventory_full": return "收货的背包放不下了（最多 500 种），没有扣灵石，奖励也没有丢";
+                case CommerceException.PriceChanged: return "价格刚刚有变动，没有扣灵石，请看过新价格再买";
+                case "not_found": return "没有找到这位玩家或这件商品";
                 case "limit_reached": return "本周次数已用完（赠礼还需账号满 7 天）";
                 case "disabled": return "暂未开放";
                 default: return $"操作失败：{ex.Message}";

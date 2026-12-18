@@ -1,20 +1,20 @@
 # 交接给 Gemini
 
-> **第 0 节是 2026-12-10 的新交接**：商业服和客户端商业接入，还没验收。
+> **第 0 节是新交接**（2026-12-10 写，2026-12-13 更新）：商业服、客户端商业接入和商城界面，还没验收。
 > 第 1–6 节是 2026-12-08 的泡泡皮肤验收，已于当天 6 条用例全部通过，留作记录。截图在 `local-runtime/skin-check/qa-evidence/`，日志是同目录下的 `client-a.log` 和 `client-b.log`。2026-12-09 跟进：商城和背包已改用新名字（见第 4 节）。
 
-## 0. 商业服与客户端商业接入（2026-12-10）
+## 0. 商业服、客户端商业接入与商城界面（2026-12-13 更新）
 
-设计和接口全在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md)。这里只写你要做的事。所有改动都在 `main` 的工作区里，没有提交，没有分支。
+设计和接口全在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md)。这里只写你要做的事。没有分支：商业服和客户端接入已经在提交 `7247a61` 里，12 月 13 日的改动（商城界面、背包上限检查、按所见价格成交）还在 `main` 的工作区里，没有提交。
 
 ### 0.1 现在的状态
 
 | 项 | Claude Code 做过的检查 | 没做的 |
 |---|---|---|
-| 商业服（`services/commerce/`，Go） | `go build`、`go vet`、`gofmt` 干净；不需要数据库的测试全过 | 依赖 PostgreSQL 的 12 个测试**一次都没跑过**；进程没有真正启动过 |
+| 商业服（`services/commerce/`，Go） | `go build`、`go vet`、`gofmt` 干净；不需要数据库的测试全过 | 依赖 PostgreSQL 的 13 个测试**一次都没跑过**；进程没有真正启动过 |
 | 客户端 `Core` | CoreTests 40/40 | — |
 | 客户端 Unity 层 | 用 Unity 生成的工程文件做过一次只编译检查，0 错 0 警告 | 没有做 Unity 构建，没有在游戏里看过 |
-| 界面 | — | 商城、钱包、通行证、赠礼、「经典显示」开关都还没有（0.6） |
+| 商城界面（`Unity/UI/CommerceView.cs`，另外在 `LobbyAndNavView.cs`、`InventoryShopCraftView.cs` 里各加了几行） | 同上，只编译检查 | **没有人看过画面**。版式、字号、皮肤都没有对照截图核过（0.7） |
 
 这套接口是手写 JSON，没有协议生成这一步，不用找生成脚本。
 
@@ -32,7 +32,7 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare
    ```
-   Unity 会给新文件生成 `.meta`：`Assets/Scripts/Core/Commerce.meta`、`Core/Commerce/CommerceClient.cs.meta`、`Unity/CommerceHttpTransport.cs.meta`。它们要和代码一起提交。
+   Unity 会给新文件生成 `.meta`：`Assets/Scripts/Core/Commerce.meta`、`Core/Commerce/CommerceClient.cs.meta`、`Unity/CommerceHttpTransport.cs.meta`、`Unity/UI/CommerceView.cs.meta`。它们要和代码一起提交。
 4. 商业服（本机 Go 是 1.24，`go.mod` 要 1.26，用已缓存的工具链）：
    ```powershell
    cd services/commerce; $env:GOTOOLCHAIN = "go1.26.11"; go build ./...; go vet ./...
@@ -54,7 +54,7 @@ docker compose -f services/commerce/docker-compose.yml exec postgres createdb -U
 cd services/commerce; $env:GOTOOLCHAIN = "go1.26.11"; $env:COMMERCE_TEST_DATABASE_URL = "postgres://commerce:commerce@127.0.0.1:5432/commerce_test?sslmode=disable"; go test ./... -count=1 -v
 ```
 
-预期：`internal/commerce` 里 13 个测试全部 `PASS`，没有 `SKIP`。出现 `SKIP` 说明环境变量没生效。
+预期：`internal/commerce` 里 14 个测试全部 `PASS`，没有 `SKIP`。出现 `SKIP` 说明环境变量没生效。
 
 最要紧的是这几个，它们对应的修复只做过纸面推演：
 
@@ -65,6 +65,8 @@ cd services/commerce; $env:GOTOOLCHAIN = "go1.26.11"; $env:COMMERCE_TEST_DATABAS
 | `TestDevSignInNeverTakesOverAnotherSignInsAccount` | 本地登录的两种边界情况不再是 500 |
 | `TestAccountFirstSeenAsAGiftRecipientIsStillManaged` | 先被赠礼建出来的账号仍然是托管账号 |
 | `TestConcurrentPurchasesOfOneSkinChargeOnce`、`TestRefundTakesBackGiftsUntilTheDebtIsCovered` | 并发只扣一次；退款追回赠礼 |
+| `TestAFullBackpackIsRefusedBeforeItCostsAnything` | 背包满 500 种时不卖、不领，不扣灵石 |
+| `TestPurchaseChargesOnceAndDelivers` | 除了只扣一次，还包括：价格和现价不一致时拒绝 |
 
 有失败的话，把完整输出交回 Claude Code，不要改 `services/commerce/` 里的代码。
 
@@ -91,7 +93,7 @@ $h = @{ Authorization = "Bearer $($s.token)" }
 Invoke-RestMethod -Uri "$base/v1/catalog" | ConvertTo-Json -Depth 5
 $o = Invoke-RestMethod -Method Post -Uri "$base/v1/orders" -Headers $h -ContentType "application/json" -Body '{"product_id":"spirit-300","provider":"dev"}'
 Invoke-RestMethod -Method Post -Uri "$base/v1/dev/orders/$($o.id)/pay" -Headers $h -ContentType "application/json" -Body '{}'
-Invoke-RestMethod -Method Post -Uri "$base/v1/purchases" -Headers $h -ContentType "application/json" -Body '{"request_id":"smoke-1","sku":"bubble-1445"}'
+Invoke-RestMethod -Method Post -Uri "$base/v1/purchases" -Headers $h -ContentType "application/json" -Body '{"request_id":"smoke-1","sku":"bubble-1445","price":120}'
 Start-Sleep -Seconds 3
 Invoke-RestMethod -Uri "$base/v1/me" -Headers $h | ConvertTo-Json -Depth 5
 (Invoke-RestMethod -Uri "http://127.0.0.1:18100/gm/api/accounts/1000001").profile.inventory | Where-Object id -eq 1445
@@ -107,6 +109,7 @@ Invoke-RestMethod -Uri "$base/v1/pass" -Headers $h | ConvertTo-Json -Depth 5
 | 5 | GM 查背包 | 有一行 `id` 1445、`quantity` 1 |
 | 6 | 把购买那一行原样再执行一次 | 应答和第一次相同，余额仍是 180 |
 | 7 | 把 `request_id` 改成 `smoke-2` 再买同一件 | 409，`error` 是 `already_owned` |
+| 7b | 买 `bubble-1189`，`price` 故意写成 1 | 409，`error` 是 `price_changed`，余额不变 |
 | 8 | `/v1/pass` | `points` 等于 3×胜场 + 2×（负场 + 平场），含冒险模式 |
 
 如果第 3 步就是 `already_owned`，说明 1000001 早就有 1445，换成 `bubble-1189` 再试。
@@ -125,18 +128,17 @@ Invoke-RestMethod -Uri "$base/v1/me" -Headers $h | ConvertTo-Json -Depth 5
 
 想从头再来：停掉商业服，执行 `docker compose -f services/commerce/docker-compose.yml down -v` 再 `up -d`。游戏服那边发出去的物品要用 GM 接口删（玩家离线时 `DELETE /gm/api/accounts/{uin}/inventory/{itemId}`）。
 
-### 0.5 客户端冒烟（现有界面看得到的部分）
+### 0.5 客户端冒烟
 
 | # | 操作 | 预期 |
 |---|---|---|
 | 1 | 三个服务都在跑。客户端用 1000001 登录 | 正常进大厅。`Player.log` 里没有异常。商业服的日志里出现 `/v1/auth/login`、`/v1/catalog`、`/v1/me`、`/v1/pass` 四行，状态码都是 200 |
 | 2 | 0.4 里买的 1445，在客户端背包里找 | 登录后就在背包里（不用游戏服重新下发） |
-| 3 | 客户端保持登录，用 0.4 的办法再买一件（例如 `bubble-1189`），然后打完一局 | 结算后背包里出现新买的这件，不用重新登录 |
+| 3 | 客户端保持登录，用 0.4 的办法再买一件（例如 `bubble-1189`，`price` 120），然后打完一局 | 结算后背包里出现新买的这件，不用重新登录 |
 | 4 | 穿上新买的泡泡，开一局 | 两个客户端里看到的都是新皮肤 |
-| 5 | **不启动**商业服，客户端登录、开局、结算 | 一切照常。没有吐司，没有异常，只是没有商城数据 |
-| 6 | 客户端登录着的时候停掉商业服，打完一局 | 一切照常，没有吐司 |
-
-第 3 步要等结算才刷新，是因为还没有界面去调用 `RequestCommerceRefresh`。
+| 5 | **不启动**商业服，客户端登录、开局、结算、打开商城页 | 一切照常。没有吐司，没有异常。商城页和以前一样，只有糖币商城 |
+| 6 | 接着第 5 步，不退出客户端，把商业服启动起来，再点一次商城页签 | 顶上出现「糖币商城 / 灵石商城 / 通行证」这一条，不用重新登录 |
+| 7 | 客户端登录着的时候停掉商业服，打完一局 | 一切照常，没有吐司 |
 
 ### 0.6 战场外观
 
@@ -161,26 +163,49 @@ foreach ($id in 401, 231, 13) { Invoke-RestMethod -Method Put -Uri "http://127.0
 
 水柱皮肤（`skins/flame_<ID>_f0..f8.png`）目前没有图，所以所有人的水柱都还是默认的，这是预期。
 
-「经典显示」和激励视频试穿在界面做出来之前没法从游戏里触发，先不验。
+「经典显示」在设置里，验收见 0.7。激励视频试穿要等小游戏平台层接好视频才会出现入口，桌面版看不到，这是预期。
 
-### 0.7 界面（归 `Unity/UI/`）
+### 0.7 商城界面验收
 
-要做的界面和它们用到的接口，都在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md) 第 8.3 节。清单：
+界面已经写好，需要你在游戏里看一遍。设计和每条规则的理由在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md) 第 8.3 节。三个服务都要在跑，用 1000001 登录。
 
-1. 灵石余额（`CommerceMe.Balance`）和充值档位（`CommerceCatalog.TopUps` → `RequestTopUp`）。
-2. 外观货架（`CommerceCatalog.Items` → `RequestCommercePurchase`）。已拥有的显示「已拥有」；`Delivered` 为假的显示「发放中」。
-3. 赠礼：同一个购买接口带上对方 UIN。显示本周剩余次数 `GiftsLeftThisWeek`。
-4. 通行证页（`CommercePass`、`CommerceCatalog.PassVolumes` → `RequestPassClaim`）。红点只在 `Claimable > 0` 时亮。
-5. 设置里的「经典显示」开关（`ClassicDisplay` / `SetClassicDisplay`），说明文字写「下一局生效」。
-6. 试穿入口：只在 `CanShowRewardedAd` 为真时显示（桌面版永远为假）。
-7. `CommerceCatalog` 为空时，以上入口全部隐藏。
-8. 打开商城页或通行证页时调用一次 `RequestCommerceRefresh()`。
+开始前让两个测试账号回到「没买过任何东西」：按 0.4 末尾清空商业服数据库；两个客户端都退出后，用 GM 接口删掉之前发过的泡泡：
 
-规则照 [MONETIZATION_PLAN.md](MONETIZATION_PLAN.md) §1：没有倒计时，没有限时，没有首充弹窗，没有每日任何东西。
+```powershell
+foreach ($u in 1000001, 1000002) { foreach ($id in 1189, 1445) { Invoke-RestMethod -Method Delete -Uri "http://127.0.0.1:18100/gm/api/accounts/$u/inventory/$id" | Out-Null } }
+```
+
+先把功能走一遍：
+
+| # | 操作 | 预期 |
+|---|---|---|
+| 1 | 点商城页签 | 顶上有一条：三个子页签、灵石余额、「充值」。默认停在糖币商城 |
+| 2 | 在糖币商城搜 1189、1445、401 | 搜不到：它们是灵石商品或通行证奖励。停掉商业服再重新登录，就又能搜到 |
+| 3 | 灵石商城 | 两款泡泡，图是红灯笼和青玉金龙（对局里的真实样子），不是旧图标。价格 120 灵石。桌面版没有试穿入口 |
+| 4 | 余额为 0 时点「购买」 | 弹确认框，写着「还差 120」，按钮是「去充值」 |
+| 5 | 充值 ¥30 档 | 余额变成 300。没有任何首充、限时提示 |
+| 6 | 点「购买」→「确认购买」，快速连点两下 | 只扣一次。余额 180。这一行先变「发放中」，一两秒后变「已拥有」，背包里有这件 |
+| 7 | 把另一款送给 1000002 | 要填对方 UIN。填自己、填空、填 0 都会提示重填，不会发请求。送成功后吐司写「已赠送给 1000002」，「本周还能送」减 1。对方重新打开商城页或打完一局，背包里就有 |
+| 8 | 送给一个不存在的 UIN（例如 999） | 吐司「没有找到这位玩家或这件商品」，余额不变 |
+| 9 | 通行证页 | 第 1 卷，10 级，每级两栏：免费、典藏。进度等于 3×胜 + 2×（负 + 平），12 分一级 |
+| 10 | 打到有奖励可领（免费轨第 2 级，24 分） | 子页签和顶栏的商城页签上各出现一个红点。点「领取」后红点消失，奖励进背包 |
+| 11 | 解锁典藏轨（180 灵石，余额不够就再充一次） | 已达到的典藏奖励马上变成「可领取」 |
+| 12 | 设置 → 打开「经典显示」，开一局 | 这个客户端里所有人都是默认泡泡，没有脚印、残影、入场特效；另一个已经开着的客户端不受影响（两个客户端共用 PlayerPrefs，重启后会一起变）。关掉后从下一局起恢复 |
+| 13 | 开着确认框时切到别的页签再切回来 | 确认框已经关掉 |
+
+再看画面。**我没有看过任何一张截图**，所以下面这些都要你判断，按 [AGENTS.md](../AGENTS.md) §2.5 的标准：
+
+- 文字有没有被截断或挤在一起。分别看 1280×720、940×554、手机宽屏（例如 2400×1080）和 4:3。
+- 子页签、货架行、通行证行的间距和字号，和你做的其他面板是否一致。
+- 确认框和充值框的边框花纹有没有压到文字。充值框有 7 档，是最高的一个。
+- 设置窗口加了一行开关，高度从 440 调到 478，看看底部按钮是否还在框内。
+
+版式、间距、字号、皮肤、图标，你可以直接改 `CommerceView.cs`。**规则不要改**：默认停在糖币商城、花灵石先确认、第一次点就关确认框、红点只在能领奖时亮、不加倒计时和弹窗。
 
 ### 0.8 不要做
 
 - 不要改 `server/`，不要动移动、同步、判定代码。
+- `CommerceView.cs` 只改版式和皮肤，规则见 0.7 末尾。
 - 不要改 `services/commerce/`、`Core/Commerce/`、`CommerceHttpTransport.cs`，以及 `QqtangGameApp`、`BattleArena3DView`、`ArtAssetResolver` 里的商业和外观代码。有问题把复现步骤和日志交回 Claude Code。
 - 不要把 `commerce.example.json` 里的密钥用到任何对外的环境。
 - 不要把图片和 `local-runtime/` 下的任何东西提交进 Git。

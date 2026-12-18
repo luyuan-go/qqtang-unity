@@ -145,16 +145,18 @@
   3. 在 `tools/prepare-art-cache.py` 的 `CORE_DAOIST_ASSETS` 里加 3 行。
   4. 跑一次 `python tools/prepare-art-cache.py`。
   5. 在 `StaticCatalogs.BubbleSkinNames` 里加上新名字，商城和背包才会显示新名字。
+  6. 要上架卖：在商业服的商品目录（`catalog.json`）的 `items` 里加一行 `sku`、`item_id`、`price`，重启商业服。界面代码不用改，货架会自己多出这一行；这件物品也会自动从糖币商城里隐藏。
 
-## 10. 进度：商业服与战场外观（2026-12-10）
+## 10. 进度：商业服、商城界面与战场外观（2026-12-13）
 
 - **商业服写完**（`services/commerce/`）：平台登录并托管游戏账号、灵石钱包和流水、充值订单与支付通知、购买和赠礼、退款与赠礼追回、永不过期通行证、激励视频试穿、发货到游戏背包。无状态、可多副本；一致性靠 PostgreSQL 的行锁和唯一约束。细节和每个设计决定的理由在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md)。
-- **客户端逻辑写完**：`CommerceClient`、三个状态字段、`QqtangGameApp` 里给界面用的 `Request*`。商业服连不上时游戏照常能玩，只是没有商城。
+- **客户端逻辑写完**：`CommerceClient`、三个状态字段、`QqtangGameApp` 里给界面用的 `Request*`。商业服连不上时游戏照常能玩，只是没有灵石商城。
+- **商城界面写完**（`Unity/UI/CommerceView.cs`）：商城页签里加了「灵石商城」和「通行证」两页，含余额、充值、外观货架、赠礼、试穿入口、一键领奖；设置里加了「经典显示」。默认仍停在糖币商城，没有倒计时、限时、首充弹窗。每条决定的理由在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md) 第 8.3 节。
+- **灵石商品不再用糖币卖**：两款泡泡和通行证奖励原来也在糖币商城里，糖币几乎无限，等于白送。客户端的糖币商城不再列出它们；游戏服的商城表要在上线前一起改。
 - **§3 第 1–3 项全部接通**：每个玩家各自的泡泡皮肤、爆炸水柱皮肤、残影、脚印、入场特效，加上「经典显示」和「试穿只有自己看得见」。残影、脚印、入场特效还没有美术，先用占位图。
 - **定价按 §7 落在示例目录里**（`services/commerce/catalog.example.json`）：泡泡皮肤 120 灵石，通行证典藏轨 180 灵石，7 个充值档。
 - **还没做**：
-  - 界面（商城、钱包、通行证页、赠礼、「经典显示」开关）。清单在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 0.7。
-  - 依赖数据库的测试、Unity 构建、游戏内画面检查：交给 Gemini，步骤在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节。
+  - 依赖数据库的测试、Unity 构建、游戏内画面检查（商城界面还没有人看过）：交给 Gemini，步骤在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节。
   - 真实的平台登录和支付适配器：要商户号和版号，见 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md) 第 11 节。
 - **加新外观的美术文件名**（都放 `ArtCache/daoist/skins/`，只认道风美术）：
   - 水柱：`flame_<泡泡皮肤ID>_f0..f8.png`，9 张，每张和默认 `effects/flame_f<n>` 同尺寸。

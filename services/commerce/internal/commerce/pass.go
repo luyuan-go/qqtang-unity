@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 
+	"qqtang/commerce/internal/gm"
 	"qqtang/commerce/internal/pass"
 )
 
@@ -39,10 +40,11 @@ type reward struct {
 
 // Pass reads progress from the game's settled match record, never from the client.
 func (s *Service) Pass(ctx context.Context, uin uint32) (PassState, error) {
-	points, err := s.passPoints(ctx, uin)
+	account, err := s.matchRecord(ctx, uin)
 	if err != nil {
 		return PassState{}, err
 	}
+	points := passPoints(account)
 	state := PassState{Points: points, Volumes: []VolumeState{}}
 	err = s.inSnapshot(ctx, func(tx *sql.Tx) error {
 		premium, claimed, err := loadPassOwnership(ctx, tx, uin)
@@ -78,11 +80,11 @@ func (s *Service) ClaimPass(ctx context.Context, uin uint32, volumeNumber int) (
 	if !ok {
 		return PassState{}, fail(ErrNotFound, "no pass volume %d", volumeNumber)
 	}
-	points, err := s.passPoints(ctx, uin)
+	account, err := s.matchRecord(ctx, uin)
 	if err != nil {
 		return PassState{}, err
 	}
-	reached := pass.TiersReached(points, volumeNumber)
+	reached := pass.TiersReached(passPoints(account), volumeNumber)
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := lockAccount(ctx, tx, uin); err != nil {
 			return err
@@ -91,7 +93,16 @@ func (s *Service) ClaimPass(ctx context.Context, uin uint32, volumeNumber int) (
 		if err != nil {
 			return err
 		}
-		for _, r := range rewardsDue(volume, reached, premium[volumeNumber], claimed) {
+		due := rewardsDue(volume, reached, premium[volumeNumber], claimed)
+		items := make([]uint16, len(due))
+		for i, r := range due {
+			items[i] = r.itemID
+		}
+		if !account.HasRoomFor(items...) {
+			// Nothing is claimed, and nothing is lost: rewards never expire.
+			return fail(ErrInventoryFull, "player %d has no room for %d rewards (at most %d kinds of item)", uin, len(due), gm.MaxItemKinds)
+		}
+		for _, r := range due {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO pass_claims (uin, volume, tier, track, item_id) VALUES ($1, $2, $3, $4, $5)`,
 				uin, volumeNumber, r.tier, r.track, r.itemID); err != nil {
 				return err
@@ -109,18 +120,22 @@ func (s *Service) ClaimPass(ctx context.Context, uin uint32, volumeNumber int) (
 	return s.Pass(ctx, uin)
 }
 
-// passPoints converts the game's settled record (competitive plus adventure) into pass points.
-func (s *Service) passPoints(ctx context.Context, uin uint32) (int64, error) {
+func (s *Service) matchRecord(ctx context.Context, uin uint32) (gm.Account, error) {
 	account, err := s.game.Account(ctx, uin)
 	if err != nil {
-		return 0, fmt.Errorf("read match record of %d: %w", uin, err)
+		return gm.Account{}, fmt.Errorf("read match record of %d: %w", uin, err)
 	}
+	return account, nil
+}
+
+// passPoints converts the game's settled record (competitive plus adventure) into pass points.
+func passPoints(account gm.Account) int64 {
 	info := account.Profile.GameInfo
 	return pass.Points(pass.Record{
 		Wins:   uint64(info.Wins) + uint64(info.ExtWins),
 		Losses: uint64(info.Losses) + uint64(info.ExtLosses),
 		Draws:  uint64(info.Draws) + uint64(info.ExtDraws),
-	}), nil
+	})
 }
 
 // rewardsDue lists rewards the player has reached in a volume and not claimed yet.

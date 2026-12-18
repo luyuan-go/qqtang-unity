@@ -247,7 +247,7 @@ namespace Qqtang.UnityClient.UI
             UiFactory.Stretch(_settingsModal);
             var sCard = UiFactory.CreateWindowFrame(_settingsModal, "Card");
             sCard.anchorMin = sCard.anchorMax = sCard.pivot = new Vector2(0.5f, 0.5f);
-            sCard.sizeDelta = new Vector2(520f, 440f);
+            sCard.sizeDelta = new Vector2(520f, 478f);
             UiFactory.AddVLayout(sCard.gameObject, 9f, 30, 24);
 
             UiFactory.CreateTitlePlaque(sCard, "客户端设置 · 音画与三端操作", 16, 38f);
@@ -258,6 +258,7 @@ namespace Qqtang.UnityClient.UI
             _zoomSlider = UiFactory.CreateSlider(sCard, "镜头缩放", 0.75f, 1.30f, 1.0f, _ => PushSettings());
             _muteToggle = UiFactory.CreateToggle(sCard, "全局静音 (Mute)", false, _ => PushSettings());
             _touchToggle = UiFactory.CreateToggle(sCard, "始终显示移动端触控摇杆与放泡键（PC 也可预览）", false, _ => PushSettings());
+            UiFactory.CreateToggle(sCard, "经典显示：对局里所有人都用默认外观（下一局生效）", _ctx.App.ClassicDisplay, _ctx.App.SetClassicDisplay);
 
             _artStatsText = UiFactory.CreateText(sCard, "美术资源统计: 统计中...", 12, UiFactory.AccentCeladon);
             UiFactory.SetLayout(_artStatsText.gameObject, prefH: 22f);
@@ -380,6 +381,7 @@ namespace Qqtang.UnityClient.UI
             string rank = StaticCatalogs.GetRankTitle(s.GameInfo?.Degree ?? 1);
             _profileText.text = $"{s.Nickname} ({s.Uin}) | {rank}";
             _moneyText.text = $"糖币: {s.GameInfo?.Money ?? 0}";
+            _tabButtons[MainTab.Shop].GetComponentInChildren<Text>(true).text = "商城" + CommerceView.PassDot(s);
             int rtt = _ctx.Session != null ? _ctx.Session.LastHelloRttMs : -1;
             if (rtt != _lastLobbyPingMs && _pingText != null)
             {

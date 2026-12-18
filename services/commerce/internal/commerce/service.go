@@ -36,6 +36,8 @@ var (
 	ErrUnauthorized      = errors.New("unauthorized")
 	ErrNotFound          = errors.New("not_found")
 	ErrAlreadyOwned      = errors.New("already_owned")
+	ErrInventoryFull     = errors.New("inventory_full")
+	ErrPriceChanged      = errors.New("price_changed")
 	ErrInsufficientFunds = errors.New("insufficient_funds")
 	ErrLimitReached      = errors.New("limit_reached")
 	ErrDisabled          = errors.New("disabled")

@@ -1,18 +1,18 @@
-# 商业服（commerce service）：设计、实现与交接（2026-12-10）
+# 商业服（commerce service）：设计、实现与交接（2026-12-10，2026-12-13 补上界面）
 
-> 范围：真钱和外观相关的全部服务端代码（`services/commerce/`，Go）与客户端的非界面代码（`client/Assets/Scripts/Core/Commerce/`、`Unity/CommerceHttpTransport.cs`，以及 `QqtangGameApp`、`BattleArena3DView`、`ArtAssetResolver`、`StaticCatalogs`、`ClientStateStore` 里的相关部分）。
+> 范围：真钱和外观相关的全部服务端代码（`services/commerce/`，Go）与客户端代码（`client/Assets/Scripts/Core/Commerce/`、`Unity/CommerceHttpTransport.cs`、`Unity/UI/CommerceView.cs`，以及 `QqtangGameApp`、`BattleArena3DView`、`ArtAssetResolver`、`StaticCatalogs`、`ClientStateStore` 里的相关部分）。
 > 上位文档：[MONETIZATION_PLAN.md](MONETIZATION_PLAN.md)（卖什么、不卖什么）。本文回答「怎么做的、为什么这么做、还差什么」。
-> 交给 Gemini 的编译、测试和界面清单在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节。
+> 交给 Gemini 的编译、测试和画面验收清单在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节。
 
 ## 0. 结论
 
 | 部分 | 状态 |
 |---|---|
 | 商业服代码（登录、灵石钱包、充值订单、购买与赠礼、通行证、激励视频试穿、发货到游戏） | 写完。`go build`、`go vet`、`gofmt` 干净；不需要数据库的测试全过 |
-| 商业服里依赖 PostgreSQL 的 12 个测试 | **没跑过**：本机没有数据库。交给 Gemini 跑（第 12 节） |
+| 商业服里依赖 PostgreSQL 的 13 个测试 | **没跑过**：本机没有数据库。交给 Gemini 跑（第 12 节） |
 | 客户端商业逻辑（HTTP 客户端、状态、`QqtangGameApp.Request*` 接口） | 写完。CoreTests 40/40 通过 |
 | 客户端战场外观（每人各自的泡泡、爆炸水柱、残影、脚印、入场特效、「经典显示」、试穿） | 写完。Unity 层用 Unity 自带的引用程序集做过一次只编译检查，0 错 0 警告；**没有在游戏里看过** |
-| 商城、钱包、通行证、赠礼、「经典显示」开关这些**界面** | **没做**。`Unity/UI/` 归 Gemini，接口见第 8.3 节 |
+| 商城、钱包、通行证、赠礼、「经典显示」开关这些**界面** | 写完（`Unity/UI/CommerceView.cs`，第 8.3 节）。只编译检查 0 错 0 警告；**没有在游戏里看过**，画面验收归 Gemini |
 | `server/` | 一行没改。`git diff --name-only HEAD -- server/` 为空 |
 | 移动、同步、判定、手感代码 | 一行没改（第 8.5 节说明外观代码为什么碰不到它们） |
 
@@ -71,7 +71,7 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 | `POST /v1/pass/claim` | 一键领取某一卷里已达到的全部奖励 | `volume` | 同 `GET /v1/pass` |
 | `POST /v1/orders` | 开一张充值订单 | `product_id`、`provider` | `id`、`product_id`、`amount_cents`、`spirit`、`provider`、`state` |
 | `GET /v1/orders/{id}` | 查自己的订单 | — | 同上 |
-| `POST /v1/purchases` | 用灵石买外观或通行证典藏轨；带 `recipient_uin` 就是赠礼 | `request_id`、`sku`、`recipient_uin`（可选） | `id`、`sku`、`price`、`recipient_uin`、`item_id`、`pass_volume`、`balance` |
+| `POST /v1/purchases` | 用灵石买外观或通行证典藏轨；带 `recipient_uin` 就是赠礼 | `request_id`、`sku`、`price`（玩家看到的价格，见 5.12）、`recipient_uin`（可选） | `id`、`sku`、`price`、`recipient_uin`、`item_id`、`pass_volume`、`balance` |
 | `POST /v1/ads/reward` | 上报看完一条激励视频，换 1 小时试穿 | `request_id`、`item_id` | `item_id`、`expires_at` |
 | `POST /v1/payments/{provider}/notify` | 支付平台的服务器通知 | 由平台决定，适配器验签 | 204 |
 | `POST /v1/dev/orders/{id}/pay` | 只在开发环境存在：把自己的 `dev` 订单标成已支付 | `{}` | 订单 |
@@ -86,6 +86,8 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 | `disabled` | 403 | 功能关着（激励视频） |
 | `not_found` | 404 | 没有这个商品、订单、玩家 |
 | `already_owned`、`conflict` | 409 | 已经有了；或状态冲突（例如退款通知先于支付通知到达） |
+| `price_changed` | 409 | 现价和玩家看到的不一样（5.12）。没有扣灵石 |
+| `inventory_full` | 409 | 收货人的背包放不下（5.13）。没有扣灵石，通行证奖励也没有领掉 |
 | `limit_reached` | 429 | 本周次数用完，或账号不满 7 天不能赠礼 |
 | `internal` | 500 | 意外错误。详情只进日志，不给客户端 |
 
@@ -187,6 +189,21 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 
 赠礼还要求送礼账号在商业服首次登录满 7 天（开发环境为 0）。方案里原来写的是「好友满 7 天」，但 GM 接口读不到好友关系，所以换成了账号年龄：同样挡住「新建小号立刻转移」。
 
+### 5.12 只按玩家看到的价格成交
+
+- **问题**：客户端登录时拉一次商品目录，之后一直显示那时的价格。商业服改了价，没重新登录的玩家在确认框里看到 120，实际却会被扣 150。
+- **做法**：购买请求必须带上玩家看到的 `price`。和现价不一致就返回 `price_changed`，一分不扣；客户端重新拉目录，让玩家看着新价格再决定。
+- **顺序有讲究**：先查 `request_id` 有没有成交过，再比价格。所以「已经买成、只是应答丢了」的重发，即使中间改了价，拿到的仍是第一次的结果，不会变成报错。
+- **滚动发布也靠它**：改价时新旧副本会同时在线几分钟，目录来自旧副本、购买落在新副本是正常情况。有了这条检查，最坏只是提示一次「价格有变动」，不会多扣。
+- 真钱充值不需要这一步：付款金额由支付平台自己的收银台再显示一遍，到账的灵石数在开订单时就定死在订单里。
+
+### 5.13 背包放不下就不卖、不领
+
+- **问题**：游戏服规定一个账号最多 500 种物品，满了以后 GM 发新物品会返回 409。之前商业服不知道这个上限：背包满的玩家照样能下单，灵石扣了，物品永远停在「发放中」。
+- **做法**：购买和赠礼前读收货人的背包（这一步本来就要做，用来判断「已经拥有」），放不下就返回 `inventory_full`，不扣灵石。领通行证时，这一次要领的几件必须全放得下，否则一件都不领；奖励不会过期，腾出位置再领就是。
+- **剩下的缝隙**：检查之后、到账之前的一两秒里，玩家在游戏里又拿到别的新物品，正好占掉最后一格。这种情况不会丢东西：发货会一直重试，有空位就送达（5.6）。
+- 测试：`TestHasRoomForStopsAtTheGamesItemLimit`（不需要数据库）、`TestAFullBackpackIsRefusedBeforeItCostsAnything`。
+
 ## 6. 水平扩展
 
 - **无状态副本**：进程里不存会话，不存计数，不存缓存。加副本、减副本、滚动重启随时可以做，按 CPU 或请求延迟伸缩即可。
@@ -222,26 +239,45 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 | `Core/State/ClientStateStore.cs` | `CommerceCatalog`、`CommerceMe`、`CommercePass` 三个状态和对应的 `Apply*` |
 | `Core/State/StaticCatalogs.cs` | `BattleCosmetics`、`EquippedBattleCosmetics`、`WithTryOns` |
 | `Unity/QqtangGameApp.cs` | 登录后接上商业服；给界面用的 `Request*` |
+| `Unity/UI/CommerceView.cs` | 商城页签里灵石这一侧的全部界面：余额、充值、外观货架、赠礼、试穿入口、通行证 |
+| `Unity/UI/LobbyAndNavView.cs`、`Unity/UI/InventoryShopCraftView.cs` | 各加了几行：设置里的「经典显示」、商城页签上的红点；糖币商城不再列出灵石商品 |
 | `Unity/BattleArena3DView.cs`、`Unity/ArtAssetResolver.cs` | 战场上画外观 |
 
 Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开工程后要一起提交。
 
 ### 8.2 流程
 
-- **本地测试登录**：照旧用 UIN 和密码登录游戏服。登录成功后，客户端用 `dev` 方式、以这个 UIN 登录商业服，然后拉目录、钱包和通行证。商业服连不上时三个状态保持为空，商城入口应当隐藏，游戏照常能玩。
+- **本地测试登录**：照旧用 UIN 和密码登录游戏服。登录成功后，客户端用 `dev` 方式、以这个 UIN 登录商业服，然后拉目录、钱包和通行证。商业服连不上时三个状态保持为空，灵石商城和通行证不显示，糖币商城和游戏照常。之后每次打开商城页、每局结算都会再找一次，所以商业服重启后玩家不用重新登录。
 - **平台登录**（`RequestPlatformLogin`）：先拿平台凭据登录商业服，商业服返回 UIN 和一次性游戏密码，再用它们登录游戏服。
 - **什么时候刷新**：登录后、每局结算后（通行证进度变了）、界面调用 `RequestCommerceRefresh` 时（打开商城或通行证页）。
 - **购买或领取之后**：重新拉 `/v1/me`，每秒一次、最多 5 次，直到物品显示「已送达」。送达的物品由 `ApplyCommerceMe` 补进本地背包，不用重新登录。
 - **商业服地址**：`PlayerPrefs` 的 `qqt_commerce_url`，默认 `http://127.0.0.1:18200`。发布版必须改成 HTTPS 地址（第 11 节）。
 - **会话 12 小时过期**：本地测试登录会自动重登；生产环境提示「商城登录已过期，请重新登录」。
 
-### 8.3 给界面用的接口（Gemini）
+### 8.3 界面，以及它用的接口
+
+界面全在 `Unity/UI/CommerceView.cs`。商城页签顶上多了一条：「糖币商城 / 灵石商城 / 通行证」三个子页签、灵石余额、充值按钮。每一条决定和它的理由：
+
+| 做法 | 为什么 |
+|---|---|
+| 放在商城页签里面，不新开顶层页签；默认停在糖币商城 | 顶栏已经排满；也不把花钱的页面推到玩家面前 |
+| 目录、钱包、通行证三样都拿到了才显示这一条 | 商业服没开时，商城页签和以前完全一样，不会有点了没反应的按钮 |
+| 货架上画的是这件外观在对局里的真实样子，没有对局美术时才用背包图标 | 背包图标还是原版旧图：1189 的图标是冰蓝泡泡，对局里是红灯笼。照图标卖等于货不对板 |
+| 每次花灵石都先弹确认框，写明价格、余额、买后剩多少 | 花钱的动作要看清楚再点 |
+| 第一次点「确认」就先关掉确认框，再发请求 | 连点两下，第二下点不到东西。服务端还有 `request_id` 和「每件只能拥有一次」两层兜底 |
+| 余额不够时，确认按钮变成「去充值」；这个版本不能充值就写「灵石不足」并禁用 | 不留一个点下去必然报错的按钮 |
+| 充值入口只在 `CanTopUp` 为真时出现：有档位、商业服收这个渠道、本机接好了支付 | 正式版在支付适配器接好之前，不会露出充值按钮 |
+| 钱包、物品、通行证拿到新数据时才重建列表 | 界面状态随时在变。每次都重建的话，按下和抬起之间按钮被换掉，玩家那一下就白点了 |
+| 红点只表示「有通行证奖励可以领」，子页签和顶栏的商城页签上各一个 | 红点是方便，不是催促。新商品、余额都不亮红点 |
+| 试穿入口只在有视频可播时出现；正在试穿的写「试穿中」，不显示剩余时间 | 方案 §1 不要倒计时 |
+| 糖币商城不列出灵石商品和通行证奖励 | 第 9 节。商业服没开时照旧全部列出 |
+| 「经典显示」放在设置里，一直可见 | 别人的皮肤来自游戏服，和商业服开没开无关 |
 
 读状态（`ClientStateStore`，变化时 `StateVersion` 会变）：
 
 | 字段 | 内容 | 为空表示 |
 |---|---|---|
-| `CommerceCatalog` | `Items[]{Sku, ItemId, Price}`、`TopUps[]{ProductId, AmountCents, Spirit}`、`PassVolumes[]{Volume, Sku, Price, Free[10], Premium[10]}`、`PaymentProviders`、`AdsEnabled` | 商业服没连上：隐藏商城 |
+| `CommerceCatalog` | `Items[]{Sku, ItemId, Price}`、`TopUps[]{ProductId, AmountCents, Spirit}`、`PassVolumes[]{Volume, Sku, Price, Free[10], Premium[10]}`、`PaymentProviders`、`AdsEnabled`；`AllItemIds()` 是货架和通行证的全部物品 | 商业服没连上：隐藏灵石商城和通行证 |
 | `CommerceMe` | `Balance`、`Items[]{ItemId, Delivered}`、`PremiumVolumes`、`GiftsLeftThisWeek`、`AdsLeftThisWeek`、`TryOns[]{ItemId, ExpiresAtUnix}` | 同上 |
 | `CommercePass` | `Points`、`Volumes[]{Volume, Progress(0..120), TiersReached, Premium, ClaimedFree, ClaimedPremium, Claimable}` | 同上 |
 
@@ -249,9 +285,9 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 
 | 接口 | 用途 |
 |---|---|
-| `RequestCommerceRefresh()` | 打开商城或通行证页时调用 |
-| `RequestTopUp(productId)` | 充值。本地用 `dev` 支付，直接到账 |
-| `RequestCommercePurchase(sku, recipientUin = 0)` | 买外观或典藏轨；`recipientUin` 非 0 是赠礼 |
+| `RequestCommerceRefresh()` | 打开商城或通行证页时调用。登录时没连上商业服的话，它会重新找一次 |
+| `RequestTopUp(productId)` | 充值。本地用 `dev` 支付，直接到账。入口只在 `CanTopUp` 为真时显示 |
+| `RequestCommercePurchase(sku, price, recipientUin = 0)` | 买外观或典藏轨；`price` 传玩家看到的价格（5.12）；`recipientUin` 非 0 是赠礼 |
 | `RequestPassClaim(volume)` | 一键领取。红点只在 `Claimable > 0` 时亮 |
 | `RequestAdTryOn(itemId)` | 看视频换试穿。入口只在 `CanShowRewardedAd` 为真时显示 |
 | `ClassicDisplay` / `SetClassicDisplay(bool)` | 「经典显示」开关，下一局生效 |
@@ -259,7 +295,7 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 
 平台层（以后接微信、抖音、Steam 时设置，界面不用管）：`ShowRewardedAd`、`PaymentProvider`、`PayOrder`。
 
-现有的 `Request*` 签名和 `UiContext` 都没有改。结果和错误通过现有的吐司提示给出。
+原有的 `Request*` 签名和 `UiContext` 都没有改。结果和错误通过现有的吐司提示给出，玩家会碰到的错误种类都有中文说明（`CommerceErrorText`）。
 
 ### 8.4 几个容易做错的地方
 
@@ -320,6 +356,10 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 | 200 但内容不完整或不是 JSON | 被当成「成功，余额 0、没有物品」 | 8.4 |
 | 草丛里的玩家会留下脚印 | 花钱买的外观反而暴露自己 | 8.5 |
 | 水柱皮肤只预热了 9 帧 | 对局中第一次用到其余帧号时有一次小的分配 | 36 帧全部预热 |
+| 背包满 500 种的玩家还能下单 | 扣了灵石，物品永远「发放中」 | 5.13 |
+| 改价以后，没重新登录的玩家看到旧价、被扣新价 | 实扣和确认框写的不一样 | 5.12 |
+| 要卖 120 灵石的泡泡，同时在糖币商城里几乎白送（测试账号有近一亿糖币） | 没有人需要充值 | 糖币商城不再列出灵石商品和通行证奖励。游戏服那一侧见第 10 节 |
+| 登录那一刻商业服正好没应答 | 这次登录期间一直看不到商城，要重新登录才有 | 打开商城页、每局结算时重新找一次 |
 
 ## 10. 有意保留的边界
 
@@ -332,7 +372,11 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 | 令牌过期前不能单独吊销 | 换来的是不需要会话存储（第 6 节）。有效期 12 小时 |
 | 充值到账后才开始算赠礼追回的时间点 | 只追回「这笔充值之后」送出的礼物，之前送的和这笔钱无关 |
 | 重试之间没有等待 | `Core` 里不能用 Unity 的等待，也不能用 `Task.Delay`。最多 3 次，之后提示玩家稍后再试 |
-| 糖币商城里仍然能看到同一批外观 | 游戏服的商城表来自原版数据。上线前要把真钱商品从糖币商城表里拿掉（改数据文件，不改 `server/` 代码），见第 11 节 |
+| 改过的客户端仍然能用糖币买到灵石商品 | 我们的客户端已经不列出它们，但游戏服照样接受这样的购买请求。要彻底堵上，得在上线前把这些商品从游戏服的商城表里拿掉（改数据文件，不改 `server/` 代码），见第 11 节 |
+| 一次要领的通行证奖励放不下时，一件都不领 | 比「领一半、剩一半」好解释。奖励不会过期 |
+| 赠礼要手填对方的 UIN，没有好友选择器 | 先把功能做通。UIN 在好友列表和顶栏上都看得到 |
+| 收礼的人没有「谁送了你什么」的提示 | 物品会直接出现在背包里，但 `/v1/me` 不带赠送人。要做的话加一个字段和一条提示 |
+| 货架上没有「穿上」按钮，买完要去背包穿 | 背包本来就能穿，不做第二个入口 |
 
 ## 11. 上线前还要做的事（都不在这次的代码范围内）
 
@@ -343,7 +387,7 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 5. **客户端发布版的商业服地址**：现在默认是本机 HTTP 地址。安卓默认禁止明文 HTTP，小游戏只允许 HTTPS。
 6. **表结构迁移**：上线后改表要换成带版本号的迁移，不能再整库重建。
 7. **指标**：现在只有结构化日志。上线前接上指标采集（请求量、延迟、发货积压 `count(*) WHERE synced_version < version`、发货失败次数）。
-8. **把真钱商品从糖币商城下架**，并替换原版物品表、地图和美术（[MONETIZATION_PLAN.md](MONETIZATION_PLAN.md) §6）。
+8. **把真钱商品从游戏服的糖币商城表里拿掉**（客户端已经不显示，但服务端还会卖，见第 10 节），并替换原版物品表、地图和美术（[MONETIZATION_PLAN.md](MONETIZATION_PLAN.md) §6）。
 9. **小游戏的游戏连接**：游戏本身的网络层还是 TCP/UDP 套接字，WebGL 用不了，要先做 WebSocket 通道（[THREE_PLATFORM_ARCHITECTURE.md](THREE_PLATFORM_ARCHITECTURE.md)）。商业服这一侧已经是 WebGL 可用的。
 10. **Java**：本项目没有 Java 代码（服务端 Go，客户端 C#，工具 Python），这一项没有要做的事。
 
@@ -373,7 +417,7 @@ docker compose -f services/commerce/docker-compose.yml exec postgres createdb -U
 cd services/commerce; $env:GOTOOLCHAIN = "go1.26.11"; $env:COMMERCE_TEST_DATABASE_URL = "postgres://commerce:commerce@127.0.0.1:5432/commerce_test?sslmode=disable"; go test ./... -count=1
 ```
 
-不设 `COMMERCE_TEST_DATABASE_URL` 时，这 12 个测试会被跳过而不是失败，看输出时注意区分。
+不设 `COMMERCE_TEST_DATABASE_URL` 时，这 13 个测试会被跳过而不是失败，看输出时注意区分。
 
 客户端：
 

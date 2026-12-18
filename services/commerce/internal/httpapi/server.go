@@ -252,6 +252,8 @@ var errorStatus = []struct {
 	{commerce.ErrDisabled, http.StatusForbidden},
 	{commerce.ErrNotFound, http.StatusNotFound},
 	{commerce.ErrAlreadyOwned, http.StatusConflict},
+	{commerce.ErrInventoryFull, http.StatusConflict},
+	{commerce.ErrPriceChanged, http.StatusConflict},
 	{commerce.ErrConflict, http.StatusConflict},
 	{commerce.ErrLimitReached, http.StatusTooManyRequests},
 }
