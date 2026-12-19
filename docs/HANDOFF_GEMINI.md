@@ -1,5 +1,6 @@
 # 交接给 Gemini
 
+> **第 7 节是最新的交接**（2026-12-19）：用对照工具跑 1 亿局手感对照，外加一处客户端修复的构建和冒烟。
 > **第 0 节是新交接**（2026-12-10 写，2026-12-13 更新）：商业服、客户端商业接入和商城界面，还没验收。
 > 第 1–6 节是 2026-12-08 的泡泡皮肤验收，已于当天 6 条用例全部通过，留作记录。截图在 `local-runtime/skin-check/qa-evidence/`，日志是同目录下的 `client-a.log` 和 `client-b.log`。2026-12-09 跟进：商城和背包已改用新名字（见第 4 节）。
 
@@ -24,7 +25,7 @@
    ```powershell
    git diff --name-only HEAD -- server/
    ```
-2. 客户端核心测试，要 40/40：
+2. 客户端核心测试，要全部通过（写这一节时是 40/40，2026-12-19 加了一项，现在是 41/41）：
    ```powershell
    dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
    ```
@@ -304,3 +305,113 @@ foreach ($u in 1000001, 1000002) { foreach ($id in 1189, 1445) { Invoke-RestMeth
 ## 6. 以后加新皮肤
 
 步骤见 `docs/MONETIZATION_PLAN.md` 第 9 节的「加新皮肤的步骤」。
+
+## 7. 手感两端对照：跑 1 亿局（2026-12-19 交接）
+
+用户要求：按 Claude Code 核对手感的同一套办法，跑 1 亿局对照。办法、数据格式、判定规则都写在 [HANDOFF_CLAUDE_CODE.md](HANDOFF_CLAUDE_CODE.md) 的“两端对照工具”一节，这里只写你要做的事。
+
+### 7.1 这是什么
+
+一条命令 `tools/run-parity-diff.ps1`：让 `server/` 里的参考引擎和客户端核心 `client/Assets/Scripts/Core` 跑同样的随机输入，每一步的结果逐字比较。它不启动游戏，不需要服务器进程，不需要数据库，也不动 `server/`（它在 `%TEMP%\qqtang-parity-diff` 里复制一份再用）。
+
+“一局”是一段几秒钟的随机对局：随机小地图，一个角色随机地走、拐、顶泡、放泡，直到被困或者走满 150~399 步。它不是一场完整的 8 人比赛。
+
+### 7.2 现在的状态
+
+| 项 | Claude Code 做过的 | 没做的 |
+|---|---|---|
+| 对照工具 | 快速检查通过；修复之后累计约 409 万局（6.3 亿步）全部一致；故意改错的自检都能报出来 | 1 亿局没有跑完，只跑了前 16 批 |
+| 客户端核心的一处修复：箱子在 500 ms 倒计时里再被炸一次，倒计时要重新算（`Rule1BattleSimulation.cs`，是这套对照查出来的） | CoreTests 41/41；对照一致 | 没有做 Unity 构建，没有在游戏里看过 |
+
+这些改动已于 2026-12-19 提交到 `main`（`git log --oneline -1 -- tools/run-parity-diff.ps1` 能看到是哪一次）：`client/Assets/Scripts/Core/Battle/Rule1BattleSimulation.cs`、`client/CoreTests/NativeParityTests.cs`、`tools/run-parity-diff.ps1`、`tools/parity-diff/`、两份交接文档。
+
+### 7.3 先做的检查
+
+1. 只读目录没有人动过，输出必须为空：
+   ```powershell
+   git diff --name-only HEAD -- server/
+   ```
+2. 客户端核心测试，要 41 项全过：
+   ```powershell
+   dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
+   ```
+3. 对照的快速检查，十几秒（另加编译）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1
+   ```
+   应该看到 10 行 `MATCH`，然后是 `RESULT: client core is identical to the reference engine on every case.`，退出码 0。
+
+### 7.4 跑 1 亿局
+
+什么时候开始由用户定：它会让 CPU 满载十个小时上下。
+
+分三段跑。三段的种子相同，后一段会跳过前一段已经比完的批，所以不会重复花时间。
+
+```powershell
+# 第一段：16 批 = 96 万局，5~9 分钟。Claude Code 跑过这 16 批（全部一致），但之后比对程序改过一行构建设置，那次的记录不算数，这一段会实际重跑。
+powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1 -Batches 16 -Scale 100 -Jobs 16
+```
+
+```powershell
+# 第二段：167 批 = 1,002 万局，约 1~1.5 小时
+powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1 -Batches 167 -Scale 100 -Jobs 16
+```
+
+```powershell
+# 第三段：1,667 批 = 1 亿零 2 万局，约 9.5~15 小时（按 12-19 本机三次实测的速度估的，快慢取决于别的程序占了多少 CPU）
+powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1 -Batches 1667 -Scale 100 -Jobs 16
+```
+
+要注意的：
+- **一次只能有一个运行**，它们共用 `%TEMP%\qqtang-parity-diff`。
+- **运行期间不要改** `client/Assets/Scripts/Core`、`server/`、`tools/parity-diff` 里的文件（拉代码、切换提交如果带来这些目录的变化，效果一样）。这些一变，下次启动时两端程序就变了，已经比完的批会全部重来。正在跑的那一次不受影响；只是提交、内容没变也不受影响。
+- **中断了就再执行同一条命令**（关了窗口、Ctrl+C、蓝屏、断电都一样），它从没比完的批接着跑。开头会有一行 `[resume] x of y batches were already compared with these builds`。
+- 跑的时候 CPU 一直满载。想少占一点，把 `-Jobs` 改小（比如 8），总时间相应变长。中途换 `-Jobs` 不影响续跑。
+- 电脑不要进入睡眠。
+- 这台电脑最近仍有意外关机（系统日志里 12-15 和 12-18 各有记录），满载十来个小时，中途断掉并不意外。断了就照上面那条续跑；没写完的记录启动时会被自动删掉重比，不会被当成已完成。
+- 进度最多每分钟打印一行：`[时间] x of 1667 batches identical`。
+- 磁盘只会多出每批一条几 KB 的记录。
+
+### 7.5 结果怎么看
+
+**全部一致**：最后是下面这样，退出码 0。把从 `RESULT:` 到 `[done]` 的整段贴回来，再写上几次运行加起来一共用了多久。
+
+```
+RESULT: all 1667 batches identical (seeds 20261218..20262884, scale 100). Cases compared in total:
+       100,020,000  random walks: whole steps, offline code path
+       100,020,000  random walks: whole steps, online code path (local player arbitrates)
+               ...
+[done] ... s for this run; records in ...
+```
+
+**有差异**：运行会停下，输出里有这样几行，退出码 1。
+
+```
+MISMATCH <哪一组>: n/N identical
+    - <样例：输入、go 的结果、c# 的结果>
+FAILED: batch with seed <种子> (scale 100); harness exit code 1 (1 = a difference, 2 = batch unusable).
+To see it again: tools/run-parity-diff.ps1 -Seed <种子> -Scale 100
+```
+
+这时：
+1. 不要改任何代码，不要删 `%TEMP%\qqtang-parity-diff`。
+2. 把从第一行 `MISMATCH` 到 `FAILED` 的输出原样贴回来。它在屏幕上，也在 `%TEMP%\qqtang-parity-diff\worker-<编号>.log` 里。
+3. 交回 Claude Code 判断：是客户端不对、两边只是记法不同，还是参考代码自己前后不一致。查出差异正是跑大样本的目的，不算跑失败。
+
+**退出码 2（`UNUSABLE`）**：这一批不可用，比如出题程序被别的东西杀掉、数据中途断了。再执行同一条命令。同一个种子反复这样，就把输出贴回来（那可能是客户端核心抛了异常，输出里有异常全文）。
+
+### 7.6 顺带要你做的：箱子修复的构建和冒烟
+
+1. Unity 无头构建，要 `Errors=0 Warnings=0`（先关掉正在运行的 `QqtangDaoistClient.exe`）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare
+   ```
+2. 进一局普通对战，确认炸箱子没有变样：箱子被炸后大约半秒消失，消失后能走进去，没有炸了却不消失的箱子。
+3. 能做就做（用眼睛很难分辨，要录屏逐帧看），在**离线演武**里做：让两个泡泡先后炸到同一个箱子，而且它们互相不在对方的火焰上（比如一个放在箱子左边，另一个晚 0.3 秒放在箱子下边）。箱子应该在**后一个**泡泡爆炸之后约 0.5 秒消失，不是前一个之后 0.5 秒。这条规则已经有 CoreTests 用例和对照保证，游戏里看不清不算不通过。联机时只有当仲裁者的那一端按这条规则，其它端仍然在第一次爆炸之后 0.5 秒消失，原因写在 HANDOFF_CLAUDE_CODE.md 的“大样本查出的一个真问题”里。
+
+### 7.7 不要做
+
+- 不要改 `server/`，也不要往里面放文件。出题程序只能在脚本复制出来的副本里。
+- 不要为了让结果一致去改比对程序的比较规则，也不要给客户端加参考实现里没有的数值。
+- 不要同时跑两个对照。
+- 不要把 `%TEMP%\qqtang-parity-diff` 里的东西或者 `tools/parity-diff/harness/` 下的 `bin`、`obj` 加进 Git。

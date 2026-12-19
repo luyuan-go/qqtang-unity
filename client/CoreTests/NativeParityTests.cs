@@ -80,6 +80,8 @@ namespace Qqtang.Core.Tests
             pass("Native hit at explosion instant only + 41px contact on cell crossing");
             TestBlastReachChainAndAuthority();
             pass("Native blast reach stops at registered bubbles, saved chain links, arbitrator-only 0x0FA4 + silent fallback");
+            TestWallRehitRestartsCountdown();
+            pass("A wall hit again during its 500 ms countdown retires 500 ms after the last hit, with one destroyed entry");
             TestWirePowerAndPassabilityBits();
             pass("PLAYER_USE_BOMB power = reach+1 both ways, appearance id, native GridAttr bit order");
             TestPeerDeduplicatorAndRedundancy();
@@ -1318,6 +1320,36 @@ namespace Qqtang.Core.Tests
             // The probe actor is the elected arbitrator here, so its own contact is resolved and published as 0x0FA9.
             Assert(c.OutgoingPeerEvents.Any(e => e.schemaId == GameEventSchemas.NotifyPlayerKilled) &&
                    !c.OutgoingPeerEvents.Any(e => e.schemaId == GameEventSchemas.RequestKillPlayer), "arbitrator publishes the kill outcome");
+        }
+
+        /// <summary>native_scene_lifecycle.go beginMapRetirement keeps the later retirement time (found by tools/run-parity-diff.ps1).</summary>
+        private static void TestWallRehitRestartsCountdown()
+        {
+            var sim = CreateSim(11, 3, 4, localId: 1, arbitratorId: 1, offline: false);
+            int wallIdx = 1 * 11 + 6;
+            var wall = sim.Map.Cells[wallIdx];
+            wall.Collision = CellCollision.Breakable; wall.FlamePassable = false; wall.MapElementOccupied = true; wall.Durability = 1; wall.MapElementId = 3015;
+            sim.Map.Cells[wallIdx] = wall;
+            // One bubble on each side of the wall. The wall stops both arms, so the two are not chained.
+            sim.Bombs.Add(new ActiveBomb { BombId = 1, OwnerId = 2, Cell = new GridCell(1, 4), Power = 2, ExplodeAtMs = sim.ElapsedMs + 25, RemoteOwned = true });
+            sim.Bombs.Add(new ActiveBomb { BombId = 2, OwnerId = 2, Cell = new GridCell(1, 8), Power = 2, ExplodeAtMs = sim.ElapsedMs + 225, RemoteOwned = true });
+            sim.Step(25, BattleDirection.None, false);
+            uint firstHit = sim.ElapsedMs;
+            Assert(sim.Bombs.Count == 1 && sim.Map.Cells[wallIdx].IsRetiring, "first hit starts the countdown and leaves the other bubble");
+            int destroyedEntries = sim.OutgoingPeerEvents.Where(e => e.schemaId == GameEventSchemas.NotifyBombExplode)
+                .Sum(e => BombExplodeMessage.Parse(e.body).MapElems.Count);
+            while (sim.Bombs.Count > 0)
+            {
+                sim.Step(25, BattleDirection.None, false);
+                destroyedEntries += sim.OutgoingPeerEvents.Where(e => e.schemaId == GameEventSchemas.NotifyBombExplode)
+                    .Sum(e => BombExplodeMessage.Parse(e.body).MapElems.Count);
+            }
+            uint secondHit = sim.ElapsedMs;
+            Assert(secondHit == firstHit + 200 && destroyedEntries == 1, $"second hit 200 ms later, wall listed once (dt={secondHit - firstHit}, entries={destroyedEntries})");
+            while (sim.ElapsedMs < secondHit + Rule1BattleSimulation.MapDestructionMs - 25) sim.Step(25, BattleDirection.None, false);
+            Assert(sim.Map.Cells[wallIdx].Collision == CellCollision.Breakable, "the wall still blocks 500 ms after the first hit");
+            sim.Step(25, BattleDirection.None, false);
+            Assert(sim.Map.Cells[wallIdx].Collision == CellCollision.Open, "the wall opens 500 ms after the last hit");
         }
 
         private static void TestBlastReachChainAndAuthority()

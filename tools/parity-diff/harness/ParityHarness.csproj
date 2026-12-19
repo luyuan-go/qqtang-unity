@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <!-- Keep git out of the build. By default the SDK puts the commit id into the version string and into the debug
+         file's source-link data, which changes the DLL on every commit; the runner keys its records of finished
+         batches on the binaries, and an unrelated commit must not make a long run start over. -->
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <!-- -p:CoreDir=<folder> compares a copy of the core instead (used to plant a difference and see it reported). -->
+    <CoreDir Condition="'$(CoreDir)' == ''">..\..\..\client\Assets\Scripts\Core</CoreDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Same sources as client/CoreTests: the client core is compiled in, so its internal test probes are reachable. -->
+    <Compile Include="$(CoreDir)\**\*.cs" LinkBase="Core" />
+  </ItemGroup>
+</Project>

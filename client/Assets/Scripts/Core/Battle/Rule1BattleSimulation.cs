@@ -2391,7 +2391,7 @@ namespace Qqtang.Core.Battle
             AddFlame(cell, ownerId);
             if (!Map.InBounds(cell.Row, cell.Col)) return;
             var tile = Map.Cells[cell.Row * Map.Width + cell.Col];
-            if (!isCenter && tile.Durability > 0 && !tile.IsRetiring && _blastWallSeen.Add(cell))
+            if (!isCenter && tile.Durability > 0 && _blastWallSeen.Add(cell))
                 _blastWalls.Add(cell);
             if (tile.Collision == CellCollision.Open && !tile.MapElementOccupied && _blastObjectSeen.Add(cell))
                 _blastObjects.Add(cell);
@@ -2408,6 +2408,14 @@ namespace Qqtang.Core.Battle
             if (tile.Durability > 1)
             {
                 tile.Durability--;
+                Map.Cells[idx] = tile;
+                return false;
+            }
+            if (tile.IsRetiring)
+            {
+                // native_scene_lifecycle.go beginMapRetirement: a wall hit again during its countdown keeps the later
+                // retirement time, so the 500 ms restart from this hit, and no second destroyed event is raised.
+                tile.RetireAtMs = Math.Max(tile.RetireAtMs, ElapsedMs + MapDestructionMs);
                 Map.Cells[idx] = tile;
                 return false;
             }
