@@ -139,9 +139,13 @@
   - 1189：春雷灯笼糖泡
   - 1445：金龙贺岁糖泡
 - **画面验收**：Gemini 于 2026-12-08 跑完 6 条用例，全部通过。步骤和用例见 `docs/HANDOFF_GEMINI.md`，截图在 `local-runtime/skin-check/qa-evidence/`。
+- **第二版美术（2026-12-21）**：用户要求用 gpt-image-2.6 最高档重做。API Key 余额用完，改由本机已登录的 Codex 出图：请求 `gpt-image-2.6-sunburst` / `max`，Codex 确认不了实际模型和画质。
+  - 去掉了第一版外圈的发光雾边；结和流苏收进泡泡轮廓。
+  - 导出时让皮肤本体（透明度 ≥128 的部分）对齐默认泡泡的本体，不再撑满画布。默认泡泡帧在画布里给软阴影留了边，撑满画布的皮肤就会偏大：第一版的本体比默认泡泡宽 4–11%。现在每帧至少一边完全一样，另一边最多小 4%，底边对齐。
+  - 图已经换进本机缓存。美术仓的文件还在 `local-runtime/art-staging/` 等提交，游戏里的画面等 Gemini 验收，见 `docs/HANDOFF_GEMINI.md` 第 8 节。
 - **加新皮肤的步骤**：
-  1. 在美术仓按 `docs/bubble-skins-spring-v1.prompt.txt` 的 4×2 格式出图（一行一款）。
-  2. 改 `scripts/export-bubble-skins.py` 里的 `SKINS` 和图源，切出 `assets/effects/bubbles/skins/<ID>/00–02.png`。
+  1. 在美术仓按 `docs/bubble-skins-spring-v2.prompt.txt` 的 4×2 格式出图（一行一款）。
+  2. 改 `scripts/export-bubble-skins.py` 里的 `SKINS` 和图源，切出 `assets/effects/bubbles/skins/<ID>/00–02.png`。脚本会让皮肤本体对齐默认泡泡的本体，不要改回撑满画布。
   3. 在 `tools/prepare-art-cache.py` 的 `CORE_DAOIST_ASSETS` 里加 3 行。
   4. 跑一次 `python tools/prepare-art-cache.py`。
   5. 在 `StaticCatalogs.BubbleSkinNames` 里加上新名字，商城和背包才会显示新名字。
@@ -153,7 +157,7 @@
 - **客户端逻辑写完**：`CommerceClient`、三个状态字段、`QqtangGameApp` 里给界面用的 `Request*`。商业服连不上时游戏照常能玩，只是没有灵石商城。
 - **商城界面写完**（`Unity/UI/CommerceView.cs`）：商城页签里加了「灵石商城」和「通行证」两页，含余额、充值、外观货架、赠礼、试穿入口、一键领奖；设置里加了「经典显示」。默认仍停在糖币商城，没有倒计时、限时、首充弹窗。每条决定的理由在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md) 第 8.3 节。
 - **灵石商品不再用糖币卖**：两款泡泡和通行证奖励原来也在糖币商城里，糖币几乎无限，等于白送。客户端的糖币商城不再列出它们；游戏服的商城表要在上线前一起改。
-- **§3 第 1–3 项全部接通**：每个玩家各自的泡泡皮肤、爆炸水柱皮肤、残影、脚印、入场特效，加上「经典显示」和「试穿只有自己看得见」。残影、脚印、入场特效还没有美术，先用占位图。
+- **§3 第 1–3 项全部接通**：每个玩家各自的泡泡皮肤、爆炸水柱皮肤、残影、脚印、入场特效，加上「经典显示」和「试穿只有自己看得见」。残影、脚印、入场特效先用占位图；通行证第 1 季的 10 件已于 2026-12-22 出图，见第 11 节。
 - **定价按 §7 落在示例目录里**（`services/commerce/catalog.example.json`）：泡泡皮肤 120 灵石，通行证典藏轨 180 灵石，7 个充值档。
 - **还没做**：
   - 依赖数据库的测试、Unity 构建、游戏内画面检查（商城界面还没有人看过）：交给 Gemini，步骤在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节。
@@ -162,3 +166,18 @@
   - 水柱：`flame_<泡泡皮肤ID>_f0..f8.png`，9 张，每张和默认 `effects/flame_f<n>` 同尺寸。
   - 脚印 `footprint_<ID>.png`、残影 `phantom_<ID>.png`、入场特效 `entrance_<ID>.png`，各一张。
   - 同步脚本 `tools/prepare-art-cache.py` 的 `CORE_DAOIST_ASSETS` 里要加对应的行，做法同 §9。
+
+## 11. 进度：通行证第 1 季外观美术（2026-12-22）
+
+- **出了哪些**：通行证第 1 季在战场上看得见的 12 件奖励。两款泡泡是 256 草莓糖泡、414 恐龙蛋糖泡；4 款脚印是 400、401、1008、1042；4 款残影是 329、231、330、1006；2 款入场特效是 12、13。名片 3 件只在界面上显示，归 Gemini。
+- **怎么出的**：三张图并行，都请求 `gpt-image-2.6-sunburst` / `max`。API Key 用不了：多数连 SSL 都没连上，个别返回 429（余额不足）或 401。于是自动转到本机已登录的 Codex，实际用的模型和画质 Codex 确认不了。提示词、出图回执、导出记录都和图放在一起。
+- **泡泡**：沿用第 9 节的规则，帧尺寸和默认帧相同，整只泡泡连装饰一起装进默认泡泡的外框，底边对齐。本体比默认最多窄 6%，最窄的是压扁那一帧，因为叶子和背刺比泡泡顶部高一点。只会更小，不会更大。
+- **脚印、残影、入场特效**：这三类没有默认图可对齐，客户端把图的最长边缩放到固定大小：脚印 0.3 格，残影 0.8–1.0 格，入场光圈 0.7–2.24 格。
+  - 导出脚本 `scripts/export-battle-cosmetics.py` 把每格裁到图案边缘，再按图在屏幕上可能出现的最大尺寸定分辨率：脚印 64、残影 128、入场特效 256 像素。
+  - 原因：客户端加载这些图时不生成 mipmap，图比屏幕上大得多就会闪、会糊，所以不能一律切成大图。
+  - 生成器留下的 alpha 低于 8 的淡痕，导出时清零。
+- **还没做**：美术仓提交（文件在 `local-runtime/art-staging/`）；游戏里的画面等 Gemini 验收，见 `docs/HANDOFF_GEMINI.md` 第 10 节。
+- **加一件新的脚印、残影或入场特效**：
+  1. 按 `docs/battle-trails-pass1-v1.prompt.txt` 或 `docs/entrances-pass1-v1.prompt.txt` 的格子格式出图。
+  2. 在 `scripts/export-battle-cosmetics.py` 的 `SHEETS` 里写上这张图，以及每格的种类和物品 ID，跑一次。
+  3. 在 `tools/prepare-art-cache.py` 的 `CORE_DAOIST_ASSETS` 里加一行 `"skins/<种类>_<ID>": "assets/effects/cosmetics/<种类>/<ID>.png"`，再跑一次同步。
