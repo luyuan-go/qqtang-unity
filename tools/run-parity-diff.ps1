@@ -12,8 +12,9 @@ How it works: server/ is copied to a temp folder and the dump tests from tools/p
 For every batch the reference engine runs seeded random inputs (seed = -Seed + batch number) and pipes inputs and
 results into tools/parity-diff/harness, which replays the same inputs through client/Assets/Scripts/Core and
 compares every case. Nothing but a small record per finished batch is written to disk.
-A batch with a difference stops the run and makes the exit code 1. Records are kept per build of the two sides, so
-a stopped run can be started again with the same arguments and only the missing batches are done.
+A batch with a difference stops the run and makes the exit code 1. Records are kept per build of the two sides in
+local-runtime/parity-diff (not in the temp folder, which a restart can empty), so a stopped run can be started again
+with the same arguments and only the missing batches are done.
 Do not start a second run while one is still going: both use the same work folder.
 #>
 param(
@@ -60,7 +61,7 @@ if ($WorkerIndex -lt 0) {
 
 # Records of finished batches are only valid for exactly these builds of the reference and of the client core.
 $fingerprint = ($binaries | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash.Substring(0, 8) }) -join "-"
-$doneDir = Join-Path (Join-Path (Join-Path $work "done") $fingerprint) "scale-$Scale"
+$doneDir = Join-Path $repoRoot "local-runtime\parity-diff\$fingerprint\scale-$Scale"
 New-Item -ItemType Directory -Force -Path $doneDir | Out-Null
 
 # Compares the batches whose number modulo $Jobs is $index. Returns $false at the first batch that is not identical.

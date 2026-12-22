@@ -296,6 +296,30 @@ func TestCompetitiveBunTimeoutUsesHouseTotalsAndDepartureIsPermanent(t *testing.
 	}
 }
 
+func TestCompetitiveJudgedRoundEndsWhenTheLastLivingTeammateLeaves(t *testing.T) {
+	for _, judged := range []bool{false, true} {
+		battle, err := NewCompetitiveBattle(9, 1, 1, []CompetitiveParticipant{
+			{PlayerID: 1, RoleID: 7, TeamID: 1},
+			{PlayerID: 2, RoleID: 8, TeamID: 1},
+			{PlayerID: 3, RoleID: 9, TeamID: 2},
+			{PlayerID: 4, RoleID: 9, TeamID: 2},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if judged {
+			battle.SetArbitrator(0xFFF0)
+		}
+		if resolution, deathErr := battle.RecordDeath(3); deathErr != nil || resolution.NewlyConcluded {
+			t.Fatalf("judged %t: first death = %+v err=%v", judged, resolution, deathErr)
+		}
+		resolution, err := battle.RecordDeparture(4)
+		if err != nil || resolution.NewlyConcluded != judged || judged && resolution.WinnerTeamID != 1 {
+			t.Fatalf("judged %t: last living teammate left = %+v err=%v", judged, resolution, err)
+		}
+	}
+}
+
 func TestCompetitiveDepartureTransfersArbitratorWhileRoundContinues(t *testing.T) {
 	battle, err := NewCompetitiveBattle(9, 1, 1, []CompetitiveParticipant{
 		{PlayerID: 1, RoleID: 7, TeamID: 1},

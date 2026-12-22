@@ -867,6 +867,7 @@ func (server *Server) broadcastMatchNotificationToPlayers(roomID uint16, actorUI
 	if len(notification) == 0 {
 		return
 	}
+	server.relayIntoJudgedRoom(roomID, notification)
 	server.broadcastRoomNotificationWhere(roomID, actorUIN, result, func(session *connectionSession) bool {
 		if playerIDs == nil {
 			return true

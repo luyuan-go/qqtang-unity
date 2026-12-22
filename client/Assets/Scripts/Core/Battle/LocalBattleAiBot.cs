@@ -151,7 +151,16 @@ namespace Qqtang.Core.Battle
                 if (IsWalkableCell(sim, n) && !_danger[n.Row, n.Col]) _safeDirs.Add(d);
             }
             _cachedDir = _safeDirs.Count > 0 ? _safeDirs[_rng.Next(_safeDirs.Count)] : BattleDirection.None;
-            return (_cachedDir, false);
+            if (_cachedDir != BattleDirection.None || sim.FieldObjects.Count == 0) return (_cachedDir, false);
+
+            // 8. A banana peel, glue or a trap in every way out: over it rather than standing here for the rest of the round
+            BuildDangerGrid(sim, avoidFieldObjects: false);
+            foreach (var d in CardinalDirs)
+            {
+                var n = StepCell(cell, d);
+                if (IsWalkableCell(sim, n) && !_danger[n.Row, n.Col]) return (d, false);
+            }
+            return (BattleDirection.None, false);
         }
 
         private void EnsureScratchBuffers(int h, int w)
@@ -164,7 +173,7 @@ namespace Qqtang.Core.Battle
             _visited = new bool[h, w];
         }
 
-        private void BuildDangerGrid(Rule1BattleSimulation sim)
+        private void BuildDangerGrid(Rule1BattleSimulation sim, bool avoidFieldObjects = true)
         {
             var map = sim.Map;
             Array.Clear(_danger, 0, _danger.Length);
@@ -175,7 +184,7 @@ namespace Qqtang.Core.Battle
                 MarkBombsWithChain(sim, _danger, extraBombOrigin: null, extraBombPower: 0);
 
             foreach (var obj in sim.FieldObjects)
-                if (InBounds(map, obj.Cell)) _danger[obj.Cell.Row, obj.Cell.Col] = true;
+                if (avoidFieldObjects && InBounds(map, obj.Cell)) _danger[obj.Cell.Row, obj.Cell.Col] = true;
 
             foreach (var boss in sim.Bosses)
             {
@@ -324,6 +333,7 @@ namespace Qqtang.Core.Battle
 
         private static bool HasAdjacentEnemyOrBreakable(Rule1BattleSimulation sim, BattleActor me, GridCell cell)
         {
+            if (sim.Map.GetCell(cell.Row, cell.Col).MapElementOccupied) return false; // a bush: no bubble can be put down here
             foreach (var d in CardinalDirs)
             {
                 GridCell n = StepCell(cell, d);

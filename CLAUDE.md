@@ -4,9 +4,10 @@
 
 ## Hard Constraints (NEVER Violate)
 
-1. **DO NOT modify anything under `server/`**.
-   - `server/` is the unmodified Go QQTang protocol-compatible server (authoritative reference, read-only).
-   - Verify before every commit: `git diff --name-only server/` MUST be empty.
+1. **DO NOT modify anything under `server/`, with one exception**: judged rounds (approved by the user on 2026-12-22).
+   - `server/` is the Go QQTang protocol-compatible server (authoritative reference). `server/internal/game/battleengine/` and everything else stay read-only.
+   - The exception: `server/internal/server/probe/judged_round.go` and its entry points, where the server numbers, forwards and stores battle messages so that every client judges for itself. It is off by default (`judged_rounds.enabled`), and with it off the original client must be served exactly as before. See [docs/HANDOFF_CLAUDE_CODE.md](docs/HANDOFF_CLAUDE_CODE.md), "对局同步的新办法".
+   - Verify before every commit: `git diff --name-only -- server/` MUST be empty unless you worked on judged rounds.
 2. **ZERO media or binary files in Git**.
    - NEVER commit `.png`, `.jpg`, `.wav`, `.ogg`, `.mp3`, `.map`, `.exe`, `.dll`, or anything under `local-runtime/`, `client/Assets/StreamingAssets/ArtCache/`, or `client/Assets/StreamingAssets/LocalMaps/`.
    - Local art & maps are synced on demand by `tools/prepare-art-cache.py` from:
@@ -51,6 +52,8 @@ This workspace is worked on collaboratively with a strict boundary:
 ```powershell
 # 1. Pure-C# protocol, simulation, catalog & real .map tests (must pass 100%)
 dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
+#    Judged rounds, 44 real clients on a real server, about a minute in real time: keep the PC otherwise idle
+dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --judged-live
 
 # 2. Headless Unity 7.0 Alpha (7000.0.0a22 / CoreCLR) Windows build (must exit 0 with Errors=0 Warnings=0)
 #    Close running QqtangDaoistClient.exe first to avoid file lock.
@@ -61,7 +64,7 @@ python tools/prepare-art-cache.py
 
 # 4. Start local Go server (Ports: 18000 Game TCP+UDP, 18001 Shop TCP, 18100 GM HTTP)
 & ".\local-runtime\qqt-server.exe" -config ".\local-runtime\server-unity-local.json"
-# (Or run tools/start-local-server.ps1 if rebuilding qqt-server.exe or config)
+# (Or run tools/start-local-server.ps1 if rebuilding qqt-server.exe or config; add -JudgedRounds to switch judged rounds on)
 
 # 5. Launch two local test clients (Default test accounts: 1000001/123456, 1000002/123456)
 Start-Process ".\local-runtime\build\QqtangDaoistClient.exe" -ArgumentList "-screen-fullscreen 0 -screen-width 1120 -screen-height 660"
@@ -72,10 +75,10 @@ Start-Process ".\local-runtime\build\QqtangDaoistClient.exe" -ArgumentList "-scr
 - `client/Assets/Scripts/Core/Protocol/` — QQ-TEA, `LocalPacketCodec`, `GbkCodec`, `QqtPppUdpCodec`, `GameplayBatch`, all 74 wire messages.
 - `client/Assets/Scripts/Core/Network/QqtangSessionClient.cs` — TCP + QQTPPP UDP session & request correlation.
 - `client/Assets/Scripts/Core/State/` — `ClientStateStore.cs` (single reactive state store), `StaticCatalogs.cs` (maps/items/pets/recipes + exact server-matching `ValidateCompetitiveMapSelection`).
-- `client/Assets/Scripts/Core/Battle/` — `MapDataLoader.cs` (v3/v4 `.map` 3-layer parser: L2=Ground, L1=Scene, L0=Canopy), `Rule1BattleSimulation.cs` (deterministic fixed-step battle sim + all 9 native rules), `LocalBattleAiBot.cs`.
+- `client/Assets/Scripts/Core/Battle/` — `MapDataLoader.cs` (v3/v4 `.map` 3-layer parser: L2=Ground, L1=Scene, L0=Canopy), `Rule1BattleSimulation.cs` (deterministic fixed-step battle sim + all 9 native rules), `LocalBattleAiBot.cs`; judged rounds: `BattleJudge.cs`, `JudgedRound.cs`, `RoundRecord.cs`, `RoundReplay.cs`.
 - `client/Assets/Scripts/Unity/` — `QqtangGameApp.cs` (app coordinator), `BattleArena3DView.cs` (2.5D orthographic Y-sorted renderer), `ArtAssetResolver.cs` (3-tier Daoist → Original → Procedural loader), `AudioPlayer.cs`.
 - `client/Assets/Scripts/Unity/UI/` — `UiFactory.cs`, `LoginPanelView.cs`, `LobbyAndNavView.cs`, `RoomPanelView.cs`, `InventoryShopCraftView.cs`, `PetAndSocialView.cs`, `BattleHudAndSettlementView.cs`, `BattleTouchControlsView.cs`, `SafeAreaFitter.cs`.
-- `server/` — **READ-ONLY** Go server (inspect for exact wire protocol / validation rules only).
+- `server/` — Go server, **READ-ONLY** except for judged rounds (hard constraint 1). Inspect it for the exact wire protocol and validation rules.
 
 ## 必装游戏开发 Agent Skills（38 仓全量）
 

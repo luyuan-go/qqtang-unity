@@ -152,6 +152,9 @@ func (server *Server) scheduleCompetitiveAirborne(schedule competitiveAirborneSc
 					server.log(logEvent{Level: "error", Event: "competitive_airborne_build_failed", RoomID: fmt.Sprint(schedule.RoomID), Result: fmt.Sprintf("game_%d", schedule.GameID), ErrorContext: buildErr.Error()})
 					return
 				}
+				if body, bodyErr := batch.MarshalNetworkBinary(); bodyErr == nil {
+					server.sayInJudgedRoom(schedule.RoomID, game.NotifyDispatchBomb, body)
+				}
 				members := server.liveRoomMatchSessions(schedule.RoomID, schedule.GameID)
 				if len(members) == 0 {
 					return

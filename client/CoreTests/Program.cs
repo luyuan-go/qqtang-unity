@@ -24,12 +24,19 @@ namespace Qqtang.Core.Tests
         {
             try
             {
+                if (args.Contains("--judged-live")) // this one alone; numbers after it: only these of its rooms
+                {
+                    await JudgedLiveTests.RunAsync(Pass, args.Where(a => int.TryParse(a, out _)).Select(int.Parse).ToArray());
+                    return 0;
+                }
                 TestQqTeaRoundTrip();
                 TestUdpChecksumAndRoundTrip();
                 TestGameplayBatchRoundTrip();
                 TestPhase4CodecsAndProgression();
                 TestRule1SimulationMechanics();
                 NativeParityTests.RunAll(Pass);
+                BattleJudgeTests.RunAll(Pass);
+                JudgedRoundTests.RunAll(Pass, Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..")), "client", "Assets", "StreamingAssets", "LocalMaps"));
                 TestAuthenticBattleItemsAndTransformations();
                 TestOfflineSoloAiAndBossMechanics();
                 TestOfflineBotDefeatCleanupAndChainAi();
@@ -47,7 +54,9 @@ namespace Qqtang.Core.Tests
 
                 if (!args.Contains("--unit-only"))
                 {
-                    await TestLiveGoServerEndToEndAsync();
+                    int withSwitchOn = 0;
+                    await Task.WhenAll(TestLiveGoServerEndToEndAsync(false, Pass), TestLiveGoServerEndToEndAsync(true, _ => withSwitchOn++), JudgedLiveTests.RunAsync(Pass));
+                    if (withSwitchOn > 0) Pass($"Judged rounds switched on in the server, one client that cannot judge: the {withSwitchOn} live checks above pass just the same");
                 }
 
                 Console.WriteLine($"\nALL {_passed} CHECKS PASSED!");
@@ -213,7 +222,7 @@ namespace Qqtang.Core.Tests
         }
 
         /// <summary>Server log records of a client packet the server refused (reliable 0x0083 or 0x0065 mirror).</summary>
-        private static List<string> ReadServerRejections(string logPath)
+        internal static List<string> ReadServerRejections(string logPath)
         {
             var lines = new List<string>();
             if (!File.Exists(logPath)) return lines;
@@ -230,7 +239,7 @@ namespace Qqtang.Core.Tests
             return lines;
         }
 
-        private static string DescribeRejection(string line)
+        internal static string DescribeRejection(string line)
         {
             try
             {
@@ -665,6 +674,22 @@ namespace Qqtang.Core.Tests
             var (escDir, placeBomb) = ai.Decide(chainSim);
             Assert(!placeBomb && (escDir == BattleDirection.Up || escDir == BattleDirection.Down),
                 $"AI standing in bomb (4,3) power=2 blast at (4,4) must dodge perpendicular, got {escDir}");
+
+            // 4. A bubble cannot be put down in a bush: next to a box the bot walks on instead of trying it for ever.
+            chainSim.Bombs.Clear();
+            chainSim.Map.Cells[4 * chainSim.Map.Width + 5].Collision = CellCollision.Breakable;
+            Assert(new LocalBattleAiBot(2, 99).Decide(chainSim).placeBomb, "AI next to a box must put down a bubble");
+            chainSim.Map.Cells[4 * chainSim.Map.Width + 4].MapElementOccupied = true;
+            var (outOfBush, inBush) = new LocalBattleAiBot(2, 99).Decide(chainSim);
+            Assert(!inBush && outOfBush != BattleDirection.None, "AI in a bush next to a box must leave the bush");
+
+            // 5. A banana peel in the only way out of the bush: over it, but not into a blast.
+            foreach (var (r, c) in new[] { (3, 4), (5, 4), (4, 3) }) chainSim.Map.Cells[r * chainSim.Map.Width + c].Collision = CellCollision.Solid;
+            chainSim.Map.Cells[4 * chainSim.Map.Width + 5].Collision = CellCollision.Open;
+            chainSim.FieldObjects.Add(new BattleFieldObject { Id = 1, ActionId = 42, Cell = new GridCell(4, 5) });
+            Assert(new LocalBattleAiBot(2, 99).Decide(chainSim) == (BattleDirection.Right, false), "AI behind a banana peel must not stand there for good");
+            chainSim.Bombs.Add(new ActiveBomb { BombId = 9003, OwnerId = 1, Cell = new GridCell(4, 7), Power = 2, PlacedAtMs = chainSim.ElapsedMs, ExplodeAtMs = chainSim.ElapsedMs + 3000 });
+            Assert(new LocalBattleAiBot(2, 99).Decide(chainSim) == (BattleDirection.None, false), "AI behind a banana peel must wait for the blast");
             Pass("Offline Bot Needle Self-Rescue + MarkActorDefeated Cleanup + Chain-Bomb AI Evasion");
         }
 
@@ -1125,7 +1150,7 @@ namespace Qqtang.Core.Tests
         }
 
         /// <summary>$QQTANG_ORIG_CLIENT_DIR, else the ~/Downloads locations tools/prepare-art-cache.py probes.</summary>
-        private static string ResolveOriginalClientRoot()
+        internal static string ResolveOriginalClientRoot()
         {
             string env = Environment.GetEnvironmentVariable("QQTANG_ORIG_CLIENT_DIR");
             if (!string.IsNullOrWhiteSpace(env) && Directory.Exists(env)) return env;
@@ -1185,191 +1210,32 @@ namespace Qqtang.Core.Tests
             Pass($"Real .map parser ({elements.Count} elements, {parsed.Width}x{parsed.Height}, L2 ground={groundCount}, L1 scene={sceneCount}, 4x2 offset + bun01_8 rule=3 OK)");
         }
 
-        private static readonly Random PortRng = new Random();
-
-        private static int FindFreeTcpPort()
+        /// <param name="judgedRounds">
+        /// Switched on in the server, but the second client cannot judge, like the original one: everything goes the ordinary way.
+        /// </param>
+        private static async Task TestLiveGoServerEndToEndAsync(bool judgedRounds, Action<string> Pass)
         {
-            int start = PortRng.Next(28000, 34000);
-            for (int i = 0; i < 500; i++)
-            {
-                int port = 28000 + ((start - 28000 + i) % 6000);
-                try
-                {
-                    var l = new TcpListener(IPAddress.Loopback, port);
-                    l.Start();
-                    l.Stop();
-                    using var u = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
-                    return port;
-                }
-                catch { }
-            }
-            throw new InvalidOperationException("Could not find a free TCP+UDP port.");
-        }
+            string deliberateRefusal = null; // the forged 0x0FA9 of the log-scanner self-check (section 7b)
 
-        private static async Task TestLiveGoServerEndToEndAsync()
-        {
-            string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-            string serverDir = Path.Combine(repoRoot, "server");
-            string clientPatchedRoot = ResolveOriginalClientRoot();
-            if (!Directory.Exists(clientPatchedRoot))
+            // 1./2. qqt-server, built from our monorepo's server/, with isolated settings on free ports
+            using LiveServer live = await LiveServer.StartAsync(accounts: 2, points: 5000, judgedRounds);
+            if (live == null)
             {
-                Console.WriteLine("[SKIP] Live Go server E2E (QQTang-Local/runtime/client-patched not found)");
+                Console.WriteLine("[SKIP] Live Go server E2E (no data for the server: neither QQTang-Local/runtime/client-patched nor enough local copies)");
                 return;
             }
-
-            string tempDir = Path.Combine(Path.GetTempPath(), "qqtang-unity-e2e-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            Directory.CreateDirectory(tempDir);
-            string serverExe = Path.Combine(tempDir, "qqt-server.exe");
-            Process serverProc = null;
-            string deliberateRefusal = null; // the forged 0x0FA9 of the log-scanner self-check (section 7b)
+            int gamePort = live.GamePort, shopPort = live.ShopPort;
+            string logPath = live.LogPath, clientPatchedRoot = live.DataRoot;
 
             try
             {
-                // 1. Build qqt-server from our monorepo's server/
-                var build = Process.Start(new ProcessStartInfo
-                {
-                    FileName = "go",
-                    Arguments = $"build -o \"{serverExe}\" ./cmd/qqt-server",
-                    WorkingDirectory = serverDir,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false
-                });
-                build.WaitForExit();
-                if (build.ExitCode != 0)
-                {
-                    // The server module may pin a newer Go toolchain than the one installed offline. Fall back to the
-                    // prebuilt local runtime binary of the same unmodified server/ tree (isolated config/db below).
-                    string buildError = build.StandardError.ReadToEnd();
-                    string prebuilt = Path.Combine(repoRoot, "local-runtime", "qqt-server.exe");
-                    Assert(File.Exists(prebuilt), "go build ./cmd/qqt-server failed and no prebuilt local-runtime/qqt-server.exe: " + buildError);
-                    File.Copy(prebuilt, serverExe, true);
-                    Console.WriteLine("[INFO] go build unavailable (" + buildError.Split('\n')[0].Trim() + "); using prebuilt local-runtime/qqt-server.exe");
-                }
-
-                // The local runtime pairs the server with a v848-matching legacy client tree (Commodity.ini catalog check).
-                string legacyClient = Path.Combine(repoRoot, "local-runtime", "legacy-client");
-                string serverClientRoot = Directory.Exists(legacyClient) ? legacyClient : clientPatchedRoot;
-
-                // 2. Write isolated test server config on ephemeral port
-                int gamePort = FindFreeTcpPort();
-                int shopPort = FindFreeTcpPort();
-                int gmPort = FindFreeTcpPort();
-                string dbPath = Path.Combine(tempDir, "test.sqlite");
-                string logPath = Path.Combine(tempDir, "server.jsonl");
-                string cfgPath = Path.Combine(tempDir, "config.json");
-
-                string cfgJson = $@"{{
-  ""capture_root"": ""{EscapeJson(Path.Combine(tempDir, "captures"))}"",
-  ""log_file"": ""{EscapeJson(logPath)}"",
-  ""client_root"": ""{EscapeJson(serverClientRoot)}"",
-  ""competitive_map_rules_path"": ""{EscapeJson(Path.Combine(serverDir, "data", "qqt_competitive_map_rules.json"))}"",
-  ""database_path"": ""{EscapeJson(dbPath)}"",
-  ""seed_uin"": 1000001,
-  ""initial_accounts"": [
-    {{ ""uin"": 1000001, ""nickname"": ""PlayerOne"", ""gender"": 1 }},
-    {{ ""uin"": 1000002, ""nickname"": ""PlayerTwo"", ""gender"": 0, ""identity"": 0 }}
-  ],
-  ""adventure_rules_path"": ""{EscapeJson(Path.Combine(serverDir, "configs", "adventure-rules.json"))}"",
-  ""role_rules_path"": ""{EscapeJson(Path.Combine(serverDir, "configs", "role-rules.json"))}"",
-  ""equipment_seeds_path"": ""{EscapeJson(Path.Combine(serverDir, "configs", "starter-loadouts.json"))}"",
-  ""combine_recipes_path"": ""{EscapeJson(Path.Combine(serverDir, "data", "qqt_combine_recipes.json"))}"",
-  ""break_egg_rewards_path"": ""{EscapeJson(Path.Combine(serverDir, "configs", "break-egg-rewards.json"))}"",
-  ""forge_rules_path"": ""{EscapeJson(Path.Combine(serverDir, "data", "qqt_forge_rules.json"))}"",
-  ""item_image_aliases_path"": ""{EscapeJson(Path.Combine(serverDir, "configs", "item-image-aliases.json"))}"",
-  ""gm_http_address"": ""127.0.0.1:{gmPort}"",
-  ""directory_hall"": {{
-    ""server_ip"": ""127.0.0.1"",
-    ""server_port"": {gamePort},
-    ""server_udp_port"": {gamePort},
-    ""shop_server_id"": 2,
-    ""shop_server_port"": {shopPort},
-    ""shop_server_udp_port"": {shopPort}
-  }},
-  ""max_packet_bytes"": 1048576,
-  ""idle_timeout_ms"": 60000,
-  ""player_profile"": {{
-    ""nickname"": ""PlayerOne"", ""gender"": 1, ""icon_id"": 0, ""player_id"": 1, ""identity"": 8192,
-    ""section_id"": 1, ""room_count"": 100, ""minimum_room_id"": 1, ""tutorial_completed"": true,
-    ""game_info"": {{ ""wins"": 10, ""losses"": 2, ""draws"": 1, ""points"": 5000, ""money"": 99999, ""degree"": 5, ""role_id"": 1 }},
-    ""inventory"": [ {{ ""id"": 99, ""quantity"": 1 }}, {{ ""id"": 30098, ""quantity"": 1 }}, {{ ""id"": 9001, ""quantity"": 1 }}, {{ ""id"": 9011, ""quantity"": 1 }}, {{ ""id"": 2235, ""quantity"": 2 }}, {{ ""id"": 9020, ""quantity"": 2 }}, {{ ""id"": 9021, ""quantity"": 2 }} ]
-  }},
-  ""listeners"": [
-    {{
-      ""name"": ""game-tcp"",
-      ""network"": ""tcp"",
-      ""address"": ""127.0.0.1:{gamePort}"",
-      ""response"": {{
-        ""qqt_directory_response"": true,
-        ""qqt_login_success"": true,
-        ""qqt_room_list"": true,
-        ""qqt_player_list"": true,
-        ""qqt_create_room_success"": true,
-        ""qqt_start_game_success"": true,
-        ""qqt_game_begin"": true,
-        ""qqt_game_event_relay"": true
-      }}
-    }},
-    {{
-      ""name"": ""shop-service"",
-      ""network"": ""tcp"",
-      ""address"": ""127.0.0.1:{shopPort}"",
-      ""response"": {{
-        ""qqt_login_success"": true,
-        ""qqt_shop_catalog"": true,
-        ""qqt_shop_type2_session"": true
-      }}
-    }},
-    {{
-      ""name"": ""game-udp"",
-      ""network"": ""udp"",
-      ""address"": ""127.0.0.1:{gamePort}"",
-      ""response"": {{}}
-    }}
-  ]
-}}";
-                File.WriteAllText(cfgPath, cfgJson, new UTF8Encoding(false));
-
-                serverProc = Process.Start(new ProcessStartInfo
-                {
-                    FileName = serverExe,
-                    Arguments = $"-config \"{cfgPath}\"",
-                    WorkingDirectory = tempDir,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false
-                });
-                var serverErr = new StringBuilder();
-                serverProc.OutputDataReceived += (_, e) => { };
-                serverProc.ErrorDataReceived += (_, e) => { if (e.Data != null) serverErr.AppendLine(e.Data); };
-                serverProc.BeginOutputReadLine();
-                serverProc.BeginErrorReadLine();
-
-                // Wait for TCP listener to accept connections
-                bool ready = false;
-                for (int i = 0; i < 40; i++)
-                {
-                    if (serverProc.HasExited)
-                        throw new Exception("qqt-server exited early: " + serverErr);
-                    try
-                    {
-                        using (var probe = new TcpClient())
-                        {
-                            await probe.ConnectAsync("127.0.0.1", gamePort);
-                            ready = true;
-                            break;
-                        }
-                    }
-                    catch { await Task.Delay(150); }
-                }
-                Assert(ready, "Timed out waiting for qqt-server to listen");
-
                 using var c1 = new QqtangSessionClient();
                 using var c2 = new QqtangSessionClient();
 
                 // 3. Authenticate & Login both clients via QQTAUTH1 + 0x0064 + UDP Type-1
                 var login1 = await c1.ConnectAndLoginAsync("127.0.0.1", gamePort, 1000001, "123456", roleId: 1);
                 var login2 = await c2.ConnectAndLoginAsync("127.0.0.1", gamePort, 1000002, "123456", roleId: 2);
+                if (judgedRounds) await c2.SendGameEventTcpAsync(0, JudgedRound.AnnounceSchema, new byte[2]); // rules version 0: none
                 Assert(login1.PlayerId > 0 && login2.PlayerId > 0 && login1.PlayerId != login2.PlayerId,
                     $"Invalid player IDs {login1.PlayerId}/{login2.PlayerId}");
 
@@ -1851,11 +1717,10 @@ namespace Qqtang.Core.Tests
             }
             finally
             {
-                try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(true); } catch { }
                 try
                 {
                     // Diagnostic: every client packet the real server refused during the whole live run.
-                    var refused = ReadServerRejections(Path.Combine(tempDir, "server.jsonl")).Select(DescribeRejection).ToList();
+                    var refused = ReadServerRejections(logPath).Select(DescribeRejection).ToList();
                     if (deliberateRefusal != null) refused.Remove(deliberateRefusal);
                     if (refused.Count > 0)
                     {
@@ -1865,7 +1730,6 @@ namespace Qqtang.Core.Tests
                     }
                 }
                 catch { }
-                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
@@ -1916,7 +1780,5 @@ namespace Qqtang.Core.Tests
             }
             throw new TimeoutException("Timed out waiting for NOTIFY_GAME_OVER (0x0FBB).");
         }
-
-        private static string EscapeJson(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
     }
 }

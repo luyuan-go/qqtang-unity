@@ -754,7 +754,8 @@ namespace Qqtang.Core.Battle
             actor.PosY = y;
             if (motion.Current.Direction != BattleDirection.None) actor.Facing = motion.Current.Direction;
             actor.Moving = motion.Current.Moving;
-            if (motion.Current.Speed > 0 && !actor.IsTransformed && actor.MovementStatus == MovementStatusKind.None)
+            // Judged rounds keep to what role and items give: a client that walks faster than that shows up in the review.
+            if (ArbitratorPlayerId != JudgePlayerId && motion.Current.Speed > 0 && !actor.IsTransformed && actor.MovementStatus == MovementStatusKind.None)
                 actor.SpeedRate = motion.Current.Speed;
             if (switched) BlendRemoteCorrection(actor, oldX, oldY);
         }

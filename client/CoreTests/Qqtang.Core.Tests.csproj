@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Assets\Scripts\Core\**\*.cs" LinkBase="Core" />
+    <Compile Include="..\..\tools\review-round\RoundReview.cs" LinkBase="Tools" />
   </ItemGroup>
 </Project>

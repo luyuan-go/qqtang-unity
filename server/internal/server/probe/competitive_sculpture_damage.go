@@ -16,7 +16,7 @@ func recordCompetitiveSculptureExplosion(battle *match.CompetitiveBattle, source
 	if err != nil {
 		return err
 	}
-	if explosion.PlayerID != sourceID {
+	if explosion.PlayerID != sourceID && explosion.PlayerID != judgedReferee {
 		return fmt.Errorf("sculpture explosion reporter %d does not match source %d", explosion.PlayerID, sourceID)
 	}
 	bombs := make([]match.CompetitiveSculptureBomb, 0, len(explosion.Bombs))

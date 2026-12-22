@@ -1,6 +1,9 @@
 # 交接给 Gemini
 
-> **第 7 节是最新的交接**（2026-12-19）：用对照工具跑 1 亿局手感对照，外加一处客户端修复的构建和冒烟。
+> **第 10 节也是 2026-12-22 的新交接**：通行证第 1 季的 12 件外观有了美术（两款泡泡、4 款脚印、4 款残影、2 款入场特效），请在游戏里看一遍。
+> **第 9 节是最新的交接**（2026-12-22）：对局同步的新办法（服务器只转发，客户端自己算，默认关闭）。要你做的是构建、在游戏里试、加举报按钮。
+> 第 8 节（2026-12-21）：两款泡泡皮肤换成了第二版美术，请重跑皮肤验收的第 1、2、4、6 条。
+> 第 7 节（2026-12-19）：用对照工具跑 1 亿局手感对照，外加一处客户端修复的构建和冒烟。
 > **第 0 节是新交接**（2026-12-10 写，2026-12-13 更新）：商业服、客户端商业接入和商城界面，还没验收。
 > 第 1–6 节是 2026-12-08 的泡泡皮肤验收，已于当天 6 条用例全部通过，留作记录。截图在 `local-runtime/skin-check/qa-evidence/`，日志是同目录下的 `client-a.log` 和 `client-b.log`。2026-12-09 跟进：商城和背包已改用新名字（见第 4 节）。
 
@@ -21,7 +24,7 @@
 
 ### 0.2 编译
 
-1. 确认没人动过只读目录，输出必须为空：
+1. 确认没人乱动 `server/`。2026-12-22 起，只应该列出 9.3 节写的那些文件，多一个都不对：
    ```powershell
    git diff --name-only HEAD -- server/
    ```
@@ -143,7 +146,7 @@ Invoke-RestMethod -Uri "$base/v1/me" -Headers $h | ConvertTo-Json -Depth 5
 
 ### 0.6 战场外观
 
-脚印、残影、入场特效还没有美术，现在显示的是占位图：柔光圆点或光环，颜色由物品 ID 决定。先用 GM 接口把物品发给测试账号，再在背包里穿上：
+通行证第 1 季的 10 件脚印、残影、入场特效已经有图（见第 10 节），其它物品还是占位图：柔光圆点或光环，颜色由物品 ID 决定。先用 GM 接口把物品发给测试账号，再在背包里穿上：
 
 ```powershell
 foreach ($id in 401, 231, 13) { Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:18100/gm/api/accounts/1000001/inventory/$id" -ContentType "application/json" -Body '{"quantity":1}' }
@@ -321,17 +324,18 @@ foreach ($u in 1000001, 1000002) { foreach ($id in 1189, 1445) { Invoke-RestMeth
 | 项 | Claude Code 做过的 | 没做的 |
 |---|---|---|
 | 对照工具 | 快速检查通过；修复之后累计约 409 万局（6.3 亿步）全部一致；故意改错的自检都能报出来 | 1 亿局没有跑完，只跑了前 16 批 |
-| 客户端核心的一处修复：箱子在 500 ms 倒计时里再被炸一次，倒计时要重新算（`Rule1BattleSimulation.cs`，是这套对照查出来的） | CoreTests 41/41；对照一致 | 没有做 Unity 构建，没有在游戏里看过 |
+| 客户端核心的一处修复：箱子在 500 ms 倒计时里再被炸一次，倒计时要重新算（`Rule1BattleSimulation.cs`，是这套对照查出来的）。12-22 起其他玩家的客户端也按同一条规则，所有人看到的一样 | CoreTests 41/41；对照一致 | 没有做 Unity 构建，没有在游戏里看过 |
+| 12-22 又修了三个问题：捡不起来的道具、炸过的泡泡又冒出来、房主卡住再恢复后泡泡提前爆炸（`Rule1BattleSimulation.cs`、`QqtangGameApp.cs`；原因见 HANDOFF_CLAUDE_CODE.md 的“顺带查出、已经修好的三个问题”） | CoreTests 43/43；对照一致；Unity 层类型检查 0 警告 0 错误 | 没有做 Unity 构建，没有在游戏里看过。检查方法见 7.6 第 4、5 条 |
 
-这些改动已于 2026-12-19 提交到 `main`（`git log --oneline -1 -- tools/run-parity-diff.ps1` 能看到是哪一次）：`client/Assets/Scripts/Core/Battle/Rule1BattleSimulation.cs`、`client/CoreTests/NativeParityTests.cs`、`tools/run-parity-diff.ps1`、`tools/parity-diff/`、两份交接文档。
+这些改动已于 2026-12-19 提交到 `main`（`git log --oneline -1 -- tools/run-parity-diff.ps1` 能看到是哪一次）：`client/Assets/Scripts/Core/Battle/Rule1BattleSimulation.cs`、`client/CoreTests/NativeParityTests.cs`、`tools/run-parity-diff.ps1`、`tools/parity-diff/`、两份交接文档。2026-12-22 又改了三处：其他玩家的客户端也重新数、对照多了第 11 组、断点记录换了位置，以工作区里的为准。
 
 ### 7.3 先做的检查
 
-1. 只读目录没有人动过，输出必须为空：
+1. 没有人乱动 `server/`。2026-12-22 起，只应该列出 9.3 节写的那些文件，多一个都不对：
    ```powershell
    git diff --name-only HEAD -- server/
    ```
-2. 客户端核心测试，要 41 项全过：
+2. 客户端核心测试，要全部通过（2026-12-22 是 49 项）：
    ```powershell
    dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
    ```
@@ -339,7 +343,7 @@ foreach ($u in 1000001, 1000002) { foreach ($id in 1189, 1445) { Invoke-RestMeth
    ```powershell
    powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1
    ```
-   应该看到 10 行 `MATCH`，然后是 `RESULT: client core is identical to the reference engine on every case.`，退出码 0。
+   应该看到 11 行 `MATCH`，然后是 `RESULT: client core is identical to the reference engine on every case.`，退出码 0。
 
 ### 7.4 跑 1 亿局
 
@@ -358,17 +362,17 @@ powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1 -Batches 167 
 ```
 
 ```powershell
-# 第三段：1,667 批 = 1 亿零 2 万局，约 9.5~15 小时（按 12-19 本机三次实测的速度估的，快慢取决于别的程序占了多少 CPU）
+# 第三段：1,667 批 = 1 亿零 2 万局，约 9.5~15 小时（按 12-19 本机三次实测的速度估的，快慢取决于别的程序占了多少 CPU；12-22 CPU 被别的程序占满时慢了好几倍，跑之前先关掉它们）
 powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1 -Batches 1667 -Scale 100 -Jobs 16
 ```
 
 要注意的：
 - **一次只能有一个运行**，它们共用 `%TEMP%\qqtang-parity-diff`。
 - **运行期间不要改** `client/Assets/Scripts/Core`、`server/`、`tools/parity-diff` 里的文件（拉代码、切换提交如果带来这些目录的变化，效果一样）。这些一变，下次启动时两端程序就变了，已经比完的批会全部重来。正在跑的那一次不受影响；只是提交、内容没变也不受影响。
-- **中断了就再执行同一条命令**（关了窗口、Ctrl+C、蓝屏、断电都一样），它从没比完的批接着跑。开头会有一行 `[resume] x of y batches were already compared with these builds`。
+- **中断了就再执行同一条命令**（关了窗口、Ctrl+C、蓝屏、断电都一样），它从没比完的批接着跑。已经比完的记录在 `local-runtime\parity-diff\`，不要删；2026-12-22 之前放在临时目录，重启时会被清空，现在不会了。开头会有一行 `[resume] x of y batches were already compared with these builds`。
 - 跑的时候 CPU 一直满载。想少占一点，把 `-Jobs` 改小（比如 8），总时间相应变长。中途换 `-Jobs` 不影响续跑。
 - 电脑不要进入睡眠。
-- 这台电脑最近仍有意外关机（系统日志里 12-15 和 12-18 各有记录），满载十来个小时，中途断掉并不意外。断了就照上面那条续跑；没写完的记录启动时会被自动删掉重比，不会被当成已完成。
+- 这台电脑最近仍有意外关机（系统日志里 12-15、12-18 和 12-21 都有记录），满载十来个小时，中途断掉并不意外。断了就照上面那条续跑；没写完的记录启动时会被自动删掉重比，不会被当成已完成。
 - 进度最多每分钟打印一行：`[时间] x of 1667 batches identical`。
 - 磁盘只会多出每批一条几 KB 的记录。
 
@@ -394,7 +398,7 @@ To see it again: tools/run-parity-diff.ps1 -Seed <种子> -Scale 100
 ```
 
 这时：
-1. 不要改任何代码，不要删 `%TEMP%\qqtang-parity-diff`。
+1. 不要改任何代码，不要删 `%TEMP%\qqtang-parity-diff` 和 `local-runtime\parity-diff`。
 2. 把从第一行 `MISMATCH` 到 `FAILED` 的输出原样贴回来。它在屏幕上，也在 `%TEMP%\qqtang-parity-diff\worker-<编号>.log` 里。
 3. 交回 Claude Code 判断：是客户端不对、两边只是记法不同，还是参考代码自己前后不一致。查出差异正是跑大样本的目的，不算跑失败。
 
@@ -407,7 +411,9 @@ To see it again: tools/run-parity-diff.ps1 -Seed <种子> -Scale 100
    powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare
    ```
 2. 进一局普通对战，确认炸箱子没有变样：箱子被炸后大约半秒消失，消失后能走进去，没有炸了却不消失的箱子。
-3. 能做就做（用眼睛很难分辨，要录屏逐帧看），在**离线演武**里做：让两个泡泡先后炸到同一个箱子，而且它们互相不在对方的火焰上（比如一个放在箱子左边，另一个晚 0.3 秒放在箱子下边）。箱子应该在**后一个**泡泡爆炸之后约 0.5 秒消失，不是前一个之后 0.5 秒。这条规则已经有 CoreTests 用例和对照保证，游戏里看不清不算不通过。联机时只有当仲裁者的那一端按这条规则，其它端仍然在第一次爆炸之后 0.5 秒消失，原因写在 HANDOFF_CLAUDE_CODE.md 的“大样本查出的一个真问题”里。
+3. 能做就做（用眼睛很难分辨，要录屏逐帧看），在**离线演武**里做：让两个泡泡先后炸到同一个箱子，而且它们互相不在对方的火焰上（比如一个放在箱子左边，另一个晚 0.3 秒放在箱子下边）。箱子应该在**后一个**泡泡爆炸之后约 0.5 秒消失，不是前一个之后 0.5 秒。这条规则已经有 CoreTests 用例和对照保证，游戏里看不清不算不通过。第二次被炸时，正在变淡的箱子会重新变实，再淡出一次，这是对的。联机时两个客户端上的箱子应该同时消失（差一点网络延迟）。
+4. 双开联机打一局普通对战，留意两件事：箱子消失后露出来的道具都能捡起来；没有泡泡在一个画面上单独又炸一次。
+5. 让房主卡几秒再恢复：建房的人就是房主，按住他窗口的标题栏约 5 秒（画面应该停住；停不住就跳过这条）。这期间和松手的瞬间，另一个人一直放泡泡。松手后，**刚放下的泡泡要等满 3 秒才爆炸**，不能一松手就炸。
 
 ### 7.7 不要做
 
@@ -415,3 +421,209 @@ To see it again: tools/run-parity-diff.ps1 -Seed <种子> -Scale 100
 - 不要为了让结果一致去改比对程序的比较规则，也不要给客户端加参考实现里没有的数值。
 - 不要同时跑两个对照。
 - 不要把 `%TEMP%\qqtang-parity-diff` 里的东西或者 `tools/parity-diff/harness/` 下的 `bin`、`obj` 加进 Git。
+
+## 8. 泡泡皮肤第二版（2026-12-21 交接）
+
+用户要求用 gpt-image-2.6 最高档，把 Claude Code 之前做的两款泡泡皮肤重做一版。名字、物品 ID 和代码都没变，只换了 6 张图。
+
+### 8.1 改了什么
+
+| 项 | 第一版（12-08） | 第二版（12-21） |
+|---|---|---|
+| 出图通道 | OpenAI API Key，`gpt-image-2.6-sunburst` / `max` | API Key 余额用完，改由本机已登录的 Codex 出图。请求的是同一个模型和 `max`，但 Codex 确认不了实际用的模型和画质 |
+| 外圈 | 一圈半透明的发光雾边 | 没有雾边，边缘干净。半透明像素少了约六成 |
+| 结和流苏 | 伸出泡泡左上角 | 收在泡泡轮廓上 |
+| 大小 | 本体比默认泡泡宽 4–11% | 本体对齐默认泡泡：每帧至少一边完全一样，另一边最多小 4%，底边对齐，三帧的呼吸幅度跟默认泡泡一致 |
+
+- 6 张图已经换进 `client/Assets/StreamingAssets/ArtCache/daoist/skins/`，也换进了 `local-runtime/build/QqtangDaoistClient_Data/StreamingAssets/ArtCache/daoist/skins/`。不用重新构建，也不用跑 `prepare-art-cache.py`。
+- 本机没有美术仓时，同步脚本会保留缓存里已有的文件，不会拿 GitHub 上的第一版盖回去。
+- 第一版的 6 张留在 `local-runtime/art-staging/previous-v1/`。要换回去，按同样的文件名拷回上面两个目录。
+- 对比图：`local-runtime/art-staging/preview/skins-v1-vs-v2.png`。从上到下依次是默认泡泡、第一版灯笼、第二版灯笼、第一版金龙、第二版金龙；左半边是草地色底，右半边是灰底；每行最右边那个是 1 倍大小。
+
+### 8.2 要你做的
+
+1. 按第 2 节准备环境：验收服务器、两个客户端、登录。
+2. 重跑第 3 节的第 1、2、4、6 条。第 2 条重点看这几样：
+   - 皮肤泡泡和默认泡泡一样大；
+   - 三帧的呼吸节奏和默认泡泡一样；
+   - 浅色和深色地图上都没有一圈光边；
+   - 正常窗口大小下，左上角的结看得出来。
+3. 截图放进 `local-runtime/skin-check/qa-evidence-v2/`，和第一版的截图放在一起对照。
+
+### 8.3 美术仓还要提交（用户或手上有美术仓的人做）
+
+本机已经没有美术仓：`E:\work\qqtang-daoist-remake` 不在了，整仓有 6 GB，没有重新克隆。要提交的文件先放在 `local-runtime/art-staging/qqtang-daoist-remake/`，路径和美术仓一一对应：
+
+- 新增 `assets/effects/bubble-skins-spring-v2.png`，以及它的出图回执 `.generation.json`
+- 新增 `docs/bubble-skins-spring-v2.prompt.txt`
+- 修改 `scripts/export-bubble-skins.py`：改读第二版的图，并且让皮肤本体对齐默认泡泡的本体
+- 覆盖 `assets/effects/bubbles/skins/1189/00–02.png`、`1445/00–02.png`，以及每张旁边的 `.provenance.json`
+
+同一目录下的 `bubble-pulses-a-v1.png`、`bubble-skins-spring-v1.png`、`bubbles/bomb-1/` 下的 3 张、第一版的提示词和回执，都是从 GitHub 拿来当参考的原件，没有改，不用提交。
+
+推送到 GitHub 之前，别的机器跑同步拿到的仍是第一版。
+
+### 8.4 不要做
+
+- 不要改 `BattleArena3DView` 和 `ArtAssetResolver`，也不要动移动、同步、手感相关的代码。这次一行代码都没改。
+- 不要把图片和 `local-runtime/` 下的任何东西提交进游戏仓库。
+
+## 9. 对局同步的新办法（2026-12-22 交接）
+
+### 9.1 这是什么
+
+以前一局里有一个玩家是“房主”：泡泡炸没炸、道具归谁、谁被救谁被杀，都由他的客户端说了算。他一卡，别人的画面就跟着出问题。
+
+现在加了一种新办法：服务器给每条消息编号、转发给所有人、存一份；每个客户端按同样的顺序自己算结果，谁卡都只影响自己。自己走路、放泡泡还是立刻生效，和以前一样。服务器存下来的战报可以放录像，玩家可以举报，客服对着录像判断。
+
+**默认关闭**，启动服务器时加 `-JudgedRounds` 才打开。全部细节在 [HANDOFF_CLAUDE_CODE.md](HANDOFF_CLAUDE_CODE.md) 的“对局同步的新办法”一节。
+
+### 9.2 现在的状态
+
+| 项 | Claude Code 做过的 | 没做的 |
+|---|---|---|
+| 客户端核心 | CoreTests 49 项全过；11 个房间 44 个真客户端对真服务器同时打，各家算出来的结果没有一处不同 | 手机、小游戏上没跑过 |
+| 服务器 | `go vet` 干净，Go 测试通过，只有一项例外：`TestInstalledAIBubbleCosmeticsAndAllBubbleForgeEntries` 要原版客户端的图片编号，用替代数据时会失败，改动前也一样 | — |
+| 客户端 Unity 层（`QqtangGameApp.cs`） | 只编译检查，0 错 0 警告 | 没有做 Unity 构建，**没有在游戏里看过** |
+| 看录像 | 同上 | **没有人看过画面** |
+| 举报 | 客户端接口和服务器都有 | 没有按钮（9.6，归你） |
+
+代码都在 `main` 的工作区里，没有提交。
+
+### 9.3 先做的检查
+
+1. `server/` 里改过的应该正好是这些：
+   ```powershell
+   git status --porcelain -- server/
+   ```
+   - `internal/game/match/`：`competitive.go`、`competitive_bun.go`、`competitive_test.go`
+   - `internal/server/probe/`：`competitive_airborne.go`、`competitive_battles.go`、`competitive_death_dispatch.go`、`competitive_sculpture_damage.go`、`config.go`、`live_sessions.go`、`match_start_dispatch.go`、`server.go`，以及两个新文件 `judged_round.go`、`judged_round_test.go`
+2. 客户端核心测试：
+   ```powershell
+   dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
+   ```
+3. 联机测试，约一分钟。它自己编译、启动服务器，不占 18000 端口，也不动 `local-runtime/`。它按真实时间打，**跑的时候别让其他程序占满处理器**，否则会超时失败：
+   ```powershell
+   dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --judged-live
+   ```
+4. Unity 构建，要 `Errors=0 Warnings=0`（先关掉正在运行的客户端）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare
+   ```
+
+### 9.4 启动服务器
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/start-local-server.ps1 -JudgedRounds
+```
+
+- 本机的原版客户端目录已经不在了。脚本发现找不到时，会用本机剩下的副本拼一份数据给服务器用（`local-runtime/standin-client`），能正常登录、开局。它没有图片，日志里的 `gm_item_image_alias_skipped` 警告不用管。
+- 不加 `-JudgedRounds` 就是原来的办法。每次运行这个脚本都会重写配置，开关以最后一次为准。
+- `tools/启动本地服务端.cmd` 在本机上等于不加开关。
+
+### 9.5 在游戏里要看的
+
+两个客户端照第 2 节第 5、6 步开（日志文件名自己定），账号 1000001 和 1000002。**1~7 开着开关做**。
+
+| # | 操作 | 预期 |
+|---|---|---|
+| 1 | 建房、进房，打一局普通对战 | `local-runtime/server.jsonl` 里有一行 `judged_round_started`；打完有一行 `judged_round_recorded`，`local-runtime/battle-records/<日期>/` 下多一个 `.qrr` 文件 |
+| 2 | 同一局里留意手感 | 走路、拐角、贴着泡泡走、放泡泡和以前一样，都是立刻生效 |
+| 3 | 同一局里留意结果 | 两个画面上箱子、道具、泡泡、谁被困谁死都一样；道具一碰就没；结算的胜负和积分两边一致 |
+| 4 | 按住**建房那个人**的窗口标题栏约 5 秒（画面要停住；停不住就跳过）。这期间另一个人放泡泡、捡道具 | 另一个人完全不受影响：泡泡到时间就炸，道具照样能捡。松手后，卡住的画面很快追上，两边又一样 |
+| 5 | 按 E 发表情 | 两个画面上都看得到（开关关着时只有自己看得到，那是老问题） |
+| 6 | 道具图里炸掉几个露出来的道具，等 30 秒 | 被炸掉的道具又出现在空地上，能捡。这条开不开开关、离线演武里都一样。现在没有飞鸟的画面，道具是直接出现的 |
+| 7 | 打到一半，一个人退出对局 | 另一个人马上看到结算 |
+| 8 | 运行 `dotnet run --project tools/review-round` | 列出刚才的几局，每局写着“没有发现可疑的地方”或弱提示（“可能真卡”）。第 4 条那一局出现弱提示是对的 |
+| 9 | 看录像：`& ".\local-runtime\build\QqtangDaoistClient.exe" -replay "<.qrr 文件的完整路径>" -replay-from 10`。有弱提示或被举报的局，复查工具会把整条命令打印出来 | 不用登录，直接出现对局画面，和当时一样。空格暂停，←→ 跳 5 秒，↑↓ 快慢，Esc 出菜单、能退回登录页。往回跳时不闪退，音效不会一下子全响 |
+| 10 | 重启服务器，**不加** `-JudgedRounds`，再打一局 | 没有 `judged_round_started`，一切和以前一样 |
+| 11 | 离线演武选一张有草丛的图，看机器人 | 机器人走进草丛后还会继续走，不会停住不动 |
+
+不对的地方，把时间、账号、`server.jsonl` 里那一局前后的几行和那个 `.qrr` 文件的位置写回来。战报能重放，这样最好查。
+
+### 9.6 界面上要做的（归你）
+
+1. **举报按钮**。
+   - 放在结算页每个其他玩家那一行，战斗菜单（Esc）里也可以放。
+   - 只在 `App.CanReportPlayers` 为真时显示。这一局有战报才为真；离线演武、看录像、重新登录以后都是假。
+   - 点了调用 `App.RequestReportPlayer(playerId)`，`playerId` 就是结算行里的 `r.PlayerId`。提示文字它自己会弹。同一局对同一个人重复点，服务器只记一次，按钮可以点过就变灰。
+   - 验收：点完后 `local-runtime/battle-records/reports.jsonl` 多一行；再跑复查工具，这一局排在最前面。
+2. **录像的控制条**（可选）。现在进度和按键说明显示在提示文字里，够客服用。要做成进度条的话先跟 Claude Code 说一声，需要加几个只读字段。
+
+### 9.7 不要做
+
+- 不要改 `server/` 和 `client/Assets/Scripts/Core/Battle/`。发现问题写回来，由 Claude Code 改。
+- 不要改 `BattleJudge.RulesVersion`。
+- 不要把 `tools/review-round` 放进客户端：里面写着外挂查什么。
+- 不要把 `local-runtime/battle-records/` 里的东西提交进 Git。
+
+## 10. 通行证第 1 季的外观美术（2026-12-22 交接）
+
+用户让 Claude Code 接着做美术。通行证第 1 季（`services/commerce/catalog.example.json` 的 `pass_volumes`）里有 12 件奖励在战场上看得见，原来都没有图：脚印、残影、入场特效显示成柔光占位，两款泡泡显示成默认泡泡。现在都有了图。代码一行没改。
+
+| 物品 ID | 名字 | 种类 | 图 |
+|---|---|---|---|
+| 256 | 草莓糖泡 | 泡泡 | 红色草莓泡，奶油色的籽，左上角一簇绿叶 |
+| 414 | 恐龙蛋糖泡 | 泡泡 | 薄荷绿的斑点蛋，一道裂纹，左上角三个橙色小背刺 |
+| 400 | 凌波微步 | 脚印 | 水色小脚丫，外面一圈水纹 |
+| 401 | 熊猫脚印 | 脚印 | 黑色熊猫爪，象牙色描边 |
+| 1008 | 风火轮 | 脚印 | 金色轮子，外圈一圈火 |
+| 1042 | 数字脚印520 | 脚印 | 红色爱心，中间白字「520」 |
+| 329 | 雪花幻影 | 残影 | 一团大小不一的雪花 |
+| 231 | 星光幻影 | 残影 | 一团金色星星和白色闪光 |
+| 330 | 火焰幻影 | 残影 | 一团旋转的火焰 |
+| 1006 | 鞭炮幻影 | 残影 | 几根鞭炮，加红金两色纸屑 |
+| 12 | 灯光四射 | 入场特效 | 红金圆环，向外射出 16 道金光 |
+| 13 | 明星登场 | 入场特效 | 红金圆环，环上 8 颗粉金色星星 |
+
+- 名片（12002、12003、12004）只在界面上显示，这次没出图，归你。
+- 图已经放进 `client/Assets/StreamingAssets/ArtCache/daoist/skins/`，也放进了已构建客户端的同一目录。不用重新构建，也不用跑 `prepare-art-cache.py`。
+- 预览在 `local-runtime/art-staging/preview/`，都按游戏里的大小、透明度和淡出画在地面上：
+  - `pass1-decals-cell36.png`：940 宽窗口里的样子，一格 36 像素，整张放大了 2 倍方便看。
+  - `pass1-decals-cell77.png`：手机上的大小，一格 77 像素。
+  - `pass1-decals-detail.png`：10 张图的原图。
+  - `pass1-bubbles.png`：两款泡泡和默认泡泡并排。
+- 下面两点已经知道，不算问题：
+  - 940 宽的窗口里，脚印只有 11 像素左右。熊猫爪认得出来，「520」三个字要到大屏上才看得清。脚印画多大是代码定的（0.3 格），不是图的问题；觉得太小就记下来交回，不要自己改。
+  - 两款泡泡的本体比默认泡泡最多窄 6%，最窄的是压扁那一帧（春节两款是 4%）。原因是叶子和背刺比泡泡顶部高一点，而导出时整只泡泡连装饰要装进默认泡泡的外框。只会更小，不会更大，不占便宜。
+
+### 10.1 要你做的
+
+1. 停掉正在跑的服务器和客户端。
+2. 启动这次的验收服务器。它用自己的数据库，不影响别的验收：
+   ```powershell
+   & ".\local-runtime\qqt-server.exe" -config ".\local-runtime\skin-check\pass1\server.json"
+   ```
+   - 本机的原版客户端目录已经不在了，所以这份配置直接用第 9.4 节说的 `local-runtime/standin-client`。这个目录不在的话，先跑一次 `python tools/make-standin-client.py`。
+   - 第一次启动时，会按 `local-runtime/skin-check/pass1/seeds.json` 预置：
+     - 1000001：角色 1 穿着 256、400、329、12，背包里另有 1008、330。
+     - 1000002：角色 2 穿着 414、401、231、13，背包里另有 1042、1006。
+   - 想从头再来：停服，删掉 `local-runtime/skin-check/pass1/qqtang.sqlite*`。
+3. 照第 2 节第 5、6 步开两个客户端并登录，日志写到 `local-runtime/skin-check/pass1/client-a.log` 和 `client-b.log`。
+
+| # | 操作 | 预期 |
+|---|---|---|
+| 1 | A 建房，B 进房；A 用角色 1，B 用角色 2，开局 | 准备阶段 A 脚下扩散开金光圆环，B 脚下是星星圆环，大约 1 秒淡出。两个窗口里一样 |
+| 2 | 两人跑动 | A 身后留下水纹脚丫和雪花，B 身后留下熊猫爪和星光，很快淡出。两个窗口里一样 |
+| 3 | 两人放泡泡 | A 是草莓泡，B 是恐龙蛋泡，和默认泡泡占格一样大；3 帧动画和默认泡泡同节奏 |
+| 4 | 退出房间，A 换上 1008 和 330，B 换上 1042 和 1006，重新建房开局 | A 留下风火轮和火焰，B 留下 520 爱心和鞭炮。背包穿不上这两类的话：停服，在 `seeds.json` 里把两人的 `footprint`、`phantom` 换成这几个 ID，删掉 `pass1/qqtang.sqlite*` 再启动 |
+| 5 | 在浅色地面、深色地面、草丛边走 | 所有外观都在泡泡、水柱、方块、玩家下面；草丛里不留痕迹；图案边上没有一圈黑边或光边 |
+| 6 | 打开两个日志 | 没有 `Bubble skin ... showing the default bubble.` 警告，也没有异常 |
+
+截图放进 `local-runtime/skin-check/pass1/qa-evidence/`。
+
+### 10.2 美术仓还要提交（用户或手上有美术仓的人做）
+
+和第 8.3 节一样，要提交的文件在 `local-runtime/art-staging/qqtang-daoist-remake/`，路径和美术仓一一对应。这次新增或改动的有：
+
+- 三张出图和各自的回执：`assets/effects/bubble-skins-pass1-v1.png`、`battle-trails-pass1-v1.png`、`entrances-pass1-v1.png`，以及同名的 `.generation.json`
+- 三份提示词：`docs/bubble-skins-pass1-v1.prompt.txt`、`docs/battle-trails-pass1-v1.prompt.txt`、`docs/entrances-pass1-v1.prompt.txt`
+- 新的导出脚本 `scripts/export-battle-cosmetics.py`；`scripts/export-bubble-skins.py` 又改了一次，现在一次处理多张图
+- 切出来的图：`assets/effects/bubbles/skins/256/`、`414/` 下各 3 帧，`assets/effects/cosmetics/` 下的 `footprint/`、`phantom/`、`entrance/` 共 10 张，每张旁边有 `.provenance.json`
+
+游戏仓库这边，`tools/prepare-art-cache.py` 已经加好这 16 个文件的映射。美术仓推送之前，别的机器跑同步拿不到这些图，会照旧显示占位和默认泡泡。
+
+### 10.3 不要做
+
+- 不要改 `BattleArena3DView` 和 `ArtAssetResolver`，也不要动移动、同步、手感相关的代码。
+- 不要把图片和 `local-runtime/` 下的任何东西提交进游戏仓库。

@@ -100,6 +100,8 @@ namespace Qqtang.Core.Battle
         // CMapElem state-2 countdown (005ef2cf): a destroyed element keeps blocking movement and flames
         // until this scene clock, then retires into open ground (server native_scene_lifecycle.go).
         public uint RetireAtMs;
+        // Arbitrator clock of the hit that RetireAtMs counts from.
+        public uint RetireHitMs;
         public byte Durability;
         public uint MapElementId;
         public int VisualGroundElementId;
@@ -158,6 +160,7 @@ namespace Qqtang.Core.Battle
             ElementAnchorRow = 0;
             ElementAnchorCol = 0;
             RetireAtMs = 0;
+            RetireHitMs = 0;
             Durability = 0;
             MapElementId = 0;
             VisualSceneElementId = 0;

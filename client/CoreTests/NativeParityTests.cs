@@ -81,7 +81,11 @@ namespace Qqtang.Core.Tests
             TestBlastReachChainAndAuthority();
             pass("Native blast reach stops at registered bubbles, saved chain links, arbitrator-only 0x0FA4 + silent fallback");
             TestWallRehitRestartsCountdown();
-            pass("A wall hit again during its 500 ms countdown retires 500 ms after the last hit, with one destroyed entry");
+            pass("A wall hit again during its 500 ms countdown retires 500 ms after the last hit on every client, with one destroyed entry");
+            TestLateNoticesLeaveNoGhosts();
+            pass("A late 0x0FA4 leaves neither a burnt item that cannot be picked up nor a bubble that already exploded");
+            TestFuseAfterAStall();
+            pass("A bubble received while this client catches up after a stall still burns its full fuse; an impossible clock is cut off");
             TestWirePowerAndPassabilityBits();
             pass("PLAYER_USE_BOMB power = reach+1 both ways, appearance id, native GridAttr bit order");
             TestPeerDeduplicatorAndRedundancy();
@@ -1322,34 +1326,112 @@ namespace Qqtang.Core.Tests
                    !c.OutgoingPeerEvents.Any(e => e.schemaId == GameEventSchemas.RequestKillPlayer), "arbitrator publishes the kill outcome");
         }
 
-        /// <summary>native_scene_lifecycle.go beginMapRetirement keeps the later retirement time (found by tools/run-parity-diff.ps1).</summary>
+        /// <summary>
+        /// native_scene_lifecycle.go beginMapRetirement keeps the later retirement time (found by tools/run-parity-diff.ps1).
+        /// The other clients must follow the arbitrator: 0x0FA4 lists the box once, so they see a second hit only as the
+        /// bubble's arm covering the box again.
+        /// </summary>
         private static void TestWallRehitRestartsCountdown()
         {
-            var sim = CreateSim(11, 3, 4, localId: 1, arbitratorId: 1, offline: false);
-            int wallIdx = 1 * 11 + 6;
-            var wall = sim.Map.Cells[wallIdx];
-            wall.Collision = CellCollision.Breakable; wall.FlamePassable = false; wall.MapElementOccupied = true; wall.Durability = 1; wall.MapElementId = 3015;
-            sim.Map.Cells[wallIdx] = wall;
-            // One bubble on each side of the wall. The wall stops both arms, so the two are not chained.
-            sim.Bombs.Add(new ActiveBomb { BombId = 1, OwnerId = 2, Cell = new GridCell(1, 4), Power = 2, ExplodeAtMs = sim.ElapsedMs + 25, RemoteOwned = true });
-            sim.Bombs.Add(new ActiveBomb { BombId = 2, OwnerId = 2, Cell = new GridCell(1, 8), Power = 2, ExplodeAtMs = sim.ElapsedMs + 225, RemoteOwned = true });
-            sim.Step(25, BattleDirection.None, false);
-            uint firstHit = sim.ElapsedMs;
-            Assert(sim.Bombs.Count == 1 && sim.Map.Cells[wallIdx].IsRetiring, "first hit starts the countdown and leaves the other bubble");
-            int destroyedEntries = sim.OutgoingPeerEvents.Where(e => e.schemaId == GameEventSchemas.NotifyBombExplode)
-                .Sum(e => BombExplodeMessage.Parse(e.body).MapElems.Count);
-            while (sim.Bombs.Count > 0)
+            // One bubble on each side of a box; the box stops both arms, so the two are not chained. Returns when the box opens
+            // on the arbitrator and on another client (ms after the first hit) and how often 0x0FA4 listed it.
+            (uint host, uint peer, int listed) Run(uint secondHitAfterMs, uint firstNoticeDelayMs, uint secondNoticeDelayMs)
             {
-                sim.Step(25, BattleDirection.None, false);
-                destroyedEntries += sim.OutgoingPeerEvents.Where(e => e.schemaId == GameEventSchemas.NotifyBombExplode)
-                    .Sum(e => BombExplodeMessage.Parse(e.body).MapElems.Count);
+                var host = CreateSim(11, 3, 4, localId: 1, arbitratorId: 1, offline: false);
+                var peer = CreateSim(11, 3, 4, localId: 2, arbitratorId: 1, offline: false);
+                int wallIdx = 1 * 11 + 6;
+                var wall = host.Map.Cells[wallIdx];
+                wall.Collision = CellCollision.Breakable; wall.FlamePassable = false; wall.MapElementOccupied = true; wall.Durability = 1; wall.MapElementId = 3015;
+                host.Map.Cells[wallIdx] = peer.Map.Cells[wallIdx] = wall;
+                uint firstHit = host.ElapsedMs + 25;
+                host.Bombs.Add(new ActiveBomb { BombId = 1, OwnerId = 2, Cell = new GridCell(1, 4), Power = 2, ExplodeAtMs = firstHit, RemoteOwned = true });
+                host.Bombs.Add(new ActiveBomb { BombId = 2, OwnerId = 2, Cell = new GridCell(1, 8), Power = 2, ExplodeAtMs = firstHit + secondHitAfterMs, RemoteOwned = true });
+                var notices = new List<(uint arrivesAt, byte[] body)>();
+                uint hostOpen = 0, peerOpen = 0;
+                int listed = 0;
+                for (int i = 0; i < 60; i++)
+                {
+                    host.Step(25, BattleDirection.None, false);
+                    peer.Step(25, BattleDirection.None, false);
+                    foreach (var e in host.OutgoingPeerEvents.Where(e => e.schemaId == GameEventSchemas.NotifyBombExplode))
+                    {
+                        listed += BombExplodeMessage.Parse(e.body).MapElems.Count;
+                        notices.Add((host.ElapsedMs + (notices.Count == 0 ? firstNoticeDelayMs : secondNoticeDelayMs), e.body));
+                    }
+                    foreach (var n in notices.Where(n => n.arrivesAt == peer.ElapsedMs))
+                        peer.ApplyRemoteMessage(1, GameEventSchemas.NotifyBombExplode, n.body);
+                    if (hostOpen == 0 && host.Map.Cells[wallIdx].Collision == CellCollision.Open) hostOpen = host.ElapsedMs - firstHit;
+                    if (peerOpen == 0 && peer.Map.Cells[wallIdx].Collision == CellCollision.Open) peerOpen = peer.ElapsedMs - firstHit;
+                }
+                return (hostOpen, peerOpen, listed);
             }
-            uint secondHit = sim.ElapsedMs;
-            Assert(secondHit == firstHit + 200 && destroyedEntries == 1, $"second hit 200 ms later, wall listed once (dt={secondHit - firstHit}, entries={destroyedEntries})");
-            while (sim.ElapsedMs < secondHit + Rule1BattleSimulation.MapDestructionMs - 25) sim.Step(25, BattleDirection.None, false);
-            Assert(sim.Map.Cells[wallIdx].Collision == CellCollision.Breakable, "the wall still blocks 500 ms after the first hit");
-            sim.Step(25, BattleDirection.None, false);
-            Assert(sim.Map.Cells[wallIdx].Collision == CellCollision.Open, "the wall opens 500 ms after the last hit");
+
+            void Expect(string what, (uint host, uint peer, int listed) want, (uint host, uint peer, int listed) got) =>
+                Assert(want == got, $"{what}: want {want}, got {got} (box opens on the arbitrator, on another client, times listed)");
+
+            Expect("second hit 200 ms later", (700, 700, 1), Run(200, 0, 0));
+            Expect("second hit 200 ms later, 50 ms network delay", (700, 750, 1), Run(200, 50, 50));
+            // The box has just opened on the arbitrator. A late first notice leaves it standing on the other client for another
+            // 50 ms, but this arm did not hit a box and must not restart the countdown.
+            Expect("next explosion as the box opens, late first notice", (500, 550, 1), Run(500, 50, 25));
+        }
+
+        /// <summary>
+        /// Notices that arrive late or out of order must not leave something on one screen only
+        /// (replay_checkpoint.go ApplyVerifiedItemDestruction / pickup.go retirePickupsAtCell retire hidden items too).
+        /// </summary>
+        private static void TestLateNoticesLeaveNoGhosts()
+        {
+            // The box broke at 3000 on the arbitrator and opened at 3500, where the next explosion burnt the item in it. The first
+            // notice came 50 ms late, so the box is still closed here when the item is reported burnt: it must never appear.
+            var peer = CreateSim(11, 3, 4, localId: 2, arbitratorId: 1, offline: false);
+            int wallIdx = 1 * 11 + 6;
+            var wall = peer.Map.Cells[wallIdx];
+            wall.Collision = CellCollision.Breakable; wall.FlamePassable = false; wall.MapElementOccupied = true; wall.Durability = 1; wall.MapElementId = 3015;
+            peer.Map.Cells[wallIdx] = wall;
+            peer.Pickups.Add(new FieldPickup { SceneId = 1, Cell = new GridCell(1, 6), Hidden = true });
+            void Explosion(uint atMs, uint arrivesAtMs, Action<BombExplodeMessage> list)
+            {
+                while (peer.ElapsedMs < arrivesAtMs) peer.Step(25, BattleDirection.None, false);
+                var notice = new BombExplodeMessage { PlayerId = 1, ClientTime = atMs };
+                notice.Bombs.Add(new ExplodedBombEntry { PlayerId = 1, ClientTime = atMs - 3000, BombId = 1, Row = 1, Column = 4, RowMin = 1, RowMax = 1, ColumnMin = 4, ColumnMax = 6 });
+                list(notice);
+                peer.ApplyRemoteMessage(1, GameEventSchemas.NotifyBombExplode, notice.Marshal());
+            }
+            Explosion(3000, 3050, n => n.MapElems.Add(new ExplodedMapElementEntry { MapElementId = 3015, Row = 1, Column = 6 }));
+            Explosion(3500, 3525, n => n.Items.Add(new GameItemCell { ItemId = 1, Row = 1, Column = 6 }));
+            for (int i = 0; i < 4; i++) peer.Step(25, BattleDirection.None, false);
+            Assert(peer.Map.Cells[wallIdx].Collision == CellCollision.Open, "the box is open here as well");
+            Assert(!peer.Pickups.Any(p => !p.Consumed), "an item burnt on the arbitrator must not appear when the box opens here");
+
+            // A bubble caught by a chain right after it was placed: its explosion overtakes the repeated placement datagram.
+            var late = CreateSim(11, 3, 4, localId: 2, arbitratorId: 1, offline: false);
+            var exploded = new BombExplodeMessage { PlayerId = 1, ClientTime = 3050 };
+            exploded.Bombs.Add(new ExplodedBombEntry { PlayerId = 1, ClientTime = 3000, BombId = 1, Row = 1, Column = 4, RowMin = 0, RowMax = 2, ColumnMin = 3, ColumnMax = 5 });
+            late.ApplyRemoteMessage(1, GameEventSchemas.NotifyBombExplode, exploded.Marshal());
+            late.ApplyRemoteMessage(1, GameEventSchemas.PlayerUseBomb, new PlayerUseBombMessage { PlayerId = 1, ClientTime = 3000, BombId = 1, Row = 1, Column = 4, Power = 2 }.Marshal());
+            Assert(late.Bombs.Count == 0, "a bubble that already exploded must not be placed again");
+            late.ApplyRemoteMessage(1, GameEventSchemas.PlayerUseBomb, new PlayerUseBombMessage { PlayerId = 1, ClientTime = 3075, BombId = 2, Row = 1, Column = 4, Power = 2 }.Marshal());
+            Assert(late.Bombs.Count == 1, "the next bubble in the same cell is a new one");
+        }
+
+        /// <summary>
+        /// replay_checkpoint.go ApplyVerifiedBombPlacementAt: the fuse runs from the placement time on the round clock, not from
+        /// the moment the packet is applied. After a stall this client's clock is seconds behind while it catches up; as the
+        /// arbitrator it used to explode everybody's newest bubbles seconds too early.
+        /// </summary>
+        private static void TestFuseAfterAStall()
+        {
+            uint FuseEnd(uint clockBehindMs, uint placedAtMs)
+            {
+                var sim = CreateSim(11, 3, 4, localId: 1, arbitratorId: 1, offline: false); // its clock shows 3000
+                sim.ClockBehindMs = clockBehindMs;
+                sim.ApplyRemoteMessage(2, GameEventSchemas.PlayerUseBomb, new PlayerUseBombMessage { PlayerId = 2, ClientTime = placedAtMs, BombId = 1, Row = 1, Column = 4, Power = 2 }.Marshal());
+                return sim.Bombs[0].ExplodeAtMs;
+            }
+            Assert(FuseEnd(0, 2950) == 5951, "normal case: 3001 ms after the placement");
+            Assert(FuseEnd(5000, 7900) == 10901, "placed while this client stood still for 5 s: still 3001 ms after the placement");
+            Assert(FuseEnd(5000, 60000) == 11001 && FuseEnd(0, 60000) == 6001, "a placement time from the future cannot keep a bubble alive");
         }
 
         private static void TestBlastReachChainAndAuthority()

@@ -178,6 +178,7 @@ func (server *Server) handleCompetitiveDeparture(session *connectionSession, con
 	if err != nil {
 		return competitiveDepartureTransition{}
 	}
+	server.leaveJudgedRound(session)
 	// A GAME_OVER producer marks the battle concluded before its ordered TCP
 	// sequence is delivered. A player leaving during that gap keeps the chosen
 	// outcome and receives an individual settlement because room-wide delivery

@@ -287,6 +287,8 @@ namespace Qqtang.Core.Battle
         // Native state 3 (kick flight): the fuse keeps counting but FUN_005df7d0 detonates only after landing.
         public uint FlightUntilMs;
         public bool RemoteOwned;
+        /// <summary>Judged round: put down on this screen, but the judge has not come to it yet.</summary>
+        public bool OnItsWay;
 
         public uint EffectiveExplodeAtMs => FlightUntilMs > ExplodeAtMs ? FlightUntilMs : ExplodeAtMs;
     }
@@ -428,12 +430,20 @@ namespace Qqtang.Core.Battle
             [22] = new RoleCombatProfile(2, 6, 3, 7, 5, 8)
         };
 
+        /// <summary>
+        /// Not a player: the id of the copy of this class that decides a judged round (BattleJudge). While it is the
+        /// arbitrator no player is the host, on any client.
+        /// </summary>
+        public const ushort JudgePlayerId = 0xFFF0;
+
         public uint GameId { get; private set; }
         public uint NativeRule { get; private set; } = 1;
         public BattleLifecycleKind Lifecycle { get; private set; } = BattleLifecycleKind.PermanentElimination;
         public ushort LocalPlayerId { get; private set; }
         public ushort ArbitratorPlayerId { get; private set; }
         public uint ElapsedMs { get; private set; }
+        /// <summary>How far ElapsedMs is behind the real round clock while a stall is being caught up; set before messages are applied.</summary>
+        public uint ClockBehindMs { get; set; }
         public uint RoundDurationMs { get; private set; }
         public bool IsFinished { get; private set; }
         public LoadedMapData Map { get; private set; }
@@ -465,6 +475,16 @@ namespace Qqtang.Core.Battle
         public List<(uint schemaId, byte[] body)> OutgoingPeerEvents { get; } = new List<(uint, byte[])>();
         public List<(ushort schemaId, byte[] body)> OutgoingTcpEvents { get; } = new List<(ushort, byte[])>();
 
+        private struct FlyingPickup
+        {
+            public uint SceneId;
+            public GridCell Cell;
+            public uint LandsAtMs;
+        }
+
+        private readonly List<FlyingPickup> _flyingPickups = new List<FlyingPickup>();
+        private readonly List<uint> _burntPickups = new List<uint>();
+        private uint _lastPickupDispatchMs;
         private uint _nextBombId = 1;
         private uint _nextFieldObjectId = 1;
         private uint _nextProjectileId = 1;
@@ -692,15 +712,16 @@ namespace Qqtang.Core.Battle
 
         /// <summary>
         /// Receiver side of the 0x0FA4 item vector and of 0x0FBF (replay_checkpoint.go ApplyVerifiedItemDestruction):
-        /// row/column is the scene-object identity, so every visible collectible and every placed field object in
-        /// that cell is retired, whatever item id our copy holds.
+        /// row/column is the scene-object identity, so every collectible and every placed field object in that cell is
+        /// retired, whatever item id our copy holds, and also while a box that opens later here still hides it.
         /// </summary>
         private void RetireSceneObjectsAtCell(GridCell cell)
         {
             foreach (var p in Pickups)
-                if (!p.Hidden && !p.Consumed && p.Cell.Equals(cell))
+                if (!p.Consumed && p.Cell.Equals(cell))
                     p.Consumed = true;
             FieldObjects.RemoveAll(f => f.Cell.Equals(cell));
+            _flyingPickups.RemoveAll(f => f.Cell.Equals(cell));
         }
 
         /// <summary>
@@ -1056,6 +1077,85 @@ namespace Qqtang.Core.Battle
         }
 
         /// <summary>
+        /// A push reported by another player. In a judged round everybody drops one that came too late: the box is gone, or
+        /// something stands in its way. The player who pushed it gets the box back through <see cref="FollowJudge"/>.
+        /// </summary>
+        private void ApplyReportedPush(GridCell src, BattleDirection dir)
+        {
+            var (dr, dc) = DirectionDelta(dir);
+            var dst = new GridCell(src.Row + dr, src.Col + dc);
+            if (ArbitratorPlayerId == JudgePlayerId)
+            {
+                if (!Map.InBounds(src.Row, src.Col) || !Map.InBounds(dst.Row, dst.Col) || HasBombAt(dst)) return;
+                var box = Map.GetCell(src.Row, src.Col);
+                var way = Map.GetCell(dst.Row, dst.Col);
+                if (!(box.Pushable || box.PandaPushable) || way.Collision != CellCollision.Open || way.MapElementOccupied) return;
+            }
+            ApplyMapElementSlide(src, dst);
+        }
+
+        private long[] _seenHere, _seenByJudge;
+
+        /// <summary>
+        /// Judged round, about once a second. This player's own pushes and kicks show at once; if somebody else's came
+        /// first, the judge has the box or the bubble elsewhere. A cell with the same difference twice in a row (not just a
+        /// message still on its way) is taken over from the judge.
+        /// </summary>
+        public void FollowJudge(Rule1BattleSimulation judge)
+        {
+            long[] here = CellStates(), right = judge.CellStates();
+            for (int i = 0; _seenHere != null && i < here.Length; i++)
+            {
+                if (here[i] == right[i] || here[i] != _seenHere[i] || right[i] != _seenByJudge[i]) continue;
+                var cell = new GridCell(i / Map.Width, i % Map.Width);
+                if (Bombs.Exists(b => b.OnItsWay && b.Cell.Equals(cell))) continue;
+                Map.Cells[i] = judge.Map.Cells[i];
+                Pickups.RemoveAll(p => p.Cell.Equals(cell));
+                foreach (var p in judge.Pickups)
+                    if (!p.Consumed && p.Cell.Equals(cell)) Pickups.Add(new FieldPickup { SceneId = p.SceneId, Cell = cell, Hidden = p.Hidden });
+                FieldObjects.RemoveAll(f => f.Cell.Equals(cell));
+                foreach (var f in judge.FieldObjects)
+                    if (f.Cell.Equals(cell))
+                        FieldObjects.Add(new BattleFieldObject
+                        {
+                            Id = _nextFieldObjectId++, ActionId = f.ActionId, OwnerId = f.OwnerId, Cell = cell,
+                            PassableBy = new HashSet<ushort>(f.PassableBy)
+                        });
+                Bombs.RemoveAll(b => b.Cell.Equals(cell));
+                foreach (var b in judge.Bombs)
+                    if (b.Cell.Equals(cell))
+                        Bombs.Add(new ActiveBomb
+                        {
+                            BombId = _nextBombId++, OwnerId = b.OwnerId, Cell = cell, Power = b.Power, PlacedAtMs = b.PlacedAtMs,
+                            ExplodeAtMs = b.ExplodeAtMs, FlightUntilMs = b.FlightUntilMs, RemoteOwned = b.OwnerId != LocalPlayerId
+                        });
+            }
+            _seenHere = here;
+            _seenByJudge = right;
+        }
+
+        /// <summary>One number per cell for its map element and everything lying in it, whatever the order of the lists.</summary>
+        private long[] CellStates()
+        {
+            var states = new long[Map.Cells.Length];
+            void Add(GridCell cell, long what)
+            {
+                if (!Map.InBounds(cell.Row, cell.Col)) return;
+                long mixed = unchecked((what + 1) * -7046029254386353131L);
+                states[cell.Row * Map.Width + cell.Col] += mixed ^ (long)((ulong)mixed >> 29);
+            }
+            for (int i = 0; i < states.Length; i++)
+            {
+                var c = Map.Cells[i];
+                states[i] = ((long)c.MapElementId << 16) + (c.Durability << 8) + ((int)c.Collision << 1) + (c.MapElementOccupied ? 1 : 0);
+            }
+            foreach (var p in Pickups) if (!p.Consumed) Add(p.Cell, p.SceneId * 2L + (p.Hidden ? 1 : 0));
+            foreach (var f in FieldObjects) Add(f.Cell, (1L << 40) + f.ActionId);
+            foreach (var b in Bombs) Add(b.Cell, (2L << 56) + ((long)b.OwnerId << 32) + b.PlacedAtMs);
+            return states;
+        }
+
+        /// <summary>
         /// Moves the complete map-element tile one cell (movement.go relocateMapElement): the destination receives
         /// the element's gameplay state with a reset push counter, the source becomes plain open ground.
         /// Ground/overlay visuals stay with their cells.
@@ -1145,11 +1245,11 @@ namespace Qqtang.Core.Battle
             return members * TreasureTargetPerTeamMember;
         }
 
-        public void Initialize(GameBeginData beginData, LoadedMapData sourceMap, ushort localPlayerId, bool usesFreeRule)
+        public void Initialize(GameBeginData beginData, LoadedMapData sourceMap, ushort localPlayerId, bool usesFreeRule, bool judged = false)
         {
             GameId = beginData.GameId;
             LocalPlayerId = localPlayerId;
-            ArbitratorPlayerId = beginData.ArbitratorPlayerId;
+            ArbitratorPlayerId = judged ? JudgePlayerId : beginData.ArbitratorPlayerId;
             ElapsedMs = 0;
             IsFinished = false;
             Map = sourceMap.Clone();
@@ -1164,6 +1264,9 @@ namespace Qqtang.Core.Battle
             Flames.Clear();
             Pickups.Clear();
             ScheduledPickups.Clear();
+            _flyingPickups.Clear();
+            _burntPickups.Clear();
+            _lastPickupDispatchMs = 0;
             FieldObjects.Clear();
             Projectiles.Clear();
             Bosses.Clear();
@@ -1180,6 +1283,7 @@ namespace Qqtang.Core.Battle
             StepAudioCues = BattleAudioCue.None;
             OutgoingPeerEvents.Clear();
             OutgoingTcpEvents.Clear();
+            _seenHere = _seenByJudge = null;
             _seenRemoteBombs.Clear();
             _seenBunActions.Clear();
             _seenItemUses.Clear();
@@ -1482,7 +1586,8 @@ namespace Qqtang.Core.Battle
                 PlacedAtMs = ElapsedMs,
                 // 005df7d0 requires a negative remaining fuse; zero is still armed.
                 ExplodeAtMs = ElapsedMs + BombFuseMs + 1,
-                RemoteOwned = false
+                RemoteOwned = false,
+                OnItsWay = emitWire && ArbitratorPlayerId == JudgePlayerId
             });
 
             if (emitWire)
@@ -1546,7 +1651,7 @@ namespace Qqtang.Core.Battle
             {
                 ExpireActorStatusesAndTransformations(stepStartMs);
                 StepTimedRespawns();
-                StepScheduledPickups();
+                LandFlyingPickups();
                 ResolveActionProjectiles(stepStartMs);
 
                 // 1. Local actor input frame (server step.go order): pass expiry, facing, bubble placement at the
@@ -1569,6 +1674,7 @@ namespace Qqtang.Core.Battle
 
                 // 2. Explosions run before world movement (0060e720) and hit only at their impact instant.
                 StepDueBombs();
+                DispatchPickups();
                 if (local != null && local.State == ActorLifeState.Active && CheckLocalFlameHit(local))
                     effectiveInput = BattleDirection.None;
 
@@ -1649,14 +1755,30 @@ namespace Qqtang.Core.Battle
         }
 
         /// <summary>Starts the native destruction countdown of one map element cell (no-op if already retiring).</summary>
-        private void BeginMapRetirement(int row, int col)
+        private void BeginMapRetirement(int row, int col, uint hitAtMs)
         {
             if (!Map.InBounds(row, col)) return;
             int idx = row * Map.Width + col;
             var tile = Map.Cells[idx];
             if (tile.IsRetiring || tile.Collision == CellCollision.Open && !tile.MapElementOccupied) return;
             tile.RetireAtMs = Math.Max(1u, ElapsedMs + MapDestructionMs);
+            tile.RetireHitMs = hitAtMs;
             Map.Cells[idx] = tile;
+        }
+
+        /// <summary>
+        /// native_scene_lifecycle.go beginMapRetirement: an element hit again during its countdown keeps the later retirement
+        /// time, so the 500 ms restart from this hit.
+        /// </summary>
+        private void RestartMapRetirement(int row, int col, uint hitAtMs)
+        {
+            if (!Map.InBounds(row, col)) return;
+            int idx = row * Map.Width + col;
+            // Once the countdown has run out on the arbitrator an explosion no longer hits the element, even if a late notice
+            // keeps it standing here a little longer. (An older notice wraps to a huge difference and is ignored too.)
+            if (!Map.Cells[idx].IsRetiring || hitAtMs - Map.Cells[idx].RetireHitMs >= MapDestructionMs) return;
+            Map.Cells[idx].RetireAtMs = ElapsedMs + MapDestructionMs;
+            Map.Cells[idx].RetireHitMs = hitAtMs;
         }
 
         private LocalStepOrigin CaptureLocalStepOrigin(BattleActor local, uint stepStartMs, BattleDirection direction)
@@ -1815,7 +1937,7 @@ namespace Qqtang.Core.Battle
             return raw;
         }
 
-        private byte GetEffectiveSpeedRate(BattleActor actor, BattleDirection dir)
+        internal byte GetEffectiveSpeedRate(BattleActor actor, BattleDirection dir)
         {
             if (actor.MovementStatus == MovementStatusKind.Slow) return 2;
             if (actor.MovementStatus == MovementStatusKind.ForcedSlide) return 10;
@@ -1831,7 +1953,7 @@ namespace Qqtang.Core.Battle
             return actor.SpeedRate;
         }
 
-        private byte GetEffectiveBombCapacity(BattleActor actor)
+        internal byte GetEffectiveBombCapacity(BattleActor actor)
         {
             if (TryGetTransformation(actor.TransformationSceneId, out var td) && td.BombCapacity > 0)
                 return td.BombCapacity;
@@ -1958,37 +2080,98 @@ namespace Qqtang.Core.Battle
             StepAudioCues |= BattleAudioCue.Respawn;
         }
 
-        private void StepScheduledPickups()
+        /// <summary>pickup_dispatch.go activatePendingPickupDispatches: a dropped item can be touched once it has landed.</summary>
+        private void LandFlyingPickups()
         {
-            if (ScheduledPickups.Count == 0) return;
-            if (!IsOfflineSoloMode && LocalPlayerId != ArbitratorPlayerId) return;
-            var dispatched = new List<DispatchedGameItem>();
-            for (int i = ScheduledPickups.Count - 1; i >= 0; i--)
+            for (int i = 0; i < _flyingPickups.Count; i++)
             {
-                if (ScheduledPickups[i].DueMs > ElapsedMs) continue;
-                uint sceneId = ScheduledPickups[i].SceneId;
-                ScheduledPickups.RemoveAt(i);
-                var open = new List<GridCell>();
-                for (int r = 0; r < Map.Height; r++)
-                    for (int c = 0; c < Map.Width; c++)
-                    {
-                        var gc = new GridCell(r, c);
-                        if (Map.GetCell(r, c).Collision == CellCollision.Open && !HasBombAt(gc) && !Pickups.Exists(p => !p.Consumed && p.Cell.Equals(gc)))
-                            open.Add(gc);
-                    }
-                if (open.Count == 0) continue;
-                _deathDropRng += 0x9E3779B97F4A7C15UL;
-                GridCell cell = open[(int)(_deathDropRng % (ulong)open.Count)];
-                Pickups.Add(new FieldPickup { SceneId = sceneId, Cell = cell, Hidden = false });
-                dispatched.Add(new DispatchedGameItem { ItemId = sceneId, ItemType = sceneId, Row = (byte)cell.Row, Col = (byte)cell.Col });
+                FlyingPickup landed = _flyingPickups[i];
+                if (landed.LandsAtMs > ElapsedMs) continue;
+                _flyingPickups.RemoveAt(i--);
+                RetireSceneObjectsAtCell(landed.Cell);
+                if (landed.SceneId == 42 || landed.SceneId == 43)
+                    PlaceFieldObject((byte)landed.SceneId, 0, landed.Cell, replaceCellContents: false);
+                else
+                    Pickups.Add(new FieldPickup { SceneId = landed.SceneId, Cell = landed.Cell, Hidden = false });
             }
-            if (dispatched.Count > 0 && !IsOfflineSoloMode && LocalPlayerId == ArbitratorPlayerId)
+        }
+
+        /// <summary>
+        /// pickup_dispatch.go dispatchRecycledPickups (005e280c / 0060e288): at most once in 30 s one bird brings back
+        /// everything burnt since the last one, together with the timed supply that has come due, onto free cells.
+        /// Burnt items that find no cell are lost; timed ones wait for the next bird.
+        /// </summary>
+        private void DispatchPickups()
+        {
+            if (!IsSceneAuthority || ElapsedMs < _lastPickupDispatchMs + PickupDispatchIntervalMs) return;
+            List<ScheduledPickup> due = ScheduledPickups.FindAll(s => s.DueMs <= ElapsedMs);
+            int burnt = _burntPickups.Count;
+            if (burnt == 0 && due.Count == 0) return;
+            List<GridCell> cells = PickFreeCells(burnt + due.Count);
+            int timed = Math.Min(Math.Min(Math.Max(0, cells.Count - burnt), due.Count), 32);
+            burnt = Math.Min(Math.Min(burnt, cells.Count), NativePickupListMaximum);
+            var bird = new DispatchItemEventData { Time = ElapsedMs };
+            for (int i = 0; i < burnt; i++)
+                bird.Items.Add(new DispatchedGameItem { ItemId = _burntPickups[i], Row = (byte)cells[i].Row, Col = (byte)cells[i].Col });
+            for (int i = 0; i < timed; i++)
+                bird.DelayedItems.Add(new DispatchedGameItem
+                {
+                    ItemId = due[i].SceneId, DispatchTime = due[i].DueMs,
+                    Row = (byte)cells[burnt + i].Row, Col = (byte)cells[burnt + i].Col
+                });
+            ApplyPickupDispatch(bird);
+            if (IsOfflineSoloMode) return;
+            byte[] body = bird.Marshal();
+            OutgoingPeerEvents.Add((GameEventSchemas.NotifyDispatchItem, body));
+            OutgoingTcpEvents.Add((GameEventSchemas.NotifyDispatchItem, body));
+        }
+
+        /// <summary>
+        /// Both sides of 0x0FAE (replay_checkpoint.go ApplyVerifiedPickupDispatch). Everybody also keeps the two waiting
+        /// lists in step, so whoever becomes the host later does not send the same items again.
+        /// </summary>
+        private void ApplyPickupDispatch(DispatchItemEventData bird)
+        {
+            _lastPickupDispatchMs = bird.Time;
+            _burntPickups.Clear();
+            foreach (var sent in bird.DelayedItems)
             {
-                var ev = new DispatchItemEventData { Time = ElapsedMs, Items = dispatched };
-                byte[] body = ev.Marshal();
-                OutgoingPeerEvents.Add((GameEventSchemas.NotifyDispatchItem, body));
-                OutgoingTcpEvents.Add((GameEventSchemas.NotifyDispatchItem, body));
+                // 005e2771 removes one matching record by moving the last one into its place.
+                int at = ScheduledPickups.FindIndex(s => s.SceneId == sent.ItemId && s.DueMs == sent.DispatchTime);
+                if (at < 0) continue;
+                ScheduledPickups[at] = ScheduledPickups[ScheduledPickups.Count - 1];
+                ScheduledPickups.RemoveAt(ScheduledPickups.Count - 1);
             }
+            int count = Math.Min(bird.Items.Count + bird.DelayedItems.Count, NativePickupListMaximum);
+            for (int i = 0; i < count; i++)
+            {
+                var item = i < bird.Items.Count ? bird.Items[i] : bird.DelayedItems[i - bird.Items.Count];
+                var cell = new GridCell(item.Row, item.Col);
+                if (item.ItemId == 0 || !Map.InBounds(cell.Row, cell.Col)) continue;
+                RetireSceneObjectsAtCell(cell);
+                _flyingPickups.Add(new FlyingPickup
+                {
+                    SceneId = item.ItemId, Cell = cell, LandsAtMs = bird.Time + PickupFlightMs(bird.Time, cell)
+                });
+            }
+        }
+
+        /// <summary>
+        /// pickup_dispatch.go nativePickupDispatchDelayMS: the bird enters at x = 800, crosses 1 px in 5 ms and drops an
+        /// item in its column, which then slides to its row at 400 px/s. The message does not carry the bird's random
+        /// path: whoever decides draws it from the dispatch time, so that a judged round's clients agree on the moment;
+        /// behind another host only the reference's 200 ms guard is known.
+        /// </summary>
+        private uint PickupFlightMs(uint dispatchTimeMs, GridCell cell)
+        {
+            uint flight = (uint)Math.Max(0, 800 - (cell.Col + 1) * CellSizePixels) * 5u;
+            if (!IsSceneAuthority && ArbitratorPlayerId != JudgePlayerId) return flight + 200u;
+            ulong random = dispatchTimeMs;
+            int startY = 200 + (int)(NextRandom(ref random) % 200u);
+            int slope = (int)(NextRandom(ref random) % 250u) - 125; // thousandths of a pixel down per pixel across
+            uint cross = (flight / MovementProjectionStepMs + 1) * MovementProjectionStepMs; // the first step past the column
+            int row = (startY * 5000 + (int)cross * slope) / 5000 / CellSizePixels;
+            return cross + (uint)Math.Abs(row - cell.Row) * 100u;
         }
 
         /// <summary>
@@ -2343,6 +2526,7 @@ namespace Qqtang.Core.Battle
                     {
                         if (burnedItems == null) burnedItems = new ItemsExplodedEventData { PlayerId = LocalPlayerId, Time = ElapsedMs };
                         burnedItems.Items.Add((p.SceneId, (byte)cell.Row, (byte)cell.Col));
+                        _burntPickups.Add(p.SceneId);
                     }
                 }
                 // pickup_dispatch.go destroyBlastObjectsAtCell: movement fields 42/43 enter the same 0x0FBF list under
@@ -2355,6 +2539,7 @@ namespace Qqtang.Core.Battle
                     {
                         if (burnedItems == null) burnedItems = new ItemsExplodedEventData { PlayerId = LocalPlayerId, Time = ElapsedMs };
                         burnedItems.Items.Add((field.ActionId, (byte)cell.Row, (byte)cell.Col));
+                        _burntPickups.Add(field.ActionId);
                     }
                     FieldObjects.RemoveAt(f);
                 }
@@ -2413,11 +2598,8 @@ namespace Qqtang.Core.Battle
             }
             if (tile.IsRetiring)
             {
-                // native_scene_lifecycle.go beginMapRetirement: a wall hit again during its countdown keeps the later
-                // retirement time, so the 500 ms restart from this hit, and no second destroyed event is raised.
-                tile.RetireAtMs = Math.Max(tile.RetireAtMs, ElapsedMs + MapDestructionMs);
-                Map.Cells[idx] = tile;
-                return false;
+                RestartMapRetirement(cell.Row, cell.Col, ElapsedMs);
+                return false; // no second destroyed event
             }
             if (explodeMsg != null)
             {
@@ -2429,7 +2611,7 @@ namespace Qqtang.Core.Battle
                     Column = (byte)cell.Col
                 });
             }
-            BeginMapRetirement(cell.Row, cell.Col);
+            BeginMapRetirement(cell.Row, cell.Col, ElapsedMs);
             return true;
         }
 
@@ -2667,14 +2849,15 @@ namespace Qqtang.Core.Battle
         private void StepCombatAndPickups(uint deltaMs)
         {
             BattleActor local = LocalActor;
-            if (local == null) return;
+            bool isJudge = LocalPlayerId == JudgePlayerId;
+            if (local == null && !isJudge) return;
 
             // 1. Flame hits were sampled once at the explosion instant before movement (CheckLocalFlameHit).
             // 2. Pickups and placed fields were resolved by ResolveLocalPickupContacts / ResolveFieldObjectContacts.
 
             // 3. Contact rescue/kill with trapped actors: rule-1 producer 0060c148 tests both coordinate deltas
             //    strictly against 41.0, and only when the active actor crossed a cell boundary (server actor_state.go).
-            if (local.State == ActorLifeState.Active && local.CrossedCellThisStep)
+            if (local != null && local.State == ActorLifeState.Active && local.CrossedCellThisStep)
             {
                 foreach (var other in Actors)
                 {
@@ -2710,28 +2893,29 @@ namespace Qqtang.Core.Battle
                 }
             }
 
-            // 4. Trapped oxygen countdown -> Death (0x0FA7) + Death Drops
-            if (local.State == ActorLifeState.Trapped)
+            // 4. Trapped oxygen countdown -> Death (0x0FA7) + Death Drops. Each player counts its own; in a judged round
+            //    only the judge's word counts, or "I ran out of air" and "I was finished off" could both be true.
+            foreach (var trapped in Actors)
             {
-                local.TrappedElapsedMs += deltaMs;
-                if (local.TrappedElapsedMs >= local.OxygenMs)
+                if (trapped.State != ActorLifeState.Trapped || !(trapped.IsLocal || isJudge)) continue;
+                trapped.TrappedElapsedMs += deltaMs;
+                if (trapped.TrappedElapsedMs < trapped.OxygenMs || (ArbitratorPlayerId == JudgePlayerId && !isJudge)) continue;
+                var drops = ScatterDeathDrops(trapped);
+                if (!trapped.IsLocal) StopRemoteMotion(trapped);
+                MarkActorDefeated(trapped);
+                StepAudioCues |= BattleAudioCue.Eliminated;
+                var dieMsg = new PlayerDeathMessage
                 {
-                    var drops = ScatterDeathDrops(local);
-                    MarkActorDefeated(local);
-                    StepAudioCues |= BattleAudioCue.Eliminated;
-                    var dieMsg = new PlayerDeathMessage
-                    {
-                        PlayerId = local.PlayerId,
-                        ClientTime = ElapsedMs,
-                        PosX = (ushort)local.PosX,
-                        PosY = (ushort)local.PosY
-                    };
-                    foreach (var d in drops)
-                        dieMsg.Items.Add(new GameItemCell { ItemId = d.SceneId, Row = (byte)d.Cell.Row, Column = (byte)d.Cell.Col });
-                    byte[] body = dieMsg.Marshal();
-                    OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerDie, body));
-                    OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerDie, body));
-                }
+                    PlayerId = trapped.PlayerId,
+                    ClientTime = ElapsedMs,
+                    PosX = (ushort)trapped.PosX,
+                    PosY = (ushort)trapped.PosY
+                };
+                foreach (var d in drops)
+                    dieMsg.Items.Add(new GameItemCell { ItemId = d.SceneId, Row = (byte)d.Cell.Row, Column = (byte)d.Cell.Col });
+                byte[] body = dieMsg.Marshal();
+                OutgoingPeerEvents.Add((GameEventSchemas.NotifyPlayerDie, body));
+                OutgoingTcpEvents.Add((GameEventSchemas.NotifyPlayerDie, body));
             }
 
             // 5. Boss / PVE NPC patrol AI, contact damage, flame hits -> PlayerBeHarmed (0x10F4) & NotifyPlayerDie (0x0FA7)
@@ -3142,10 +3326,13 @@ namespace Qqtang.Core.Battle
             }
         }
 
-        /// <summary>death_drop.go nativeDeathDropMaximum (also the QQT_GAME_ITEM array bound of 0x0FA7 / 0x0FA9).</summary>
-        public const int NativeDeathDropMaximum = 64;
+        /// <summary>death_drop.go nativeDeathDropMaximum and pickup_dispatch.go NativePickupDispatchMaximum (the QQT_GAME_ITEM array bound).</summary>
+        public const int NativePickupListMaximum = 64;
 
-        private readonly List<GridCell> _deathDropCells = new List<GridCell>();
+        /// <summary>pickup_dispatch.go nativePickupDispatchIntervalMS.</summary>
+        public const uint PickupDispatchIntervalMs = 30_000;
+
+        private readonly List<GridCell> _freeCells = new List<GridCell>();
 
         /// <summary>
         /// death_drop.go scatterNativeDeathDrops: up to ten of each basic pickup gained this round plus every held action
@@ -3161,27 +3348,43 @@ namespace Qqtang.Core.Battle
             var sceneIds = new List<uint>(16);
             for (int g = 0; g < victim.TreasureGems.Length; g++)
             {
-                for (int k = 0; k < victim.TreasureGems[g] && sceneIds.Count < NativeDeathDropMaximum; k++) sceneIds.Add((uint)(150 + g));
+                for (int k = 0; k < victim.TreasureGems[g] && sceneIds.Count < NativePickupListMaximum; k++) sceneIds.Add((uint)(150 + g));
                 victim.TreasureGems[g] = 0;
             }
             victim.TreasureScore = 0;
             for (int i = 0; i < 3; i++)
             {
                 int cnt = Clamp(victim.BasicPickupDelta[i], 0, 10);
-                for (int k = 0; k < cnt && sceneIds.Count < NativeDeathDropMaximum; k++) sceneIds.Add((uint)(i + 1));
+                for (int k = 0; k < cnt && sceneIds.Count < NativePickupListMaximum; k++) sceneIds.Add((uint)(i + 1));
                 victim.BasicPickupDelta[i] = 0;
             }
             var actionMap = new (uint actionId, uint sceneId)[] { (41, 21), (42, 23), (63, 24), (43, 25), (44, 27), (64, 28) };
             foreach (var (aid, sid) in actionMap)
             {
                 int cnt = victim.GetHeldActionCount(aid);
-                for (int k = 0; k < cnt && sceneIds.Count < NativeDeathDropMaximum; k++) sceneIds.Add(sid);
+                for (int k = 0; k < cnt && sceneIds.Count < NativePickupListMaximum; k++) sceneIds.Add(sid);
             }
             victim.TrapCount = victim.BananaCount = victim.GlueCount = victim.DartCount = victim.AxeCount = victim.NeedleCount = victim.RemoteDetonatorCount = 0;
             var drops = new List<FieldPickup>();
             if (sceneIds.Count == 0) return drops;
 
-            _deathDropCells.Clear();
+            List<GridCell> cells = PickFreeCells(sceneIds.Count);
+            for (int i = 0; i < cells.Count; i++)
+            {
+                var fp = new FieldPickup { SceneId = sceneIds[i], Cell = cells[i], Hidden = false };
+                Pickups.Add(fp);
+                drops.Add(fp);
+            }
+            return drops;
+        }
+
+        /// <summary>
+        /// pickup_dispatch.go nativeWholeMapDropCells: the free cells of the whole map in row-major order; random ones are
+        /// discarded until <paramref name="count"/> are left. Valid until the next call.
+        /// </summary>
+        private List<GridCell> PickFreeCells(int count)
+        {
+            _freeCells.Clear();
             for (int r = 0; r < Map.Height; r++)
             {
                 for (int c = 0; c < Map.Width; c++)
@@ -3190,26 +3393,22 @@ namespace Qqtang.Core.Battle
                     var tile = Map.GetCell(r, c);
                     if (tile.Collision != CellCollision.Open || tile.MapElementOccupied) continue;
                     if (HasBombAt(gc) || IsDeathDropCellOccupied(gc)) continue;
-                    _deathDropCells.Add(gc);
+                    _freeCells.Add(gc);
                 }
             }
-            // The surviving candidates keep their row-major order; random ones are discarded until one is left per item.
-            while (_deathDropCells.Count > sceneIds.Count)
-            {
-                _deathDropRng += 0x9E3779B97F4A7C15UL;
-                ulong z = _deathDropRng;
-                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                _deathDropCells.RemoveAt((int)((z ^ (z >> 31)) % (ulong)_deathDropCells.Count));
-            }
-            int placed = Math.Min(_deathDropCells.Count, sceneIds.Count);
-            for (int i = 0; i < placed; i++)
-            {
-                var fp = new FieldPickup { SceneId = sceneIds[i], Cell = _deathDropCells[i], Hidden = false };
-                Pickups.Add(fp);
-                drops.Add(fp);
-            }
-            return drops;
+            while (_freeCells.Count > count)
+                _freeCells.RemoveAt((int)(NextRandom(ref _deathDropRng) % (ulong)_freeCells.Count));
+            return _freeCells;
+        }
+
+        /// <summary>SplitMix64, the reference's simulation random.</summary>
+        private static ulong NextRandom(ref ulong state)
+        {
+            state += 0x9E3779B97F4A7C15UL;
+            ulong z = state;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            return z ^ (z >> 31);
         }
 
         /// <summary>death_drop.go deathDropCellOccupied: a live actor's +/-19 footprint, any uncollected pickup or a placed field.</summary>
@@ -3575,7 +3774,7 @@ namespace Qqtang.Core.Battle
                     // The remote 0x0FA3 consumer (FUN_006084bf) does not repeat the occupancy check, and the fuse runs
                     // on the shared scene clock from the producer's ClientTime. Clamp only clearly impossible clocks.
                     uint nativeExplodeAt = placed.ClientTime + BombFuseMs + 1;
-                    uint explodeAt = Math.Max(ElapsedMs, Math.Min(nativeExplodeAt, ElapsedMs + BombFuseMs + 1));
+                    uint explodeAt = Math.Max(ElapsedMs, Math.Min(nativeExplodeAt, ElapsedMs + ClockBehindMs + BombFuseMs + 1));
                     Bombs.Add(new ActiveBomb
                     {
                         BombId = _nextBombId++,
@@ -3596,13 +3795,16 @@ namespace Qqtang.Core.Battle
                     var exploded = BombExplodeMessage.Parse(body);
                     foreach (var b in exploded.Bombs)
                     {
-                        // Every bubble on the exploded cross is cleared (exploded or destroyed) exactly as on the arbitrator.
+                        // Its placement may still be on the way (lost and repeated); it must not be put down after this.
+                        _seenRemoteBombs.Add((b.PlayerId, b.ClientTime, b.Row, b.Column));
+                        // Every bubble on the exploded cross is cleared (exploded or destroyed) exactly as on the arbitrator:
+                        // not one that the judge gets to know only later, for that one stays there as well.
                         for (int i = Bombs.Count - 1; i >= 0; i--)
                         {
                             var bc = Bombs[i].Cell;
                             bool onColumn = bc.Col == b.Column && bc.Row >= b.RowMin && bc.Row <= b.RowMax;
                             bool onRow = bc.Row == b.Row && bc.Col >= b.ColumnMin && bc.Col <= b.ColumnMax;
-                            if (onColumn || onRow) Bombs.RemoveAt(i);
+                            if ((onColumn || onRow) && !Bombs[i].OnItsWay) Bombs.RemoveAt(i);
                         }
                         // The arbitrator retires every placed field object under its flames; only 42/43 are listed
                         // on the wire (0x0FBF), so mirror the same cross here to keep a capture trap (41) in step.
@@ -3616,12 +3818,15 @@ namespace Qqtang.Core.Battle
                         for (int r = b.RowMin; r <= b.RowMax; r++) AddFlame(new GridCell(r, b.Column), b.PlayerId);
                         for (int c = b.ColumnMin; c <= b.ColumnMax; c++)
                             if (c != b.Column) AddFlame(new GridCell(b.Row, c), b.PlayerId);
+                        // The arbitrator lists a destroyed element once. Its second hit shows only as an arm covering it again.
+                        for (int r = b.RowMin; r <= b.RowMax; r++) RestartMapRetirement(r, b.Column, exploded.ClientTime);
+                        for (int c = b.ColumnMin; c <= b.ColumnMax; c++) RestartMapRetirement(b.Row, c, exploded.ClientTime);
                     }
                     bool brokeWall = false;
                     foreach (var me in exploded.MapElems)
                     {
                         if (!Map.InBounds(me.Row, me.Column)) continue;
-                        BeginMapRetirement(me.Row, me.Column);
+                        BeginMapRetirement(me.Row, me.Column, exploded.ClientTime);
                         brokeWall = true;
                     }
                     foreach (var it in exploded.Items)
@@ -3664,7 +3869,8 @@ namespace Qqtang.Core.Battle
                         // resetActorOnHit: stop path playback, clear the movement modifier and face down.
                         StopRemoteMotion(hitActor);
                         hitActor.State = ActorLifeState.Trapped;
-                        hitActor.TrappedElapsedMs = 0;
+                        // The judge counts the air from the hit itself, not from when it heard of it.
+                        hitActor.TrappedElapsedMs = LocalPlayerId == JudgePlayerId && ElapsedMs > hit.ClientTime ? ElapsedMs - hit.ClientTime : 0;
                         hitActor.Moving = false;
                         hitActor.MovementStatus = MovementStatusKind.None;
                         hitActor.MovementStatusExpiresAtMs = 0;
@@ -3783,6 +3989,7 @@ namespace Qqtang.Core.Battle
                     var getter = GetActor(got.PlayerId);
                     if (getter == null) break;
                     GridCell gc = new GridCell(got.PosY / CellSizePixels, got.PosX / CellSizePixels);
+                    _flyingPickups.RemoveAll(f => f.Cell.Equals(gc)); // it was picked up, so it had landed
                     if (got.ItemId == 42 || got.ItemId == 43)
                     {
                         ApplyMovementFieldContact(getter, (byte)got.ItemId, gc, requireField: false);
@@ -3835,8 +4042,16 @@ namespace Qqtang.Core.Battle
                 case ExtendedGameEventSchemas.RequestMoveMapElement:
                 {
                     var me = MoveMapElementEventData.ParseRequest(body);
-                    var (dr, dc) = DirectionDelta(FromNativeDirectionCode(me.Direction));
-                    ApplyMapElementSlide(new GridCell(me.Row, me.Col), new GridCell(me.Row + dr, me.Col + dc));
+                    ApplyReportedPush(new GridCell(me.Row, me.Col), FromNativeDirectionCode(me.Direction));
+                    break;
+                }
+
+                case ModeEventSchemas.RequestPushMapElement:
+                {
+                    // Rule 8. With a player as host this request is his to answer; in a judged round it counts by itself.
+                    if (ArbitratorPlayerId != JudgePlayerId) break;
+                    var push = PushMapElementRequestData.Parse(body);
+                    ApplyReportedPush(new GridCell(push.Element[0], push.Element[1]), FromNativeDirectionCode(push.Direction));
                     break;
                 }
 
@@ -3861,17 +4076,7 @@ namespace Qqtang.Core.Battle
 
                 case GameEventSchemas.NotifyDispatchItem:
                 {
-                    var disp = DispatchItemEventData.Parse(body);
-                    foreach (var it in disp.Items)
-                    {
-                        if (Map.InBounds(it.Row, it.Col))
-                            Pickups.Add(new FieldPickup { SceneId = it.ItemId != 0 ? it.ItemId : it.ItemType, Cell = new GridCell(it.Row, it.Col), Hidden = false });
-                    }
-                    foreach (var dl in disp.DelayedItems)
-                    {
-                        if (dl.ItemId != 0)
-                            ScheduledPickups.Add(new ScheduledPickup { SceneId = dl.ItemId, DueMs = dl.DispatchTime });
-                    }
+                    ApplyPickupDispatch(DispatchItemEventData.Parse(body));
                     break;
                 }
 
@@ -4101,7 +4306,8 @@ namespace Qqtang.Core.Battle
                 case ModeEventSchemas.NotifyChangeArbitrator:
                 {
                     var arb = ChangeArbitratorEventData.Parse(body);
-                    if (arb.NewArbitratorPlayerId != 0) ArbitratorPlayerId = arb.NewArbitratorPlayerId;
+                    // In a judged round this only names the player who reports to the server.
+                    if (arb.NewArbitratorPlayerId != 0 && ArbitratorPlayerId != JudgePlayerId) ArbitratorPlayerId = arb.NewArbitratorPlayerId;
                     break;
                 }
 
@@ -4124,7 +4330,10 @@ namespace Qqtang.Core.Battle
                 {
                     var ie = ItemsExplodedEventData.Parse(body);
                     foreach (var it in ie.Items)
+                    {
                         RetireSceneObjectsAtCell(new GridCell(it.row, it.col));
+                        _burntPickups.Add(it.itemId);
+                    }
                     break;
                 }
 
@@ -4332,7 +4541,7 @@ namespace Qqtang.Core.Battle
                     foreach (var el in exp.Elements)
                     {
                         if (el == null || el.Length < 2) continue;
-                        BeginMapRetirement(el[0], el[1]);
+                        BeginMapRetirement(el[0], el[1], ElapsedMs);
                     }
                     StepAudioCues |= BattleAudioCue.WoodBreak;
                     break;

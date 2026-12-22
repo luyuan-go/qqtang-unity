@@ -1,6 +1,6 @@
 # 《道家 QQ 堂 / 灵葫大作战 Unity 客户端》（qqtang-unity） AI 协作与必装游戏开发 Skills 入口
 
-> 本仓库同时存在详细工程规范 [CLAUDE.md](CLAUDE.md)；代码边界、编译/测试命令及 `server/` 只读约定以 `CLAUDE.md` 为准。
+> 本仓库同时存在详细工程规范 [CLAUDE.md](CLAUDE.md)；代码边界、编译/测试命令及 `server/` 只读约定（唯一例外是“对局同步的新办法”）以 `CLAUDE.md` 为准。
 
 - **技术栈**：Unity 2.5D 客户端 + 只读协议对齐 Go 服务端
 - **核心品类**：2.5D 经典泡泡竞技与道家主题换装对战

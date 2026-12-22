@@ -168,6 +168,9 @@ func (server *Server) handleMatchStartMessage(config ListenerConfig, session *co
 	result.startFollowUp = prepared.startFollowUp
 	result.startFollowUpResult = prepared.startFollowUpResult
 	result.startFollowUpDelay = prepared.startFollowUpDelay
+	if round := server.startJudgedRound(session, prepared.followUp); round != nil {
+		result.postResponse = func() { server.announceJudgedRound(round) }
+	}
 	if len(prepared.followUp) != 0 {
 		notification := append([]byte(nil), prepared.followUp...)
 		sectionID := session.Profile.SectionID
@@ -187,6 +190,7 @@ func (server *Server) handleMatchStartMessage(config ListenerConfig, session *co
 					server.log(logEvent{Level: "error", Event: "passive_function_projection_failed", RoomID: fmt.Sprint(roomID), ErrorContext: marshalErr.Error()})
 					continue
 				}
+				server.sayInJudgedRoom(roomID, game.PlayerThrowBomb, body)
 				sequence := server.nextGameDataSequence()
 				server.broadcastRoomNotification(roomID, 0, "qqt_passive_function_projection", func(recipientPacket []byte) ([]byte, error) {
 					return game.BuildLocalGameEventPushForRecipient(recipientPacket, roomID, sequence, game.PlayerThrowBomb, body)

@@ -223,6 +223,7 @@ type CompetitiveBattle struct {
 	startedAt        time.Time
 	concluded        bool
 	timedOutDraw     bool
+	judged           bool // see SetArbitrator
 	winnerTeamID     byte
 	bossVictoryGrace bool
 	bossVictoryWake  chan struct{}
@@ -1058,6 +1059,14 @@ func (battle *CompetitiveBattle) ArbitratorPlayerID() uint16 {
 	battle.mu.Lock()
 	defer battle.mu.Unlock()
 	return battle.arbitratorID
+}
+
+// SetArbitrator is for judged rounds, in which every client judges for itself and no
+// player owns the scene: what most of them report is booked through one of them.
+func (battle *CompetitiveBattle) SetArbitrator(playerID uint16) {
+	battle.mu.Lock()
+	defer battle.mu.Unlock()
+	battle.arbitratorID, battle.judged = playerID, true
 }
 
 func (battle *CompetitiveBattle) Participants() []CompetitiveParticipant {

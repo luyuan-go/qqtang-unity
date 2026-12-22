@@ -54,6 +54,7 @@ func (server *Server) competitiveBattle(gameID uint32) (*match.CompetitiveBattle
 
 func (server *Server) removeCompetitiveBattle(gameID uint32) {
 	server.stopCompetitiveAIRuntime(gameID)
+	server.endJudgedRound(gameID)
 	server.battleMu.Lock()
 	delete(server.competitiveBattles, gameID)
 	server.battleMu.Unlock()

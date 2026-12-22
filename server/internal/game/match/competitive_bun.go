@@ -245,7 +245,13 @@ func (battle *CompetitiveBattle) RecordDeparture(playerID uint16) (CompetitiveRe
 		return battle.maybeConcludeTankLocked(), nil
 	}
 	if len(remainingTeams) > 1 {
-		return battle.resolution(false), nil
+		elimination := battle.conclusionPolicy == CompetitiveConclusionOrdinaryElimination && battle.playerLifecycle == CompetitivePlayerPermanentElimination
+		if !battle.judged || !elimination || len(battle.livingTeams()) > 1 {
+			return battle.resolution(false), nil
+		}
+		// In a judged round a dead player who still watches does not keep it going
+		// until the deadline when the last living teammate has left.
+		remainingTeams = battle.livingTeams()
 	}
 	battle.concluded = true
 	battle.arbitratorID = 0

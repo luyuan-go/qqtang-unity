@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Qqtang.Core.Battle;
 using Qqtang.Core.Protocol;
 
 namespace Qqtang.Core.Network
@@ -28,6 +29,7 @@ namespace Qqtang.Core.Network
 
         private readonly ConcurrentQueue<DecodedLocalPacket> _incomingTcp = new ConcurrentQueue<DecodedLocalPacket>();
         private readonly ConcurrentQueue<GameplayBatch> _incomingUdpBatches = new ConcurrentQueue<GameplayBatch>();
+        private readonly ConcurrentQueue<byte[]> _incomingRoundDatagrams = new ConcurrentQueue<byte[]>();
         private readonly ConcurrentQueue<string> _diagnostics = new ConcurrentQueue<string>();
 
         private readonly ConcurrentDictionary<ushort, TaskCompletionSource<DecodedLocalPacket>> _pendingResponses =
@@ -116,6 +118,8 @@ namespace Qqtang.Core.Network
             _ = Task.Run(() => UdpReceiveLoopAsync(_cts.Token));
             await SendUdpPresenceAsync().ConfigureAwait(false);
 
+            // Step 4: this client can judge rounds itself. A server that does not know the message only logs it.
+            await SendGameEventTcpAsync(0, JudgedRound.AnnounceSchema, new byte[] { BattleJudge.RulesVersion >> 8, (byte)BattleJudge.RulesVersion }).ConfigureAwait(false);
             return LoginInfo;
         }
 
@@ -949,6 +953,16 @@ namespace Qqtang.Core.Network
 
         public bool TryDequeueTcpPacket(out DecodedLocalPacket packet) => _incomingTcp.TryDequeue(out packet);
         public bool TryDequeueUdpBatch(out GameplayBatch batch) => _incomingUdpBatches.TryDequeue(out batch);
+        public bool TryDequeueRoundDatagram(out byte[] datagram) => _incomingRoundDatagrams.TryDequeue(out datagram);
+
+        /// <summary>One datagram of a judged round (<see cref="JudgedRound"/>); the server answers the same way it came.</summary>
+        public async Task SendRoundDatagramAsync(ushort roomId, byte[] datagram, bool overTcp)
+        {
+            if (overTcp)
+                await SendGameEventTcpAsync(roomId, JudgedRound.DatagramSchema, datagram).ConfigureAwait(false);
+            else if (_udp != null)
+                await _udp.SendAsync(datagram, datagram.Length, _udpServerEndPoint).ConfigureAwait(false);
+        }
         public bool TryDequeueDiagnostic(out string msg) => _diagnostics.TryDequeue(out msg);
 
         private async Task<DecodedLocalPacket> SendRequestAsync(ushort command, ushort route, ushort sectionId, byte[] payload, CancellationToken ct, int timeoutMs = 10000)
@@ -1031,8 +1045,20 @@ namespace Qqtang.Core.Network
             {
                 while (!ct.IsCancellationRequested && _udp != null)
                 {
-                    UdpReceiveResult res = await _udp.ReceiveAsync().ConfigureAwait(false);
+                    UdpReceiveResult res;
+                    try { res = await _udp.ReceiveAsync().ConfigureAwait(false); }
+                    catch (SocketException)
+                    {
+                        // Windows reports a bounced datagram here ("connection reset"). The socket itself is fine.
+                        await Task.Delay(50, ct).ConfigureAwait(false);
+                        continue;
+                    }
                     byte[] data = res.Buffer;
+                    if (JudgedRound.IsServerDatagram(data))
+                    {
+                        _incomingRoundDatagrams.Enqueue(data);
+                        continue;
+                    }
                     if (data.Length == QqtPppUdpCodec.PeerHandshakeSize)
                     {
                         // Reply to 0x20 peer probe with 0x21 so peers/AI advance smoothly

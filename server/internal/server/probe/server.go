@@ -97,6 +97,7 @@ type Server struct {
 	roomPeerRelayStats          map[roomPeerRelayDiagnosticKey]roomPeerRelayDiagnostic
 	virtualRoomPeerSeq          map[uint32]uint32
 	virtualRoomPeerSendMu       map[uint32]*sync.Mutex
+	judged                      judgedRounds
 	gmHandler                   http.Handler
 	gmHTTPServer                *http.Server
 	directoryHallPayload        []byte
@@ -138,6 +139,8 @@ type connectionSession struct {
 	liveSectionID atomic.Uint32
 	liveKinIndex  atomic.Uint32
 	liveRoleID    atomic.Uint32
+	judgedVersion atomic.Uint32 // rules version of a client that can judge rounds, else 0
+	lastJudged    atomic.Pointer[judgedRoundCard]
 	// pendingProfile is a lock-free handoff from an auxiliary connection (for
 	// example the native shop socket) to the primary game connection.  A
 	// dispatcher must never hold one connection's session.mu while waiting for
@@ -826,6 +829,9 @@ func (server *Server) handleTCP(ctx context.Context, connection net.Conn, config
 					frame := append([]byte(nil), pending[:declared]...)
 					pending = pending[declared:]
 					server.prepareSessionContinuation(config, session, id, frame)
+					if server.handleJudgedMessage(config, session, frame) {
+						continue
+					}
 					keepConnection := server.handleTCPMessage(connection, config, session, id, local, remote, frame)
 					if !keepConnection {
 						return
@@ -1713,6 +1719,9 @@ func (server *Server) serveUDP(ctx context.Context, connection *net.UDPConn, con
 			continue
 		}
 		data := append([]byte(nil), buffer[:n]...)
+		if server.handleJudgedDatagram(connection, remote, data) {
+			continue
+		}
 		// High-FPS room movement is forwarded unchanged but omitted from per-packet
 		// diagnostics. Avoid synchronously serializing every per-destination clone
 		// on this single receive goroutine; action and unknown datagrams keep their

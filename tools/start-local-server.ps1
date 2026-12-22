@@ -1,7 +1,10 @@
 param(
     [string]$ClientRoot = "",
     [int]$GamePort = 18000,
-    [int]$GmPort = 18100
+    [int]$GmPort = 18100,
+    # Rounds of real players are judged by every client; the server numbers, forwards and stores them
+    # (local-runtime\battle-records). See docs/HANDOFF_CLAUDE_CODE.md. Off = exactly the old way.
+    [switch]$JudgedRounds
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,8 +24,15 @@ if ([string]::IsNullOrWhiteSpace($ClientRoot)) {
         (Join-Path $downloads "QQTang-Local\runtime\client-patched")
     )
     foreach ($c in $candidates) {
-        if (![string]::IsNullOrWhiteSpace($c) -and (Test-Path $c)) { $ClientRoot = $c; break }
+        # Not just the folder: links in it may lead to files that are gone.
+        if (![string]::IsNullOrWhiteSpace($c) -and (Test-Path (Join-Path $c "map\mapDesc.py"))) { $ClientRoot = $c; break }
     }
+}
+if ([string]::IsNullOrWhiteSpace($ClientRoot)) {
+    $ClientRoot = Join-Path $runtimeDir "standin-client"
+    Write-Host "[data] Original client not found, building the server's data from local copies"
+    python (Join-Path $PSScriptRoot "make-standin-client.py") $ClientRoot
+    if ($LASTEXITCODE -ne 0) { throw "No data for the server: neither the original client nor enough local copies." }
 }
 
 if ([string]::IsNullOrWhiteSpace($ClientRoot) -or !(Test-Path $ClientRoot)) {
@@ -36,6 +46,7 @@ go build -o $serverExe ./cmd/qqt-server
 Pop-Location
 
 $cfgPath = Join-Path $runtimeDir "server-unity-local.json"
+$judged = if ($JudgedRounds) { "`n  ""judged_rounds"": { ""enabled"": true }," } else { "" }
 $esc = { param($p) $p.Replace('\', '\\') }
 $cfg = @"
 {
@@ -66,7 +77,7 @@ $cfg = @"
     "shop_server_udp_port": $($GamePort + 1)
   },
   "max_packet_bytes": 1048576,
-  "idle_timeout_ms": 300000,
+  "idle_timeout_ms": 300000,$judged
   "player_profile": {
     "nickname": "DaoistOne",
     "gender": 1,

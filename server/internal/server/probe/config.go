@@ -43,6 +43,7 @@ type Config struct {
 	AdventureRewards        AdventureRewardConfig                    `json:"adventure_rewards,omitempty"`
 	CompetitiveBossRewards  map[string][]CompetitiveBossRewardConfig `json:"competitive_boss_rewards,omitempty"`
 	CompetitiveAI           CompetitiveAIConfig                      `json:"competitive_ai,omitempty"`
+	JudgedRounds            JudgedRoundsConfig                       `json:"judged_rounds,omitempty"`
 	MaxPacketSize           int                                      `json:"max_packet_bytes"`
 	IdleTimeoutMS           int                                      `json:"idle_timeout_ms"`
 	PlayerProfile           *game.PlayerProfile                      `json:"player_profile,omitempty"`
@@ -259,6 +260,12 @@ func LoadConfig(path string) (Config, error) {
 		config.ClientRoot = filepath.Join(base, config.ClientRoot)
 	}
 	config.ClientRoot = filepath.Clean(config.ClientRoot)
+	if config.JudgedRounds.RecordPath == "" {
+		config.JudgedRounds.RecordPath = "battle-records"
+	}
+	if !filepath.IsAbs(config.JudgedRounds.RecordPath) {
+		config.JudgedRounds.RecordPath = filepath.Join(base, config.JudgedRounds.RecordPath)
+	}
 	if config.CompetitiveAI.Enabled {
 		config.CompetitiveAI.Backend = strings.ToLower(strings.TrimSpace(config.CompetitiveAI.Backend))
 		if config.CompetitiveAI.Backend == "" {

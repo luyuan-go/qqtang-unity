@@ -41,6 +41,8 @@ internal static class ParityHarness
     // Counted for the report only (may be zero in a batch): packet-walk steps in which a bubble pass ran out and the
     // reference snapshot was aligned to the native frame order (tools/parity-diff/battleengine/zz_parity_export.go).
     private static long _passExpiryAlignedSteps;
+    // Also for the report only: a box caught by a second explosion during its countdown, seen on the other player's client.
+    private static long _boxesHitAgain;
 
     private static string _section = "";   // set by a K line: which walks follow ("random walks" or "scripted walks")
     private static int _dumpsCompleted;    // "PASS" lines: a dump program prints one after all its tests succeeded
@@ -92,15 +94,15 @@ internal static class ParityHarness
         return cell;
     }
 
-    /// <summary>Player 1 is local (and the arbitrator when online); the scene clock starts at the 3000 ms round start.</summary>
-    private static Rule1BattleSimulation NewSim(bool online)
+    /// <summary>Player 1 is the arbitrator when online; the scene clock starts at the 3000 ms round start.</summary>
+    private static Rule1BattleSimulation NewSim(bool online, ushort localId = 1)
     {
         var map = new LoadedMapData { MapId = 1, NativeRule = 1, Width = (ushort)_w, Height = (ushort)_h, Cells = (BattleCell[])_cells.Clone() };
         var begin = new GameBeginData { GameId = 9, MapId = 1, ArbitratorPlayerId = 1, GameTimeMs = 240_000 };
         begin.Players.Add(new PlayerGameInfoData { PlayerId = 1, RoleId = 1, TeamId = 1 });
         begin.Players.Add(new PlayerGameInfoData { PlayerId = 2, RoleId = 2, TeamId = 2 });
         var sim = new Rule1BattleSimulation { IsOfflineSoloMode = !online };
-        sim.Initialize(begin, map, 1, false);
+        sim.Initialize(begin, map, localId, false);
         sim.SetElapsedMsForTest(3000);
         return sim;
     }
@@ -240,6 +242,10 @@ internal static class ParityHarness
         return snapshot.Substring(0, first + 1) + snapshot.Substring(snapshot.IndexOf(';', first + 1));
     }
 
+    /// <summary>The map part of a snapshot, open or not. Other clients are only told of a box when it is destroyed.</summary>
+    private static string StandingCells(string snapshot) =>
+        string.Concat(snapshot.Substring(snapshot.LastIndexOf('g') + 1).Select(c => c == 'o' ? 'o' : 'x'));
+
     private static string FirstDifference(string want, string got)
     {
         string[] w = want.Split(';'), g = got.Split(';');
@@ -280,7 +286,10 @@ internal static class ParityHarness
         other.SpeedRate = 1;
         other.BombCapacity = 1;
         other.BombPower = 1;
-        string detail = null;
+        // The idle player's own client. It gets every message of the arbitrating player in the same step.
+        var peer = online && _cells.Any(c => c.Collision == CellCollision.Breakable) ? NewSim(true, localId: 2) : null;
+        var peerDue = new uint[_cells.Length];
+        string detail = null, peerDetail = null;
         for (int step = 0; step < steps.Count && detail == null; step++)
         {
             string[] t = steps[step];
@@ -291,7 +300,20 @@ internal static class ParityHarness
             if (got != want)
                 detail = $"walk #{_walkIndex} (S tick rate capacity power startRow startCol: {header.Substring(2)}) grid {_w}x{_h}, " +
                          $"first difference at step {step} [{FirstDifference(want, got)}], input {t[1]} place={t[2]}\n      go: {want}\n      c#: {got}";
+            if (peer == null || peerDetail != null) continue;
+            peer.Step(tick, BattleDirection.None, false);
+            foreach (var e in sim.OutgoingPeerEvents) peer.ApplyRemoteMessage(1, e.schemaId, e.body);
+            string peerCells = StandingCells(Snapshot(peer, tick)), wantCells = StandingCells(t[3]);
+            if (peerCells != wantCells)
+                peerDetail = $"walk #{_walkIndex} grid {_w}x{_h}, first difference at step {step}\n      go: {wantCells}\n      c#: {peerCells}";
+            for (int i = 0; i < peerDue.Length; i++)
+            {
+                uint due = peer.Map.Cells[i].RetireAtMs;
+                if (peerDue[i] != 0 && due > peerDue[i]) _boxesHitAgain++;
+                peerDue[i] = due;
+            }
         }
+        if (peer != null) Count("boxes standing on the other player's client", peerDetail == null, () => peerDetail);
         Count(_section + (online ? ": whole steps, online code path (local player arbitrates)" : ": whole steps, offline code path"), detail == null, () => detail);
     }
 
@@ -486,15 +508,15 @@ internal static class ParityHarness
                 foreach (string s in list) Console.WriteLine("    - " + s);
         }
         Console.WriteLine("covered: " + string.Join(", ", Coverage.Select(kv => $"{kv.Key} {kv.Value:N0}")) +
-                          $", packet steps aligned for pass expiry {_passExpiryAlignedSteps:N0}");
+                          $", packet steps aligned for pass expiry {_passExpiryAlignedSteps:N0}, boxes hit again during their countdown {_boxesHitAgain:N0}");
         // One tab-separated line for tools/run-parity-diff.ps1 to add up across batches.
         Console.WriteLine("TOTALS\t" + string.Join("\t", Kinds.Select(k => $"{k}={Total[k]}").Concat(Coverage.Select(kv => $"{kv.Key}={kv.Value}"))
-            .Append($"packet steps aligned for pass expiry={_passExpiryAlignedSteps}")));
+            .Append($"packet steps aligned for pass expiry={_passExpiryAlignedSteps}").Append($"boxes hit again during their countdown={_boxesHitAgain}")));
 
         var missing = Coverage.Where(kv => kv.Value == 0).Select(kv => kv.Key).ToList();
-        if (_dumpsCompleted != 2 || Kinds.Count != 10 || missing.Count > 0)
+        if (_dumpsCompleted != 2 || Kinds.Count != 11 || missing.Count > 0)
         {
-            Console.WriteLine($"UNUSABLE: {_dumpsCompleted} of 2 reference dumps finished, {Kinds.Count} of 10 comparison groups seen, " +
+            Console.WriteLine($"UNUSABLE: {_dumpsCompleted} of 2 reference dumps finished, {Kinds.Count} of 11 comparison groups seen, " +
                               $"cases never exercised: [{string.Join(", ", missing)}]");
             return 2;
         }

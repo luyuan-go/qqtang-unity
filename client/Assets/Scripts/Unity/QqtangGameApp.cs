@@ -103,6 +103,18 @@ namespace Qqtang.UnityClient
         private bool _battleTrafficClosed = true;
         private long _lastPeerDatagramMs;
 
+        // Judged round: the server only numbers and forwards, this client's own judge decides. Null in every other match.
+        private JudgedRound _round;
+        private uint _roundGameId;
+        private byte[] _roundKey;
+
+        // A stored round is on the screen instead of a match (StartRoundReplay). Null otherwise.
+        private RoundReplay _replay;
+        private RoundRecord _replayRecord;
+        private double _replayMs;
+        private float _replaySpeed;
+        private bool _replayPaused;
+
         private void Awake()
         {
             // Two local clients side by side must both keep simulating and sending while unfocused.
@@ -124,6 +136,12 @@ namespace Qqtang.UnityClient
             LoadSavedPreferences();
             BindStoreEvents();
             SetScreen(ClientScreenState.Login);
+#if UNITY_EDITOR || UNITY_STANDALONE
+            string[] args = Environment.GetCommandLineArgs();
+            int file = Array.IndexOf(args, "-replay") + 1, from = Array.IndexOf(args, "-replay-from") + 1;
+            if (file > 0 && file < args.Length)
+                StartRoundReplay(args[file], from > 0 && from < args.Length && uint.TryParse(args[from], out uint seconds) ? seconds * 1000 : 0);
+#endif
         }
 
         private void LoadSavedPreferences()
@@ -261,7 +279,18 @@ namespace Qqtang.UnityClient
             };
             _store.OnBattleGameEventReceived += ev =>
             {
-                if (_sim != null) _sim.ApplyRemoteMessage(0, ev.Schema, ev.Body);
+                if (ev.Schema == JudgedRound.StartSchema)
+                {
+                    var start = new BigEndianReader(ev.Body);
+                    _roundGameId = start.ReadUInt32();
+                    _roundKey = start.ReadBytes(JudgedRound.KeyLength);
+                }
+                else if (_round != null)
+                {
+                    // Whatever else the server has to say about a judged round is in the numbered stream as well.
+                    if (ev.Schema == JudgedRound.DatagramSchema) _round.OnDatagram(ev.Body);
+                }
+                else if (_sim != null) _sim.ApplyRemoteMessage(0, ev.Schema, ev.Body);
             };
         }
 
@@ -413,6 +442,9 @@ namespace Qqtang.UnityClient
 
         private void DrainNetworkQueues()
         {
+            // After a stall the messages that piled up are applied before the scene clock has caught up.
+            if (_sim != null) _sim.ClockBehindMs = (uint)Math.Max(0L, _battleClock.ElapsedMilliseconds - _sim.ElapsedMs);
+
             while (_session.TryDequeueDiagnostic(out string diag))
                 ShowToast(diag);
 
@@ -421,7 +453,7 @@ namespace Qqtang.UnityClient
 
             while (_session.TryDequeueUdpBatch(out var batch))
             {
-                if (_screen == ClientScreenState.Battle && _sim != null && batch.GameId == _sim.GameId)
+                if (_screen == ClientScreenState.Battle && _sim != null && _round == null && batch.GameId == _sim.GameId)
                 {
                     foreach (var entry in batch.Entries)
                     {
@@ -434,6 +466,9 @@ namespace Qqtang.UnityClient
                     }
                 }
             }
+
+            while (_session.TryDequeueRoundDatagram(out byte[] datagram)) _round?.OnDatagram(datagram);
+            if (_screen == ClientScreenState.Battle) _round?.Pump(_battleClock.ElapsedMilliseconds);
         }
 
         private void ResetBattleInputAndTraffic()
@@ -442,6 +477,8 @@ namespace Qqtang.UnityClient
             _bombPressPending = false;
             _battleClockLagMs = 0;
             _lastPeerDatagramMs = 0;
+            _round = null;
+            _replay = null;
             _peerDedupe.Reset();
             _framePeerEvents.Clear();
             _frameTcpEvents.Clear();
@@ -451,6 +488,7 @@ namespace Qqtang.UnityClient
         private void CloseBattleTraffic()
         {
             _battleTrafficClosed = true;
+            _round = null;
             _framePeerEvents.Clear();
             _frameTcpEvents.Clear();
             _session?.ResetGameplayRedundancy();
@@ -460,6 +498,11 @@ namespace Qqtang.UnityClient
         {
             if (Input.GetKeyDown(KeyCode.Escape))
                 _battleView.TogglePause();
+            if (_replay != null)
+            {
+                StepReplayFrame();
+                return;
+            }
             if (!_isOfflineSolo && Input.GetKeyDown(KeyCode.Return))
                 _battleView.ToggleBattleChat();
 
@@ -494,7 +537,7 @@ namespace Qqtang.UnityClient
 
             // Wall-clock anchored fixed step: the scene clock never drifts with deltaTime clamps or hitches; a stall is
             // caught up at most MaxBattleStepsPerFrame updates per rendered frame.
-            long targetMs = _battleClock.ElapsedMilliseconds;
+            long targetMs = _battleClock.ElapsedMilliseconds + (_round?.ClockLeadMs ?? 0);
             int steps = 0;
             while (_sim.ElapsedMs + BattleFixedStepMs <= targetMs && steps < MaxBattleStepsPerFrame)
             {
@@ -645,6 +688,11 @@ namespace Qqtang.UnityClient
                 _frameTcpEvents.Clear();
                 return;
             }
+            if (_round != null)
+            {
+                FlushJudgedRound();
+                return;
+            }
             if (_framePeerEvents.Count > 0 && _battlePeers.Count > 0)
             {
                 var copy = new List<(uint, byte[])>(_framePeerEvents);
@@ -666,6 +714,24 @@ namespace Qqtang.UnityClient
                 _ = _session.SendGameEventTcpAsync(_store.RoomId, _frameTcpEvents[i].schemaId, _frameTcpEvents[i].body);
             _framePeerEvents.Clear();
             _frameTcpEvents.Clear();
+        }
+
+        /// <summary>
+        /// What this player did goes into the numbered stream, what only the server can answer (using an item, ...) to it by
+        /// TCP as always, and so does what this client's judge decided, for the server's accounts.
+        /// </summary>
+        private void FlushJudgedRound()
+        {
+            foreach (var (schema, body) in _framePeerEvents) _round.Say(schema, body);
+            foreach (var (schema, body) in _frameTcpEvents)
+                if (!BattleJudge.IsStatement(schema)) _ = _session.SendGameEventTcpAsync(_store.RoomId, schema, body);
+            foreach (var (schema, body) in _round.Facts) _ = _session.SendGameEventTcpAsync(_store.RoomId, schema, body);
+            _framePeerEvents.Clear();
+            _frameTcpEvents.Clear();
+            _round.Facts.Clear();
+            if (!_round.HasNews && _battleClock.ElapsedMilliseconds - _lastPeerDatagramMs < JudgedRound.SendEveryMs) return;
+            _lastPeerDatagramMs = _battleClock.ElapsedMilliseconds;
+            _ = _session.SendRoundDatagramAsync(_store.RoomId, _round.BuildDatagram(), _round.UdpIsDead);
         }
 
         private void StartBattle(GameBeginData begin)
@@ -691,7 +757,10 @@ namespace Qqtang.UnityClient
             // Competitive rounds run on the native rule clock; only adventure stages take GAME_BEGIN.GameTime as-is.
             _sim = new Rule1BattleSimulation { IsAdventureMatch = _store.GameType == RoomGameType.Adventure };
             bool freeRule = (_store.RoomFlag & (byte)RoomPropertyFlag.FreeRule) != 0;
-            _sim.Initialize(begin, map, _session.PlayerId, freeRule);
+            bool judged = _roundKey != null && _roundGameId == begin.GameId;
+            if (!judged) _roundGameId = 0;
+            _sim.Initialize(begin, map, _session.PlayerId, freeRule, judged);
+            if (judged) _round = new JudgedRound(begin, map, freeRule, _sim, _roundKey);
             foreach (var m in _store.RoomMembers)
                 _sim.RegisterParticipantUin(m.Uin, m.PlayerId);
 
@@ -764,6 +833,67 @@ namespace Qqtang.UnityClient
                 default: modeName = $"1v{bots} 演武"; break;
             }
             ShowToast($"离线{modeName}开始（地图 {_catalogs.GetMapName(mapId)}），无需启动服务端！");
+        }
+
+        /// <summary>
+        /// Shows a stored round, for whoever reviews it. Nobody has to log in. From the command line:
+        /// QqtangDaoistClient.exe -replay round.qrr [-replay-from seconds]
+        /// </summary>
+        public void StartRoundReplay(string file, uint fromMs)
+        {
+            try { _replayRecord = RoundRecord.Parse(File.ReadAllBytes(file)); }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+            {
+                ShowToast("战报打不开：" + e.Message);
+                return;
+            }
+            if (_replayRecord.RulesVersion != BattleJudge.RulesVersion)
+            {
+                ShowToast($"战报是判定规则第 {_replayRecord.RulesVersion} 版的，本客户端是第 {BattleJudge.RulesVersion} 版，请用当时的客户端看");
+                return;
+            }
+            _isOfflineSolo = true; // no server; leaving goes back to the login screen
+            _battlePeers.Clear();
+            _offlineBots.Clear();
+            ResetBattleInputAndTraffic();
+            _battleTrafficClosed = true;
+            _replayMs = fromMs;
+            _replaySpeed = 1f;
+            _replayPaused = false;
+            RewindReplay();
+            SetScreen(ClientScreenState.Battle);
+        }
+
+        private void RewindReplay()
+        {
+            _activeBattleMapId = (ushort)_replayRecord.Begin.MapId;
+            _replay = new RoundReplay(_replayRecord, LoadBattleMap(_replayRecord.Begin.MapId));
+            _sim = _replay.Screen;
+            AssignBattleCosmetics(_replayRecord.Begin.Players);
+            _arenaView.BuildArena(_sim);
+        }
+
+        private void StepReplayFrame()
+        {
+            double before = _replayMs;
+            if (Input.GetKeyDown(KeyCode.Space)) _replayPaused = !_replayPaused;
+            if (Input.GetKeyDown(KeyCode.UpArrow)) _replaySpeed = Mathf.Min(8f, _replaySpeed * 2f);
+            if (Input.GetKeyDown(KeyCode.DownArrow)) _replaySpeed = Mathf.Max(0.25f, _replaySpeed / 2f);
+            if (Input.GetKeyDown(KeyCode.RightArrow)) _replayMs += 5000;
+            if (Input.GetKeyDown(KeyCode.LeftArrow)) _replayMs -= 5000;
+            bool jumped = _replayMs != before;
+            if (!_replayPaused && !_battleView.IsPauseOpen) _replayMs += Mathf.Min(Time.deltaTime, MaxFrameDeltaSeconds) * 1000f * _replaySpeed;
+            _replayMs = Math.Max(0, Math.Min(_replayMs, _replayRecord.LengthMs));
+            if (_replayMs < _sim.ElapsedMs) RewindReplay();
+            _replay.AdvanceTo((uint)_replayMs);
+            BattleAudioCue cues = _sim.ConsumeAudioCues();
+            if (!jumped) PlayBattleAudioCues(cues);
+
+            _arenaView.HasActivePet = false;
+            _arenaView.SyncView(_sim, Mathf.Clamp01((float)(_replayMs - _sim.ElapsedMs) / BattleFixedStepMs));
+            _battleView.UpdateHud(_sim, _activeBattleMapId);
+            string Clock(double ms) => $"{(int)ms / 60000}:{(int)ms / 1000 % 60:00}";
+            ShowToast($"录像 {Clock(_replayMs)} / {Clock(_replayRecord.LengthMs)}  {(_replayPaused ? "暂停" : _replaySpeed + " 倍")}（空格暂停，←→ 跳 5 秒，↑↓ 快慢）");
         }
 
         private bool _forceTouchControls;
@@ -879,6 +1009,24 @@ namespace Qqtang.UnityClient
             }
         }
 
+        /// <summary>The running or last round has a record on the server, so somebody in it can be reported.</summary>
+        public bool CanReportPlayers => _roundGameId != 0 && !_isOfflineSolo;
+
+        /// <summary>Reports a player of the running or last round. The server notes it for that round's record.</summary>
+        public async void RequestReportPlayer(ushort playerId)
+        {
+            await RunSafeAsync(async () =>
+            {
+                if (!CanReportPlayers)
+                {
+                    ShowToast("这一局没有战报，不能举报");
+                    return;
+                }
+                await _session.SendGameEventTcpAsync(_store.RoomId, JudgedRound.ReportSchema, JudgedRound.BuildReport(_roundGameId, playerId, _sim?.ElapsedMs ?? 0));
+                ShowToast("已举报，客服会查看这一局的录像");
+            });
+        }
+
         public async void RequestAdventureNextMap()
         {
             await RunSafeAsync(async () =>
@@ -927,6 +1075,7 @@ namespace Qqtang.UnityClient
                 PlayerPrefs.SetInt("qqt_role", roleId);
                 PlayerPrefs.Save();
                 _store.ApplyLogin(login, uin, _session.Nickname, _session.Gender);
+                _roundGameId = 0; // the server takes a report only over the connection the round was played on
                 _loginView.SetStatus("登录成功！", busy: false);
                 SetScreen(ClientScreenState.MainShell);
                 ShowToast($"欢迎回到灵葫堂，{_session.Nickname}！");
