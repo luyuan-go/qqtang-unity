@@ -9,7 +9,7 @@
 
 ## 0. 商业服、客户端商业接入与商城界面（2026-12-13 更新）
 
-设计和接口全在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md)。这里只写你要做的事。没有分支：商业服和客户端接入已经在提交 `7247a61` 里，12 月 13 日的改动（商城界面、背包上限检查、按所见价格成交）还在 `main` 的工作区里，没有提交。
+设计和接口全在 [COMMERCE_SERVICE.md](COMMERCE_SERVICE.md)。这里只写你要做的事。没有分支：商业服和客户端接入已经在提交 `7247a61` 里，12 月 13 日的改动（商城界面、背包上限检查、按所见价格成交）在提交 `130625a` 里。
 
 ### 0.1 现在的状态
 
@@ -24,7 +24,7 @@
 
 ### 0.2 编译
 
-1. 确认没人乱动 `server/`。2026-12-22 起，只应该列出 9.3 节写的那些文件，多一个都不对：
+1. 确认没人乱动 `server/`，应该什么都不列出（为对局同步改的那些已经在提交 `c3f53d6` 里，清单见 9.3 节）：
    ```powershell
    git diff --name-only HEAD -- server/
    ```
@@ -327,11 +327,11 @@ foreach ($u in 1000001, 1000002) { foreach ($id in 1189, 1445) { Invoke-RestMeth
 | 客户端核心的一处修复：箱子在 500 ms 倒计时里再被炸一次，倒计时要重新算（`Rule1BattleSimulation.cs`，是这套对照查出来的）。12-22 起其他玩家的客户端也按同一条规则，所有人看到的一样 | CoreTests 41/41；对照一致 | 没有做 Unity 构建，没有在游戏里看过 |
 | 12-22 又修了三个问题：捡不起来的道具、炸过的泡泡又冒出来、房主卡住再恢复后泡泡提前爆炸（`Rule1BattleSimulation.cs`、`QqtangGameApp.cs`；原因见 HANDOFF_CLAUDE_CODE.md 的“顺带查出、已经修好的三个问题”） | CoreTests 43/43；对照一致；Unity 层类型检查 0 警告 0 错误 | 没有做 Unity 构建，没有在游戏里看过。检查方法见 7.6 第 4、5 条 |
 
-这些改动已于 2026-12-19 提交到 `main`（`git log --oneline -1 -- tools/run-parity-diff.ps1` 能看到是哪一次）：`client/Assets/Scripts/Core/Battle/Rule1BattleSimulation.cs`、`client/CoreTests/NativeParityTests.cs`、`tools/run-parity-diff.ps1`、`tools/parity-diff/`、两份交接文档。2026-12-22 又改了三处：其他玩家的客户端也重新数、对照多了第 11 组、断点记录换了位置，以工作区里的为准。
+这些改动已于 2026-12-19 提交到 `main`（`git log --oneline -1 -- tools/run-parity-diff.ps1` 能看到是哪一次）：`client/Assets/Scripts/Core/Battle/Rule1BattleSimulation.cs`、`client/CoreTests/NativeParityTests.cs`、`tools/run-parity-diff.ps1`、`tools/parity-diff/`、两份交接文档。2026-12-22 又改了三处：其他玩家的客户端也重新数、对照多了第 11 组、断点记录换了位置，在提交 `c3f53d6` 里。
 
 ### 7.3 先做的检查
 
-1. 没有人乱动 `server/`。2026-12-22 起，只应该列出 9.3 节写的那些文件，多一个都不对：
+1. 没有人乱动 `server/`，应该什么都不列出（为对局同步改的那些已经在提交 `c3f53d6` 里，清单见 9.3 节）：
    ```powershell
    git diff --name-only HEAD -- server/
    ```
@@ -488,13 +488,13 @@ To see it again: tools/run-parity-diff.ps1 -Seed <种子> -Scale 100
 | 看录像 | 同上 | **没有人看过画面** |
 | 举报 | 客户端接口和服务器都有 | 没有按钮（9.6，归你） |
 
-代码都在 `main` 的工作区里，没有提交。
+代码在 `main` 的提交 `c3f53d6` 里（2026-12-22，已推送）。
 
 ### 9.3 先做的检查
 
-1. `server/` 里改过的应该正好是这些：
+1. 和改动前的提交 `95cf399` 相比，`server/` 里改过的应该正好是这 13 个文件：
    ```powershell
-   git status --porcelain -- server/
+   git diff --name-only 95cf399 -- server/
    ```
    - `internal/game/match/`：`competitive.go`、`competitive_bun.go`、`competitive_test.go`
    - `internal/server/probe/`：`competitive_airborne.go`、`competitive_battles.go`、`competitive_death_dispatch.go`、`competitive_sculpture_damage.go`、`config.go`、`live_sessions.go`、`match_start_dispatch.go`、`server.go`，以及两个新文件 `judged_round.go`、`judged_round_test.go`
@@ -537,7 +537,7 @@ powershell -ExecutionPolicy Bypass -File tools/start-local-server.ps1 -JudgedRou
 | 8 | 运行 `dotnet run --project tools/review-round` | 列出刚才的几局，每局写着“没有发现可疑的地方”或弱提示（“可能真卡”）。第 4 条那一局出现弱提示是对的 |
 | 9 | 看录像：`& ".\local-runtime\build\QqtangDaoistClient.exe" -replay "<.qrr 文件的完整路径>" -replay-from 10`。有弱提示或被举报的局，复查工具会把整条命令打印出来 | 不用登录，直接出现对局画面，和当时一样。空格暂停，←→ 跳 5 秒，↑↓ 快慢，Esc 出菜单、能退回登录页。往回跳时不闪退，音效不会一下子全响 |
 | 10 | 重启服务器，**不加** `-JudgedRounds`，再打一局 | 没有 `judged_round_started`，一切和以前一样 |
-| 11 | 离线演武选一张有草丛的图，看机器人 | 机器人走进草丛后还会继续走，不会停住不动 |
+| 11 | 离线演武选一张有草丛的图，看机器人。有香蕉皮的话，扔在草丛出口试试 | 机器人走进草丛后还会继续走，不会停住不动；出口只有一个、上面有香蕉皮时，它会踩过去 |
 
 不对的地方，把时间、账号、`server.jsonl` 里那一局前后的几行和那个 `.qrr` 文件的位置写回来。战报能重放，这样最好查。
 
