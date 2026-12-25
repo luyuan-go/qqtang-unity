@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Qqtang.Core.Battle;
 using Qqtang.Core.Protocol;
@@ -133,7 +134,8 @@ namespace Qqtang.Core.Tests
         }
 
         /// <summary>Empty when the screen shows what the judge knows.</summary>
-        internal static string Compare(Rule1BattleSimulation judge, Rule1BattleSimulation screen)
+        /// <param name="atRest">Nobody has moved for a while, so all must also stand in the same places. On the move everybody sees himself first.</param>
+        internal static string Compare(Rule1BattleSimulation judge, Rule1BattleSimulation screen, bool atRest)
         {
             foreach (var a in judge.Actors)
             {
@@ -141,6 +143,7 @@ namespace Qqtang.Core.Tests
                 if (a.State != b.State) return $"player {a.PlayerId}: judge {a.State}, screen {b.State}";
                 if ((a.BombCapacity, a.BombPower, a.SpeedRate, a.KillCount, a.RescueCount, a.NativeHitPoints, a.TreasureScore) !=
                     (b.BombCapacity, b.BombPower, b.SpeedRate, b.KillCount, b.RescueCount, b.NativeHitPoints, b.TreasureScore)) return $"player {a.PlayerId}: attributes differ";
+                if (atRest && a.State is ActorLifeState.Active or ActorLifeState.Trapped && (a.PosX, a.PosY) != (b.PosX, b.PosY)) return $"player {a.PlayerId} stands at {a.PosX},{a.PosY} for the judge, at {b.PosX},{b.PosY} on the screen";
             }
             string Lying(Rule1BattleSimulation s) => string.Join(";", s.Pickups.Where(p => !p.Consumed).Select(p => (p.Cell.Row, p.Cell.Col, p.SceneId, p.Hidden)).OrderBy(x => x));
             if (Lying(judge) != Lying(screen)) return $"items: judge {Lying(judge)}, screen {Lying(screen)}";
@@ -189,13 +192,13 @@ namespace Qqtang.Core.Tests
 
         private sealed class Outcome
         {
-            public string Name, Fault = "";
-            public int Messages, Facts, Denied;
+            public string Name, Fault = "", Suspected = ""; // an honest player suspected by the review
+            public int Messages, Facts, Denied, Corrected; // cells of honest players' screens that their judges had to put right
             public double Bytes;
             public List<Finding> Findings;
         }
 
-        private static Outcome Play(string name, LoadedMapData map, int seed, double endMs, PlayerFour four)
+        private static Outcome Play(string name, LoadedMapData map, int seed, double endMs, PlayerFour four, bool anyNetwork = false)
         {
             var rng = new Random(1000 + seed);
             var outcome = new Outcome { Name = name };
@@ -204,13 +207,21 @@ namespace Qqtang.Core.Tests
             var network = new PriorityQueue<Action, (double, long)>();
             long order = 0;
             int[] delays = { 15, 40, 60, 90 };
+            double lost = 0.05, hangAt = 20_000, hangMs = 5_000, lateMs = 1500; // lateMs: takes long to load the map
+            int hangs = 1, late = 3;
+            if (anyNetwork)
+            {
+                for (int i = 0; i < 4; i++) delays[i] = rng.Next(5, 151);
+                (lost, hangAt, hangMs, lateMs) = (rng.Next(11) / 100.0, rng.Next(5_000, 35_000), rng.Next(8_000), rng.Next(3_000));
+                (hangs, late) = (rng.Next(1, 5), rng.Next(1, 5));
+            }
             var clients = new List<Client>();
             double t = 0;
 
             void Send(int delayMs, Action arrive)
             {
-                if (rng.NextDouble() < 0.05) return;                                        // lost
-                double at = t + delayMs + rng.Next(11) + (rng.NextDouble() < 0.02 ? 60 : 0); // or overtaken by later ones
+                if (rng.NextDouble() < lost) return;
+                double at = t + delayMs + rng.Next(11) + (rng.NextDouble() < 0.02 ? 60 : 0); // some are overtaken by later ones
                 network.Enqueue(arrive, (at, order++));
             }
 
@@ -241,7 +252,7 @@ namespace Qqtang.Core.Tests
                 server.Seats.Add(new Server.Seat { Id = p, Key = key });
                 c.Screen.Initialize(begin, map, p, false, judged: true);
                 c.Round = new JudgedRound(begin, map, false, c.Screen, key);
-                c.Start = c.DelayMs + (p == 3 ? 1500 : 0); // player 3 takes long to load the map
+                c.Start = c.DelayMs + (p == late ? lateMs : 0);
                 c.NextFrame = c.Start + rng.Next(16);
                 clients.Add(c);
             }
@@ -254,10 +265,10 @@ namespace Qqtang.Core.Tests
                 {
                     if (t < c.NextFrame) continue;
                     c.NextFrame = t + 16;
-                    if (c.Id == 1 && t >= 20_000 && t < 25_000) continue; // player 1's machine hangs for five seconds
+                    if (c.Id == hangs && t >= hangAt && t < hangAt + hangMs) continue; // this player's machine hangs
                     long clock = (long)(t - c.Start);
                     c.Round.Pump(clock);
-                    // Neither the five seconds' hang nor the late start may let the verdicts run ahead of the picture.
+                    // Neither the hang nor the late start may let the verdicts run ahead of the picture.
                     long ahead = (long)c.Round.Judge.Sim.ElapsedMs - c.Screen.ElapsedMs;
                     if (ahead > 250) outcome.Fault += $"at {t} ms the judge of {c.Id} is {ahead} ms ahead of the screen; ";
                     int steps = 0;
@@ -294,11 +305,8 @@ namespace Qqtang.Core.Tests
                 server.OnDatagram(viewer.Round.BuildDatagram(), t);
                 foreach (byte[] data in server.DatagramsFor(last, t)) viewer.Round.OnDatagram(data);
             }
-            for (long clock = 0; clock <= t; clock += 100)
-            {
-                viewer.Round.Pump((long)t);
-                while (viewer.Screen.ElapsedMs + 25 <= clock) viewer.Screen.Step(25, BattleDirection.None, false);
-            }
+            for (; viewer.Screen.ElapsedMs + 25 <= t; viewer.Screen.Step(25, BattleDirection.None, false)) viewer.Round.Pump((long)t);
+            viewer.Round.Pump((long)t);
             clients.Add(viewer);
             var record = new RoundRecord { Begin = begin, LengthMs = (uint)t, Entries = server.Record };
             outcome.Findings = RoundReview.Of(record, map);
@@ -315,11 +323,14 @@ namespace Qqtang.Core.Tests
                 c.Round.Judge.AdvanceTo((uint)t);
                 if (Hash(c.Round.Judge.Sim) != Hash(viewer.Round.Judge.Sim)) outcome.Fault += $"the judge of {c.Id} differs from the replay; ";
                 if (Reports(c) != Reports(viewer)) outcome.Fault += $"{c.Id} reports other facts than the replay; ";
-                string diff = Compare(c.Round.Judge.Sim, c.Screen);
-                if (diff != "" && !(four != PlayerFour.Honest && c.Id == 4)) outcome.Fault += $"screen of {c.Id}: {diff}; ";
+                if (four != PlayerFour.Honest && c.Id == 4) continue;
+                outcome.Corrected += c.Round.Corrected;
+                if (c.Round.Judge.Sim.IsFinished) continue; // the screens play on until the server ends the round, which this one does not
+                string diff = Compare(c.Round.Judge.Sim, c.Screen, atRest: true); // the last 8 seconds
+                if (diff != "") outcome.Fault += $"screen of {c.Id}: {diff}; ";
             }
             foreach (var f in outcome.Findings)
-                if (!f.MayBeJustLag && !(four != PlayerFour.Honest && f.PlayerId == 4)) outcome.Fault += $"the review suspects {f.PlayerId} at {f.AtMs}: {f.Text}; ";
+                if (!f.MayBeJustLag && !(four != PlayerFour.Honest && f.PlayerId == 4)) outcome.Suspected += $"the review suspects {f.PlayerId} at {f.AtMs}: {f.Text}; ";
             return outcome;
         }
 
@@ -354,6 +365,32 @@ namespace Qqtang.Core.Tests
                     Assert(round.Findings.Any(f => f.PlayerId == 4 && f.Kind == kind), $"{round.Name}: the review misses {kind}");
             int denied = all.Sum(o => o.Denied), found = all.Sum(o => o.Findings.Count(f => f.PlayerId == 4 && f.Kind == FindingKind.InFire));
             Assert(found * 3 >= denied && denied > 0, $"the review finds only {found} of {denied} hits the cheater kept quiet about");
+
+            // Rule 7: player 2 loses the last of four layers, which ends the round, and player 1 walks on until the server says so.
+            // Rule 4: player 2 runs out of air, the judge puts him back on his start cell, and he hears of it three seconds late.
+            foreach (uint rule in new uint[] { 7, 4 })
+            {
+                var honest = new RoundRecord { Begin = Begin(3, 2), LengthMs = 25_000 };
+                for (uint at = 5000; at <= 17_000; at += 4000)
+                    if (rule == 7)
+                        foreach (var (schema, body) in new[] { (ModeEventSchemas.PlayerBeHarmed, new EntityHarmedEventData { ObjectId = 2, Time = at }.Marshal()), (GameEventSchemas.NotifyPlayerDie, new PlayerDeathMessage { PlayerId = 2, ClientTime = at }.Marshal()) })
+                            honest.Entries.Add(new RoundEntry { Stamp = at, From = 2, Schema = schema, Body = body });
+                    else if (at == 5000) honest.Entries.Add(new RoundEntry { Stamp = at, From = 2, Schema = GameEventSchemas.PlayerBeExploded, Body = new PlayerExplodedMessage { PlayerId = 2, ClientTime = at }.Marshal() });
+                var back = new PlayerReliveEventData { ClientTime = 25_000 };
+                var judge = new BattleJudge(honest.Begin, BoxMap(rule, 3), false, (schema, body) => { if (schema == ExtendedGameEventSchemas.NotifyPlayerRelive) back = PlayerReliveEventData.Parse(body); });
+                foreach (var hit in honest.Entries) judge.Apply(hit);
+                judge.AdvanceTo(25_000);
+                Assert(judge.Sim.IsFinished == (rule == 7) && back.ClientTime < 25_000 == (rule == 4), $"rule {rule}: this round was to end early or to bring player 2 back");
+                for (uint at = 3000; at < 25_000; at += 150)
+                    foreach (var (p, x, y) in new[] { ((ushort)1, 100 + Math.Abs((int)(at / 150 % 20) - 10) * 15, 20), at < back.ClientTime + 3000 ? ((ushort)2, 500, 500) : ((ushort)2, back.Col * 40 + 20, back.Row * 40 + 20) })
+                    {
+                        var here = new PlayerMoveSequenceData { Sequence = (ushort)(at / 150), TimeStamp = at, CurrentPosX = (ushort)x, CurrentPosY = (ushort)y, CornerPosX = (ushort)x, CornerPosY = (ushort)y, EndPosX = (ushort)x, EndPosY = (ushort)y };
+                        honest.Entries.Add(new RoundEntry { Stamp = at + 30, From = p, Schema = GameEventSchemas.PlayerMove, Body = new PlayerMoveMessage { PlayerId = p, Entries = { new PlayerMoveEntryData { PlayerId = p, Move = here } } }.Marshal() });
+                    }
+                honest.Entries = honest.Entries.OrderBy(e => e.Stamp).ToList();
+                var findings = RoundReview.Of(honest, BoxMap(rule, 3));
+                Assert(findings.Count == 0, $"rule {rule}: two honest players are suspected {findings.Count} times: {string.Join("; ", findings.Take(3))}");
+            }
             return $"in {all.Count} rounds it finds all the one cheater does ({string.Join(", ", kinds.Select(k => $"{k} {all.Average(o => o.Findings.Count(f => f.Kind == k)):F0}"))} times per round, " +
                    $"{found} of {denied} hits he kept quiet about), and nobody else is suspected, in no other round either";
         }
@@ -363,25 +400,65 @@ namespace Qqtang.Core.Tests
             var all = new ConcurrentBag<Outcome>();
             Parallel.For(0, maps.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) },
                 i => all.Add(Play(maps[i].name, maps[i].map, i, endMs, four)));
-            foreach (var bad in all.Where(o => o.Fault != "").Take(3)) Console.WriteLine($"   {bad.Name}: {bad.Fault}");
-            Assert(all.All(o => o.Fault == ""), $"{all.Count(o => o.Fault != "")} of {all.Count} rounds went apart");
+            var bad = all.Where(o => o.Fault + o.Suspected != "").ToList();
+            foreach (var o in bad.Take(3)) Console.WriteLine($"   {o.Name}: {o.Fault}{o.Suspected}");
+            Assert(bad.Count == 0, $"{bad.Count} of {all.Count} rounds went apart");
             return all.ToList();
+        }
+
+        /// <summary>
+        /// Any number of rounds, each with another map, other players and another network, in one of eight a client that sends
+        /// nonsense. The seed of a round with something in it is printed: "--judged-soak 1 (seed)" plays it again.
+        /// </summary>
+        public static string Soak(int rounds, int firstSeed, string mapsDir)
+        {
+            uint[] rules = { 1, 2, 3, 4, 5, 6, 7, 8, 13 };
+            var real = RealMaps(mapsDir);
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) };
+            int done = 0, apart = 0, corrected = 0, suspected = 0;
+            string Result() => $"{done:N0} rounds of four players, seeds {firstSeed}..{firstSeed + done - 1}: {apart} went apart, " +
+                               $"in {corrected} a screen was put right on the way, in {suspected} the review suspects an honest player";
+            while (done < rounds)
+            {
+                int from = firstSeed + done, count = Math.Min(5000, rounds - done);
+                Parallel.For(from, from + count, parallel, seed =>
+                {
+                    var pick = new Random(seed);
+                    uint rule = rules[pick.Next(rules.Length)];
+                    var (name, map) = real.Count > 0 && pick.Next(2) == 0 ? real[pick.Next(real.Count)] : ($"boxes, rule {rule}", BoxMap(rule, seed));
+                    void Note(ref int counter, string what) { if (Interlocked.Increment(ref counter) <= 20) Console.WriteLine($"   seed {seed}, {name}: {what}"); }
+                    Outcome o;
+                    try { o = Play(name, map, seed, 45_000, pick.Next(8) == 0 ? PlayerFour.SendsNonsense : PlayerFour.Honest, anyNetwork: true); }
+                    catch (Exception e) { o = new Outcome { Fault = e.ToString() }; }
+                    if (o.Fault != "") Note(ref apart, o.Fault);
+                    if (o.Corrected > 0) Note(ref corrected, $"{o.Corrected} cells put right");
+                    if (o.Suspected != "") Note(ref suspected, o.Suspected);
+                });
+                done += count;
+                Console.WriteLine($"[{DateTime.Now:MM-dd HH:mm:ss}] {Result()}");
+                // Put right: after a hang the screen runs ahead of what it hears. Suspected: a lost datagram showed him a burst too late.
+                Assert(apart == 0 && corrected <= done / 200 + 5 && suspected <= done / 500 + 5, $"at most 0, {done / 200 + 5} and {done / 500 + 5} may be: {Result()}");
+            }
+            return Result();
+        }
+
+        private static List<(string, LoadedMapData)> RealMaps(string mapsDir)
+        {
+            if (mapsDir == null || !Directory.Exists(mapsDir)) return new List<(string, LoadedMapData)>();
+            var elements = MapDataLoader.LoadMapElementsPy(Path.Combine(mapsDir, "mapElem.py"));
+            return Directory.GetFiles(mapsDir, "*.map").OrderBy(f => f, StringComparer.Ordinal).Select(f =>
+            {
+                try { return (Path.GetFileName(f), MapDataLoader.ParseMapBytes(1, File.ReadAllBytes(f), elements)); }
+                catch { return (null, null); }
+            }).Where(m => m.Item2 != null && m.Item2.SpawnGroupA.Count + m.Item2.SpawnGroupB.Count >= 4).ToList();
         }
 
         private static string TestFourPlayers(string mapsDir)
         {
             var maps = new List<(string, LoadedMapData)>();
             foreach (uint rule in new uint[] { 1, 1, 2, 3, 5, 7, 8 }) maps.Add(($"boxes, rule {rule}", BoxMap(rule, maps.Count)));
-            if (mapsDir != null && Directory.Exists(mapsDir))
-            {
-                var elements = MapDataLoader.LoadMapElementsPy(Path.Combine(mapsDir, "mapElem.py"));
-                var real = Directory.GetFiles(mapsDir, "*.map").OrderBy(f => f, StringComparer.Ordinal).Select(f =>
-                {
-                    try { return (Path.GetFileName(f), MapDataLoader.ParseMapBytes(1, File.ReadAllBytes(f), elements)); }
-                    catch { return (null, null); }
-                }).Where(m => m.Item2 != null && m.Item2.SpawnGroupA.Count + m.Item2.SpawnGroupB.Count >= 4).ToList();
-                for (int i = 0; i < 17 && real.Count > 0; i++) maps.Add(real[i * real.Count / 17]);
-            }
+            var real = RealMaps(mapsDir);
+            for (int i = 0; i < 17 && real.Count > 0; i++) maps.Add(real[i * real.Count / 17]);
             var all = PlayAll(maps, 45_000, PlayerFour.Honest);
             double seconds = all.Count * 4 * 45.0;
             return $"{all.Count} rounds of 4 players (round trip 30-180 ms, 5 % lost, some overtaken, one machine hangs 5 s, one starts late): " +
@@ -449,7 +526,11 @@ namespace Qqtang.Core.Tests
             foreach (var sim in new[] { one.Round.Judge.Sim, two.Round.Judge.Sim, one.Screen, two.Screen })
                 Assert(Boxes(sim, 4) == "8" && Boxes(sim, 6) == "6,7", $"the first push counts: boxes in {Boxes(sim, 4)} and {Boxes(sim, 6)}");
 
-            // Player 1 puts a bubble beside one that bursts before the server hears of it: it was not hit, on no screen.
+            // Player 1 puts a bubble beside one that bursts before the server hears of it: it was not hit, on no screen. A wall
+            // there takes three hits, which only the judges count: no screen needs putting right because of it.
+            foreach (var sim in new[] { one.Round.Judge.Sim, two.Round.Judge.Sim, one.Screen, two.Screen })
+                sim.Map.Cells[0 * 15 + 7] = new BattleCell { Collision = CellCollision.Breakable, Durability = 3, MapElementOccupied = true, MapElementId = 2001, ElementWidth = 1, ElementHeight = 1 };
+            int corrected = one.Round.Corrected + two.Round.Corrected;
             void Drop(Client c, int row, int col)
             {
                 Stand(c, row, col);
@@ -467,6 +548,35 @@ namespace Qqtang.Core.Tests
             RunUntil(13200, one, two);
             foreach (var sim in new[] { one.Round.Judge.Sim, two.Round.Judge.Sim, one.Screen, two.Screen })
                 Assert(sim.Bombs.Count == 0, "it bursts everywhere when its time is up");
+            Assert(one.Round.Judge.Sim.Map.GetCell(0, 7).Durability == 2 && corrected == one.Round.Corrected + two.Round.Corrected, $"a wall was hit once of three times: {one.Round.Corrected + two.Round.Corrected - corrected} cells put right");
+
+            // Player 1 puts three bubbles, and before the server hears of them player 2 kicks what lay in the one cell, throws what
+            // lay in the other and pushes a box into the third. None of it touches a bubble that nobody else knew of yet.
+            foreach (var sim in new[] { one.Round.Judge.Sim, two.Round.Judge.Sim, one.Screen, two.Screen })
+                sim.Map.Cells[2 * 15 + 4] = new BattleCell { Collision = CellCollision.Breakable, Durability = 2, MapElementOccupied = true, MapElementId = 2001, ElementWidth = 1, ElementHeight = 1, Pushable = true };
+            one.Screen.LocalActor.BombCapacity = 3;
+            Drop(one, 2, 10);
+            Drop(one, 2, 8);
+            Drop(one, 2, 5);
+            two.Round.Say(ExtendedGameEventSchemas.RequestMoveBomb, new MoveBombEventData { PlayerId = 2, ClientTime = (ushort)now, FromRow = 2, FromCol = 10, ToRow = 2, ToCol = 13 }.Marshal());
+            two.Round.Say(ModeEventSchemas.PlayerThrowBomb, new KickBombActionData { PlayerId = 2, Time = (uint)now, FromRow = 2, FromCol = 8, DestRow = 2, DestCol = 12 }.Marshal());
+            Push(two, 2, 3, BattleDirection.Right);
+            RunUntil(now + 100, two);
+            RunUntil(now + 400, one, two);
+            foreach (var sim in new[] { one.Round.Judge.Sim, two.Round.Judge.Sim, one.Screen, two.Screen })
+                Assert(string.Join(" ", sim.Bombs.Select(b => (b.Cell.Row, b.Cell.Col)).OrderBy(c => c)) == "(2, 5) (2, 8) (2, 10)" && Boxes(sim, 2) == "5",
+                    $"bubbles at {string.Join(" ", sim.Bombs.Select(b => (b.Cell.Row, b.Cell.Col)).OrderBy(c => c))}, box in column {Boxes(sim, 2)}");
+
+            // Both put a bubble into one cell at the same moment. A kick takes the one that the server heard of first, also on
+            // the screen of the player whose own bubble was there before the other's.
+            one.Screen.LocalActor.BombCapacity = 4;
+            Drop(one, 8, 3);
+            Drop(two, 8, 3);
+            RunUntil(now + 200, one, two);
+            one.Round.Say(ExtendedGameEventSchemas.RequestMoveBomb, new MoveBombEventData { PlayerId = 1, ClientTime = (ushort)now, FromRow = 8, FromCol = 3, ToRow = 8, ToCol = 9 }.Marshal());
+            RunUntil(now + 200, one, two);
+            foreach (var sim in new[] { one.Round.Judge.Sim, two.Round.Judge.Sim, two.Screen })
+                Assert(sim.Bombs.Single(b => b.Cell.Equals(new GridCell(8, 9))).OwnerId == 1 && sim.Bombs.Single(b => b.Cell.Equals(new GridCell(8, 3))).OwnerId == 2, "of two bubbles in one cell the kick takes another than at the judge");
 
             // A bubble bursts and player 1 pushes a box there. Whoever hears of both at once must see the burst first.
             Stand(one, 10, 6);
@@ -486,6 +596,12 @@ namespace Qqtang.Core.Tests
             foreach (byte[] data in both.DatagramsFor(new Server.Seat { Key = new byte[JudgedRound.KeyLength], Repeat = true }, 5100)) late.Round.OnDatagram(data);
             late.Round.Pump(5100);
             Assert(Boxes(late.Screen, 10) == "8" && late.Screen.Bombs.Count == 0, $"the box is in column {Boxes(late.Screen, 10)}: the burst has to come first");
+
+            // Catching up or in a replay the screen takes a message before the same step as the judge: this one before 5025 ms.
+            var put = new RoundEntry { Stamp = 5010, From = 2, Schema = GameEventSchemas.PlayerUseBomb, Body = new PlayerUseBombMessage { PlayerId = 2, ClientTime = 5000, BombId = 1, Row = 1, Column = 1, Power = 2 }.Marshal() };
+            var replay = new RoundReplay(new RoundRecord { Begin = begin, LengthMs = 9000, Entries = { put } }, map);
+            replay.AdvanceTo(5000);
+            Assert((replay.Screen.Bombs.Count, replay.Round.Judge.Sim.Bombs.Count) == (1, 1), $"at 5000 ms the replay shows {replay.Screen.Bombs.Count} bubbles, its judge has {replay.Round.Judge.Sim.Bombs.Count}");
         }
 
         /// <summary>Every kind of message a player may send, in its right length and under its own id, with random contents.</summary>

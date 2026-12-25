@@ -27,8 +27,10 @@ namespace Qqtang.Tools
         {
             /// <summary>Where he said he was, by his own clock, and how long the message took to the server.</summary>
             public readonly List<(uint at, int x, int y, uint late)> Moves = new();
-            /// <summary>When he said that something hit him.</summary>
-            public readonly List<uint> Hits = new();
+            /// <summary>When he said that something hit him, by his own clock, and when the judge heard of it.</summary>
+            public readonly List<(uint at, uint heard)> Hits = new();
+            /// <summary>When and where the judge put him back into the round.</summary>
+            public readonly List<(uint at, int x, int y)> Revived = new();
             /// <summary>By the judge, every 25 ms: how fast he can be (0 = trapped or dead), how far his bubbles reach, how many he may put down.</summary>
             public readonly List<(int speed, int reach, int bubbles)> Limits = new();
 
@@ -61,6 +63,11 @@ namespace Qqtang.Tools
             BattleJudge judge = null;
             judge = new BattleJudge(record.Begin, map, record.UsesFreeRule, (schema, body) =>
             {
+                if (schema == ExtendedGameEventSchemas.NotifyPlayerRelive)
+                {
+                    var back = PlayerReliveEventData.Parse(body);
+                    tracks[back.PlayerId].Revived.Add((back.ClientTime, back.Col * Cell + Cell / 2, back.Row * Cell + Cell / 2));
+                }
                 if (schema != GameEventSchemas.NotifyBombExplode) return;
                 var burst = BombExplodeMessage.Parse(body);
                 fires.Add((burst.ClientTime, burst.Bombs, judge.Sim.Actors
@@ -85,6 +92,7 @@ namespace Qqtang.Tools
             foreach (var entry in record.Entries)
             {
                 Advance(entry.Stamp);
+                if (judge.Sim.IsFinished) break; // they play on for a moment until the server ends the round
                 if (tracks.TryGetValue(entry.From, out var track) && BattleJudge.IsOwnStatement(entry, judge.Sim.NativeRule))
                     Note(entry, track);
                 judge.Apply(entry);
@@ -109,6 +117,8 @@ namespace Qqtang.Tools
                         at = bubble.ClientTime;
                         claims.Add((at, who, bubble.Column * Cell + Cell / 2, bubble.Row * Cell + Cell / 2, "放泡泡"));
                         var best = track.Best(entry.Stamp > 2000 ? entry.Stamp - 2000 : 0, entry.Stamp);
+                        var himself = judge.Sim.GetActor(who); // he may have picked up an item since the last step
+                        best = (best.speed, Math.Max(best.reach, himself.BombPower), Math.Max(best.bubbles, judge.Sim.GetEffectiveBombCapacity(himself)));
                         if (bubble.Power - 1 > best.reach) findings.Add(new Finding(entry.Stamp, who, FindingKind.TooStrong, $"泡泡威力 {bubble.Power - 1} 格，他最多只有 {best.reach} 格"));
                         int down = judge.Sim.Bombs.Count(b => b.OwnerId == who) + 1;
                         if (down > best.bubbles) findings.Add(new Finding(entry.Stamp, who, FindingKind.TooMany, $"同时放了 {down} 个泡泡，他最多只能放 {best.bubbles} 个"));
@@ -118,7 +128,7 @@ namespace Qqtang.Tools
                     case GameEventSchemas.NotifyPlayerDie:
                     case ModeEventSchemas.PlayerBeHarmed:
                         at = new BigEndianReader(entry.Body.AsSpan(2, 4).ToArray()).ReadUInt32();
-                        track.Hits.Add(at);
+                        track.Hits.Add((at, entry.Stamp));
                         break;
                     case GameEventSchemas.RequestKillPlayer:
                     case GameEventSchemas.RequestSavePlayer:
@@ -174,7 +184,9 @@ namespace Qqtang.Tools
             {
                 var (from, x, y, _) = track.Moves[i - 1];
                 var (to, x2, y2, _) = track.Moves[i];
-                if (!track.CouldWalk(from > 100 ? from - 100 : 0, to + 100)) { tooFar = 0; continue; }
+                // Dead or trapped, or put back into the round, which his own screen may learn later.
+                if (!track.CouldWalk(from > 100 ? from - 100 : 0, to + 100) ||
+                    track.Revived.Exists(r => r.at <= to && r.at + 10_000 > from && Math.Max(Math.Abs(x2 - r.x), Math.Abs(y2 - r.y)) <= Cell)) { tooFar = 0; continue; }
                 int speed = track.Best(from > 1000 ? from - 1000 : 0, to + 1000).speed;
                 tooFar = Math.Max(0, tooFar + Math.Abs(x2 - x) + Math.Abs(y2 - y) - speed * Math.Min(to - from, 175) / 1000.0);
                 if (tooFar <= Cell / 2) continue; // honest players: 1 px at most in 84 real rounds
@@ -183,18 +195,22 @@ namespace Qqtang.Tools
             }
         }
 
-        /// <summary>He stood in burning cells before, during and after an explosion and did not say that it hit him.</summary>
+        /// <summary>
+        /// He stood in burning cells before, during and after an explosion and did not say that it hit him. After: 150 ms, for a
+        /// lost datagram shows him the explosion that much later. Of 10,000 honest rounds 6 are suspected, with 25 ms it was 15.
+        /// </summary>
         private static void LookAtFire(uint at, List<ExplodedBombEntry> bubbles, ushort id, Track track, List<Finding> findings)
         {
             var moves = track.Moves;
-            int from = moves.FindLastIndex(m => m.at + 100 <= at), to = moves.FindIndex(m => m.at >= at + 25);
+            int from = moves.FindLastIndex(m => m.at + 100 <= at), to = moves.FindIndex(m => m.at >= at + 150);
             if (from < 0 || to < 0 || moves[to].at - moves[from].at > 500) return;
             for (int i = from; i <= to; i++)
             {
                 int row = moves[i].y / Cell, column = moves[i].x / Cell;
                 if (!bubbles.Exists(b => column == b.Column && row >= b.RowMin && row <= b.RowMax || row == b.Row && column >= b.ColumnMin && column <= b.ColumnMax)) return;
             }
-            if (track.Hits.Exists(h => h + 100 >= at && h <= at + 600)) return;
+            // Reported around that moment, or before it in a message that the judge had not got yet.
+            if (track.Hits.Exists(h => h.at <= at + 600 && (h.at + 100 >= at || h.heard >= at))) return;
             uint late = moves.Skip(Math.Max(0, from - 3)).Take(to - from + 7).Max(m => m.late);
             findings.Add(late > 600
                 ? new Finding(at, id, FindingKind.InFireWhileLagging, $"站在火里没被炸到，当时他的网络卡了 {late / 1000.0:0.0} 秒（可能真卡，也可能是故意断网）")

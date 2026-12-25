@@ -10,6 +10,7 @@
 1. **优先级**：`本轮用户显式指令 > 本仓规范（README/CLAUDE/AGENTS） > 全局良心商业化与零拒审红线 > 外部 GameDev Skills`。
 2. **良心商业化 & 零拒审 & 反「像上班」红线**：严禁 Pay-to-Win 卖数值、概率抽卡赌数值、强制插屏广告、绕过官方支付/个人收款码/外链捐赠；严禁每日签到/定时领体力/日清一条龙打卡焦虑；坚持**有空就玩、随时能停、零数值外显纯外观/永久免广/买断 DLC**。
 3. **版本安全**：动手前先看 `git status -sb`，严禁覆盖或回退既有未提交改动；严禁未经用户明确授权执行 `git push` / `git tag`；仓库文档与脚本一律使用相对路径或 `~/.agents/...`，禁止写死本机盘符。
+4. **每次改完必跑同步一致性测试（用户 2026-12-22 定）**：不管谁改的、改了什么，改完一定由 **Gemini** 跑一遍 `tools/run-sync-checks.ps1`（约 5 分钟），结果会自动记进 [docs/SYNC_CONSISTENCY_TEST.md](docs/SYNC_CONSISTENCY_TEST.md) 最后的表。动了 `client/Assets/Scripts/Unity/`、`Core/Battle/` 或升级了 Unity 时，还要在游戏里看那份文档第 3 节的 8 条，写进报告旁边的 `screen.md`。两样都交了，再由 **Claude Code** 核实；核实之前不算改完。没通过时不要自己改代码、测试或上限去凑，把结果原样交回 Claude Code。
 
 ## 2. 本项目 5 维度优化优先调用的 GameDev Skills
 

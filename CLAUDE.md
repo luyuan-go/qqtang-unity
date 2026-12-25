@@ -17,6 +17,9 @@
    - Keep `client/Assets/Scripts/Core/` 100% pure C# with **zero UnityEngine dependencies** (must compile & pass under .NET `CoreTests` and Unity IL2CPP/WebGL).
    - Keep pure-C# GBK (`GbkCodec.cs` / `LegacyTextEncoding`) — do NOT depend on `System.Text.Encoding.CodePages` or `I18N.CJK`.
    - Keep `BattleArena3DView` on Orthographic 2.5D shared-material `SpriteRenderer` (no 3D primitive Cubes/Spheres/Cylinders, no per-tile `new Material()`).
+4. **After every change: the sync consistency test** (the user's rule of 2026-12-22). A change is only done once Gemini has run `tools/run-sync-checks.ps1` on exactly this code and Claude Code has verified the result. What is tested and how, how to hand over, how to verify, and the log of all runs: [docs/SYNC_CONSISTENCY_TEST.md](docs/SYNC_CONSISTENCY_TEST.md).
+   - Claude Code: at the start of a session look at the table at the end of that document. A row with an empty last cell is yours to verify (its section 5) before other work. After a change of your own, hand it over to Gemini for the test and say so to the user.
+   - Never weaken a test, a limit or a comparison to make a run pass.
 
 ## Team Ownership Split (Claude Code vs Gemini — Avoid File Conflicts!)
 
@@ -50,12 +53,17 @@ This workspace is worked on collaboratively with a strict boundary:
 ## Essential Commands (Windows / PowerShell)
 
 ```powershell
+# 0. After every change: the whole sync consistency test, about 5 minutes, must end with RESULT: PASS (-By Claude when you run it yourself)
+powershell -ExecutionPolicy Bypass -File tools/run-sync-checks.ps1
+#    Has the present code been tested? Runs nothing.
+powershell -ExecutionPolicy Bypass -File tools/run-sync-checks.ps1 -Status
+
 # 1. Pure-C# protocol, simulation, catalog & real .map tests (must pass 100%)
 dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
 #    Judged rounds, 44 real clients on a real server, about a minute in real time: keep the PC otherwise idle
 dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --judged-live
 
-# 2. Headless Unity 7.0 Alpha (7000.0.0a22 / CoreCLR) Windows build (must exit 0 with Errors=0 Warnings=0)
+# 2. Headless Unity 7.0 (7000.0.0b2 / CoreCLR) Windows build (must exit 0 with Errors=0 Warnings=0)
 #    Close running QqtangDaoistClient.exe first to avoid file lock.
 powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare
 

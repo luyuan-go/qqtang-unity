@@ -52,6 +52,16 @@ namespace Qqtang.Core.Battle
         public uint DueMs;
     }
 
+    /// <summary>An item a bird is bringing. It cannot be touched before it has landed.</summary>
+    public struct FlyingPickup
+    {
+        public uint SceneId;
+        public GridCell Cell;
+        /// <summary>The bird is above the item's column and lets it go.</summary>
+        public uint DropsAtMs;
+        public uint LandsAtMs;
+    }
+
     [Flags]
     public enum BattleAudioCue : uint
     {
@@ -475,12 +485,9 @@ namespace Qqtang.Core.Battle
         public List<(uint schemaId, byte[] body)> OutgoingPeerEvents { get; } = new List<(uint, byte[])>();
         public List<(ushort schemaId, byte[] body)> OutgoingTcpEvents { get; } = new List<(ushort, byte[])>();
 
-        private struct FlyingPickup
-        {
-            public uint SceneId;
-            public GridCell Cell;
-            public uint LandsAtMs;
-        }
+        // For the screen: the last bird that brought items (0 = none yet, see PickupBirdAt) and what of them is still in the air.
+        public uint PickupBirdSentAtMs => _lastPickupDispatchMs;
+        public IReadOnlyList<FlyingPickup> FlyingPickups => _flyingPickups;
 
         private readonly List<FlyingPickup> _flyingPickups = new List<FlyingPickup>();
         private readonly List<uint> _burntPickups = new List<uint>();
@@ -715,12 +722,23 @@ namespace Qqtang.Core.Battle
         /// row/column is the scene-object identity, so every collectible and every placed field object in that cell is
         /// retired, whatever item id our copy holds, and also while a box that opens later here still hides it.
         /// </summary>
-        private void RetireSceneObjectsAtCell(GridCell cell)
+        private void RetireSceneObjectsAtCell(GridCell cell, uint burnt = 0)
         {
+            RetireFlyingAtCell(cell, burnt);
             foreach (var p in Pickups)
                 if (!p.Consumed && p.Cell.Equals(cell))
                     p.Consumed = true;
             FieldObjects.RemoveAll(f => f.Cell.Equals(cell));
+        }
+
+        /// <summary>
+        /// The reference drops what is in the air to a cell when it hears that something there burnt or was picked up. The
+        /// judge's word is about one item: if that one lies here, the one in the air still lands, as it does at the judge.
+        /// </summary>
+        private void RetireFlyingAtCell(GridCell cell, uint gone)
+        {
+            if (gone != 0 && ArbitratorPlayerId == JudgePlayerId &&
+                (Pickups.Exists(p => !p.Consumed && p.SceneId == gone && p.Cell.Equals(cell)) || FieldObjects.Exists(f => f.ActionId == gone && f.Cell.Equals(cell)))) return;
             _flyingPickups.RemoveAll(f => f.Cell.Equals(cell));
         }
 
@@ -1086,7 +1104,7 @@ namespace Qqtang.Core.Battle
             var dst = new GridCell(src.Row + dr, src.Col + dc);
             if (ArbitratorPlayerId == JudgePlayerId)
             {
-                if (!Map.InBounds(src.Row, src.Col) || !Map.InBounds(dst.Row, dst.Col) || HasBombAt(dst)) return;
+                if (!Map.InBounds(src.Row, src.Col) || !Map.InBounds(dst.Row, dst.Col) || Bombs.Exists(b => !b.OnItsWay && b.Cell.Equals(dst))) return;
                 var box = Map.GetCell(src.Row, src.Col);
                 var way = Map.GetCell(dst.Row, dst.Col);
                 if (!(box.Pushable || box.PandaPushable) || way.Collision != CellCollision.Open || way.MapElementOccupied) return;
@@ -1101,14 +1119,17 @@ namespace Qqtang.Core.Battle
         /// first, the judge has the box or the bubble elsewhere. A cell with the same difference twice in a row (not just a
         /// message still on its way) is taken over from the judge.
         /// </summary>
-        public void FollowJudge(Rule1BattleSimulation judge)
+        /// <returns>The number of cells taken over.</returns>
+        public int FollowJudge(Rule1BattleSimulation judge)
         {
             long[] here = CellStates(), right = judge.CellStates();
+            int takenOver = 0;
             for (int i = 0; _seenHere != null && i < here.Length; i++)
             {
                 if (here[i] == right[i] || here[i] != _seenHere[i] || right[i] != _seenByJudge[i]) continue;
                 var cell = new GridCell(i / Map.Width, i % Map.Width);
                 if (Bombs.Exists(b => b.OnItsWay && b.Cell.Equals(cell))) continue;
+                takenOver++;
                 Map.Cells[i] = judge.Map.Cells[i];
                 Pickups.RemoveAll(p => p.Cell.Equals(cell));
                 foreach (var p in judge.Pickups)
@@ -1132,6 +1153,7 @@ namespace Qqtang.Core.Battle
             }
             _seenHere = here;
             _seenByJudge = right;
+            return takenOver;
         }
 
         /// <summary>One number per cell for its map element and everything lying in it, whatever the order of the lists.</summary>
@@ -1147,7 +1169,8 @@ namespace Qqtang.Core.Battle
             for (int i = 0; i < states.Length; i++)
             {
                 var c = Map.Cells[i];
-                states[i] = ((long)c.MapElementId << 16) + (c.Durability << 8) + ((int)c.Collision << 1) + (c.MapElementOccupied ? 1 : 0);
+                // How many more hits a wall takes only the judge counts.
+                states[i] = ((long)c.MapElementId << 16) + (c.Durability > 0 ? 256 : 0) + ((int)c.Collision << 1) + (c.MapElementOccupied ? 1 : 0);
             }
             foreach (var p in Pickups) if (!p.Consumed) Add(p.Cell, p.SceneId * 2L + (p.Hidden ? 1 : 0));
             foreach (var f in FieldObjects) Add(f.Cell, (1L << 40) + f.ActionId);
@@ -1754,6 +1777,13 @@ namespace Qqtang.Core.Battle
             }
         }
 
+        /// <summary>
+        /// When an element hit at this time is gone. The native client counts the 500 ms from when it hears of it; in a judged
+        /// round all screens have the judge's clock, so it is gone everywhere at the same moment.
+        /// </summary>
+        private uint MapRetirementEnd(uint hitAtMs) =>
+            (ArbitratorPlayerId == JudgePlayerId ? hitAtMs : ElapsedMs) + MapDestructionMs;
+
         /// <summary>Starts the native destruction countdown of one map element cell (no-op if already retiring).</summary>
         private void BeginMapRetirement(int row, int col, uint hitAtMs)
         {
@@ -1761,7 +1791,7 @@ namespace Qqtang.Core.Battle
             int idx = row * Map.Width + col;
             var tile = Map.Cells[idx];
             if (tile.IsRetiring || tile.Collision == CellCollision.Open && !tile.MapElementOccupied) return;
-            tile.RetireAtMs = Math.Max(1u, ElapsedMs + MapDestructionMs);
+            tile.RetireAtMs = MapRetirementEnd(hitAtMs);
             tile.RetireHitMs = hitAtMs;
             Map.Cells[idx] = tile;
         }
@@ -1777,7 +1807,7 @@ namespace Qqtang.Core.Battle
             // Once the countdown has run out on the arbitrator an explosion no longer hits the element, even if a late notice
             // keeps it standing here a little longer. (An older notice wraps to a huge difference and is ignored too.)
             if (!Map.Cells[idx].IsRetiring || hitAtMs - Map.Cells[idx].RetireHitMs >= MapDestructionMs) return;
-            Map.Cells[idx].RetireAtMs = ElapsedMs + MapDestructionMs;
+            Map.Cells[idx].RetireAtMs = MapRetirementEnd(hitAtMs);
             Map.Cells[idx].RetireHitMs = hitAtMs;
         }
 
@@ -2151,7 +2181,8 @@ namespace Qqtang.Core.Battle
                 RetireSceneObjectsAtCell(cell);
                 _flyingPickups.Add(new FlyingPickup
                 {
-                    SceneId = item.ItemId, Cell = cell, LandsAtMs = bird.Time + PickupFlightMs(bird.Time, cell)
+                    SceneId = item.ItemId, Cell = cell,
+                    DropsAtMs = bird.Time + PickupDropMs(cell), LandsAtMs = bird.Time + PickupFlightMs(bird.Time, cell)
                 });
             }
         }
@@ -2164,14 +2195,32 @@ namespace Qqtang.Core.Battle
         /// </summary>
         private uint PickupFlightMs(uint dispatchTimeMs, GridCell cell)
         {
-            uint flight = (uint)Math.Max(0, 800 - (cell.Col + 1) * CellSizePixels) * 5u;
+            uint flight = PickupDropMs(cell);
             if (!IsSceneAuthority && ArbitratorPlayerId != JudgePlayerId) return flight + 200u;
-            ulong random = dispatchTimeMs;
-            int startY = 200 + (int)(NextRandom(ref random) % 200u);
-            int slope = (int)(NextRandom(ref random) % 250u) - 125; // thousandths of a pixel down per pixel across
+            PickupBirdPath(dispatchTimeMs, out int startY, out int slope);
             uint cross = (flight / MovementProjectionStepMs + 1) * MovementProjectionStepMs; // the first step past the column
             int row = (startY * 5000 + (int)cross * slope) / 5000 / CellSizePixels;
             return cross + (uint)Math.Abs(row - cell.Row) * 100u;
+        }
+
+        private static uint PickupDropMs(GridCell cell) => (uint)Math.Max(0, 800 - (cell.Col + 1) * CellSizePixels) * 5u;
+
+        private static void PickupBirdPath(uint dispatchTimeMs, out int startY, out int slope)
+        {
+            ulong random = dispatchTimeMs;
+            startY = 200 + (int)(NextRandom(ref random) % 200u);
+            slope = (int)(NextRandom(ref random) % 250u) - 125; // thousandths of a pixel down per pixel across
+        }
+
+        /// <summary>
+        /// For the screen: where the last bird is, in map pixels, this long after it set off. Behind another host it is the
+        /// path our own host would take, because the message does not tell the real one.
+        /// </summary>
+        public void PickupBirdAt(float flownMs, out float x, out float y)
+        {
+            PickupBirdPath(_lastPickupDispatchMs, out int startY, out int slope);
+            x = 800f - flownMs / 5f;
+            y = startY + flownMs * slope / 5000f;
         }
 
         /// <summary>
@@ -2429,13 +2478,15 @@ namespace Qqtang.Core.Battle
         /// <summary>
         /// Only the elected arbitrator commits explosions and publishes 0x0FA4 (server competitiveAIArbitratorNotification).
         /// Other clients render the arbitrator's notification; a bubble whose notification never arrived is detonated
-        /// silently after <see cref="RemoteExplosionFallbackGraceMs"/>.
+        /// silently after <see cref="RemoteExplosionFallbackGraceMs"/>. Not in a judged round: the judge runs on this very
+        /// machine, so its word cannot get lost, and a bubble that reached it late bursts later there than its fuse says.
         /// </summary>
         private void StepDueBombs()
         {
             if (Bombs.Count == 0) return;
             bool authority = IsOfflineSoloMode || LocalPlayerId == ArbitratorPlayerId;
             SyncNativeBombLinks();
+            if (!authority && ArbitratorPlayerId == JudgePlayerId) return;
             _explodeQueue.Clear();
             _explodeScheduled.Clear();
             for (int i = 0; i < Bombs.Count; i++)
@@ -3924,7 +3975,8 @@ namespace Qqtang.Core.Battle
                         // A repeated report must not stack a second set of drops.
                         if (dActor.State == ActorLifeState.Dead) break;
                         // Rules 7/8: the record follows every body hit and is the death only once the last layer is gone.
-                        if (Lifecycle == BattleLifecycleKind.NativeDurability && !ApplyDurabilityDeathReport(dActor, died)) break;
+                        // The judge says it only when a trapped player's air is out.
+                        if (Lifecycle == BattleLifecycleKind.NativeDurability && senderPlayerId != JudgePlayerId && !ApplyDurabilityDeathReport(dActor, died)) break;
                         if (!dActor.IsLocal) StopRemoteMotion(dActor);
                         MarkActorDefeated(dActor);
                     }
@@ -3989,7 +4041,7 @@ namespace Qqtang.Core.Battle
                     var getter = GetActor(got.PlayerId);
                     if (getter == null) break;
                     GridCell gc = new GridCell(got.PosY / CellSizePixels, got.PosX / CellSizePixels);
-                    _flyingPickups.RemoveAll(f => f.Cell.Equals(gc)); // it was picked up, so it had landed
+                    RetireFlyingAtCell(gc, got.ItemId);
                     if (got.ItemId == 42 || got.ItemId == 43)
                     {
                         ApplyMovementFieldContact(getter, (byte)got.ItemId, gc, requireField: false);
@@ -4030,7 +4082,7 @@ namespace Qqtang.Core.Battle
                 case ExtendedGameEventSchemas.NotifyPlayerMoveBomb:
                 {
                     var mb = MoveBombEventData.Parse(body);
-                    var bomb = Bombs.Find(b => b.Cell.Row == mb.FromRow && b.Cell.Col == mb.FromCol);
+                    var bomb = Bombs.Find(b => !b.OnItsWay && b.Cell.Row == mb.FromRow && b.Cell.Col == mb.FromCol);
                     if (bomb != null && Map.InBounds(mb.ToRow, mb.ToCol))
                     {
                         bomb.Cell = new GridCell(mb.ToRow, mb.ToCol);
@@ -4331,7 +4383,7 @@ namespace Qqtang.Core.Battle
                     var ie = ItemsExplodedEventData.Parse(body);
                     foreach (var it in ie.Items)
                     {
-                        RetireSceneObjectsAtCell(new GridCell(it.row, it.col));
+                        RetireSceneObjectsAtCell(new GridCell(it.row, it.col), it.itemId);
                         _burntPickups.Add(it.itemId);
                     }
                     break;
@@ -4390,7 +4442,7 @@ namespace Qqtang.Core.Battle
                     else if (body.Length >= 13)
                     {
                         var kick = KickBombActionData.Parse(body);
-                        var bomb = Bombs.Find(b => b.Cell.Row == kick.FromRow && b.Cell.Col == kick.FromCol);
+                        var bomb = Bombs.Find(b => !b.OnItsWay && b.Cell.Row == kick.FromRow && b.Cell.Col == kick.FromCol);
                         if (bomb != null && Map.InBounds(kick.DestRow, kick.DestCol))
                         {
                             bomb.Cell = new GridCell(kick.DestRow, kick.DestCol);

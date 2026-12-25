@@ -114,7 +114,6 @@ namespace Qqtang.Core.Tests
                 initial_accounts = Enumerable.Range(0, accounts).Select(Account),
                 adventure_rules_path = InServer("configs", "adventure-rules.json"),
                 role_rules_path = InServer("configs", "role-rules.json"),
-                equipment_seeds_path = InServer("configs", "starter-loadouts.json"),
                 combine_recipes_path = InServer("data", "qqt_combine_recipes.json"),
                 break_egg_rewards_path = InServer("configs", "break-egg-rewards.json"),
                 forge_rules_path = InServer("data", "qqt_forge_rules.json"),

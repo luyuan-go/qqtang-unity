@@ -4,12 +4,14 @@
 > - **Claude Code 专攻**：**1:1 原版实时性与操作手感**（`Core/Battle/*`、`Core/Network/*`、`Core/Protocol/*`、`BattleArena3DView.cs`、`QqtangGameApp.cs` 帧循环/输入/发包、`CoreTests`）——**严禁改动 `server/`，也不要改动 `Unity/UI/*`**。
 > - **Gemini 专攻**：**全部 UI 视觉重构与道风界面美术接入**（`client/Assets/Scripts/Unity/UI/*` 及 UI 资源加载），通过稳定的 `UiContext` / `ClientStateStore` / `QqtangGameApp.Request*` 契约与底层并行协作，互不冲突。
 
+> **每次改完都要跑同步一致性测试（用户 2026-12-22 定的规则）**：Gemini 跑 `tools/run-sync-checks.ps1`，Claude Code 核实。测什么、怎么测、怎么核实、每次的结果，都在 [SYNC_CONSISTENCY_TEST.md](SYNC_CONSISTENCY_TEST.md)。开始干活前先看它最后的表：“核实”空着的行，先核实。
+
 ---
 
 ## 1. 当前项目状态与已完成能力
 
 ### 已验证基线
-- **Unity 版本**：`7000.0.0a22`（Unity 7.0 Alpha · CoreCLR；`tools/build-unity-client.ps1` 自动识别 `$env:UNITY_EDITOR_EXE`、Unity Hub 或最新 `7000.*` 安装目录）
+- **Unity 版本**：`7000.0.0b2`（2026-12-24 从 `7000.0.0a22` 升上来；Unity 7.0 · CoreCLR；`tools/build-unity-client.ps1` 自动识别 `$env:UNITY_EDITOR_EXE`、Unity Hub 或最新 `7000.*` 安装目录）
 - **核心单测**：`dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only` → **35/35 全过**；去掉 `-- --unit-only` 再跑 14 项真服端到端（现编未改动的 `server/`，Go 1.26 由 `GOTOOLCHAIN=auto` 自动切换；编不了时退回 `local-runtime/qqt-server.exe`）→ **49/49 全过**（2026-12-05）
 - **独立客户端编译**：`powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare` → **`Result=Succeeded Errors=0 Warnings=0`**，产物输出至 `local-runtime/build/QqtangDaoistClient.exe`
 - **渲染管线（2026-12-07）**：Unity 7 已移除内置渲染管线；不指定渲染管线资产时，播放器**什么都不画**（连登录界面也没有，窗口看起来“卡住”，Player.log 里是 “No Render Pipeline Asset is assigned, so cameras render nothing”）。无头编译通过不代表能显示，改动渲染相关设置后要实际打开一次客户端。现已加入 `com.unity.render-pipelines.universal` 17.7.0（编辑器自带），`HeadlessBuilder.EnsureUniversalRenderPipeline()` 每次构建前确保 `Assets/Settings/QqtangURP.asset`（前向 Universal Renderer）已设为默认管线。运行时创建的 `SpriteRenderer` / UGUI 在播放器里仍用内置不受光的 `Sprites-Default` / `UI-Default` 材质（URP 的默认 2D 材质只在编辑器内生效）。
@@ -209,11 +211,13 @@
 **仍然没有原版依据的部分（不要当作已对齐原版）**
 - 对方位置被纠正时画面怎么过渡：`RemoteVisualSnapPixels = 40`、`RemoteVisualBlendTimeConstantMs = 60` 是自拟值。参考实现明确没有实现原版的视觉平滑队列（`005d09d6 / 005d1211`）。对方的逻辑位置与参考一致，只有纠正那一小段的过渡是近似。
 - 步长与显示：客户端用固定 25 ms 逻辑步加一步插值，画面上的角色位置比逻辑位置晚一步（25 ms）。参考代码的注释说原版按渲染帧推进物理，原版实际的帧间隔没有依据。平均速度不受影响。
-- 非仲裁者收不到 `0x0FA4` 时，1000 ms 后自己静默引爆（`RemoteExplosionFallbackGraceMs`）。这是客户端的保险，原版没有对应数值；正常收到包时不起作用。非仲裁者看到的爆炸本来就比仲裁者晚一个网络延迟，这是原版的仲裁结构。
+- 非仲裁者收不到 `0x0FA4` 时，1000 ms 后自己静默引爆（`RemoteExplosionFallbackGraceMs`）。这是客户端的保险，原版没有对应数值；正常收到包时不起作用（“对局同步的新办法”里没有这一条，泡泡什么时候炸只听裁决的）。非仲裁者看到的爆炸本来就比仲裁者晚一个网络延迟，这是原版的仲裁结构。
 - 这次对照证明的是“客户端与服务端参考实现一致”。参考实现与原版程序本身是否一致，这次没有验证，仍以真人对照原版为准。
 - 没有纳入这次对照、只有 CoreTests 里照参考测试抄来的用例：被炸瞬间的强制检查点包、远端泡泡 `0x0FA3` 的计时、推箱蓄力、道具与变身、规则 7/8。
 
 ### 两端对照工具（`tools/run-parity-diff.ps1`，Claude Code，2026-12-19）
+
+2026-12-22 起它是同步一致性测试的一部分，平时不用单独跑：`tools/run-sync-checks.ps1` 会带上它（见 [SYNC_CONSISTENCY_TEST.md](SYNC_CONSISTENCY_TEST.md)）。
 
 12-18 那一轮用的两端程序当时只在临时目录里。12-19 按用户要求收进仓库，做成一条命令，加上分批、并行和断点续跑，可以跑到 1 亿局。这一小节写清楚它怎么测、数据怎么比、怎么判定、跑出过什么、哪里没有覆盖。交给 Gemini 跑 1 亿局的步骤在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 7 节。
 
@@ -501,9 +505,9 @@ RESULT: all 16 batches identical (seeds 20261218..20261233, scale 100). Cases co
 
 - 它证明的是“客户端核心与服务端参考实现一致”，不是“与原版程序一致”。参考实现有没有逆向错，只能靠真人对着原版客户端比。
 - Unity 这一层不在里面：按键采样、渲染插值、对方位置纠正时的画面过渡（40 px / 60 ms 是自拟值）、非仲裁端 1,000 ms 的静默引爆保险。见上一小节。
-- 没有纳入的规则：被炸瞬间的强制检查点包、远端泡泡 `0x0FA3` 的计时、有网络延迟时非仲裁端箱子的倒计时（从收包时刻起算；第 11 组是零延迟）、推箱子、道具和变身（参考引擎的变身到期也在一步的中间处理，可能有和穿泡到期同类的时序问题，没有查）、规则 2~9 的各自玩法。这些目前只有 CoreTests 里照参考测试写的用例。
+- 没有纳入的规则：被炸瞬间的强制检查点包、远端泡泡 `0x0FA3` 的计时、有网络延迟时非仲裁端箱子的倒计时（从收包时刻起算；第 11 组是零延迟；“对局同步的新办法”里从爆炸那一刻起算，由多人对局测试检查）、推箱子、道具和变身（参考引擎的变身到期也在一步的中间处理，可能有和穿泡到期同类的时序问题，没有查）、规则 2~9 的各自玩法。这些目前只有 CoreTests 里照参考测试写的用例。
 - 发包对照的地图里没有要炸多次的箱子；随机对局里有。
-- 每一局只有一个会动的角色，时长几秒。多人互相影响（互相炸、抢位置）的组合没有随机比过。
+- 每一局只有一个会动的角色，时长几秒。多人互相影响（互相炸、抢位置）的组合没有随机比过；“对局同步的新办法”里几个人看到的是否一样，由多人对局测试检查（`--judged-soak`）。
 - 空投道具没有比。12-22 照参考补齐了，由 CoreTests 的用例检查，见后面“空投道具”一节。
 
 ### 房主（仲裁者）卡住时别人会怎样（Claude Code，2026-12-22）
@@ -535,11 +539,12 @@ RESULT: all 16 batches identical (seeds 20261218..20261233, scale 100). Cases co
 
 | 部分 | 状态 |
 |---|---|
-| 客户端：裁决、收编号消息、上报结果 | 写完，模拟网络和真服务器联机测试都通过 |
+| 客户端：裁决、收编号消息、上报结果 | 写完，模拟网络和真服务器联机测试都通过。2026-12-22 把模拟的多人对局从 24 局放大到上万局，又查出并修好 10 个少见的问题，见 [SYNC_CONSISTENCY_TEST.md](SYNC_CONSISTENCY_TEST.md) 第 11 节 |
 | 服务器：编号、转发、存战报、按多数入账、收举报 | 写完，**默认关闭**。关着时原来的路不变 |
 | 复查工具、看录像 | 写完。看录像的画面还没有人看过 |
 | 举报按钮 | 客户端接口有了，按钮归 Gemini |
-| Unity 构建、在游戏里玩 | **没做**，交接在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 9 节 |
+| Unity 构建 | 通过，`Errors=0 Warnings=0`（2026-12-24，`7000.0.0b2`） |
+| 在游戏里玩 | **没做**，交接在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 9 节和第 12 节 |
 | 有机器人的房间、冒险模式 | 没做，仍走原来的办法 |
 
 #### 怎么打开
@@ -628,7 +633,7 @@ dotnet run --project tools/review-round
 
 | 查什么 | 标准 |
 |---|---|
-| 站在火里没有被炸 | 爆炸前 100 毫秒到后 25 毫秒都在火里，没有护盾、没有变身，又没有报“被炸” |
+| 站在火里没有被炸 | 爆炸前 100 毫秒到后 150 毫秒都在火里，没有护盾、没有变身，又没有报“被炸” |
 | 走得太快、瞬移 | 比他当时最快能走的多走了 20 像素（半格）以上 |
 | 隔空捡道具、救人、碰人、放泡泡、拿包子 | 离得超过 100 像素（2.5 格） |
 | 泡泡威力或个数超过他能有的 | 和裁决里他最近 2 秒的最大值比 |
@@ -637,8 +642,8 @@ dotnet run --project tools/review-round
 | 弱提示：断网时没被炸、泡泡过了 1 秒多才传到 | 真卡也会这样，要看是不是总发生在关键时刻 |
 
 - **这只是告诉人该看哪一段录像，不能自动封号。**
-- 误报情况：模拟网络 24 局、真服务器联机的几十局里，诚实的玩家（包括丢包 20%、没有 UDP、卡住 5 秒的）没有一个被标成可疑，只有弱提示。速度这一条量过 84 局真实联机的战报，诚实玩家最多超 1 像素。
-- 漏报情况：模拟一个同时作弊好几种的玩家，6 局每局都被查出来；他隐瞒的被炸有四分之三查得到。
+- 误报情况：真服务器联机的几十局里，诚实的玩家（包括丢包 20%、没有 UDP、卡住 5 秒的）没有一个被标成可疑，只有弱提示。模拟的对局放大到 1 万局（丢包最多 10%、卡住最多 8 秒）后，大约 4 局会冤枉一个人，都是“站在火里没被炸到”：爆炸传到他那里时，他已经走开了。速度这一条量过 84 局真实联机的战报，诚实玩家最多超 1 像素。
+- 漏报情况：模拟一个同时作弊好几种的玩家，6 局每局都被查出来；他隐瞒的被炸查得到约一半（为了少冤枉人，2026-12-22 把“爆炸后还要在火里站多久”从 25 毫秒放宽到 150，量出来的数字在 SYNC_CONSISTENCY_TEST.md 第 11 节）。
 - 工具故意不放进客户端里：里面写着查什么。
 
 #### 看录像
@@ -659,14 +664,29 @@ dotnet run --project tools/review-round
 4. 规则 6 里泡泡炸到雕像，服务器因为“报告人不是房主本人”不收。
 5. 练习场的机器人走进草丛会停住不动：草丛里放不了泡泡，它却一直想放。另外，草丛或死角的唯一出口上有香蕉皮、胶水时，它不敢踩，也会一直站着。两种都改了（`LocalBattleAiBot.cs`）。后一种很少见，联机测试跑了二十多次才碰到一次，用虚拟时钟模拟 3,000 局出现 7 局，改完 6,000 局没有。
 6. 自己刚放下的泡泡，如果旁边正好有泡泡爆炸，会在自己画面上消失 1~2 秒，然后照样爆炸，躲不开。原因是自己的画面比服务器的消息早一点，先把它当成被炸掉的抹掉了。现在还在路上的泡泡不会被抹掉（`ActiveBomb.OnItsWay`）。
+7. 2026-12-22 把模拟的多人对局放大到几千局，又查出 10 个少见的问题：空投道具消失、陷阱里憋死的人还困着、卡顿后泡泡先炸、箱子开得晚等。都已修好，逐条写在 [SYNC_CONSISTENCY_TEST.md](SYNC_CONSISTENCY_TEST.md) 第 11 节；还剩下的小差别在它的第 10 节。
 
 #### 怎么测
+
+平时只跑一条命令 `tools/run-sync-checks.ps1`，下面除了 `sync-breakages.py` 它都会跑。单独跑某一项时用：
 
 ```powershell
 dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
 ```
 
 包含：同一局在 4 个模拟客户端上算出来一样（各种丢包、乱序、卡顿）、乱发假消息的玩家骗不了别人、复查工具能抓到作弊的人又不冤枉别人、飞鸟空投。
+
+```powershell
+dotnet run -c Release --project client/CoreTests/Qqtang.Core.Tests.csproj -- --judged-soak 5000 1
+```
+
+同样的模拟对局，要多少局有多少局（第二个数是第一局的种子）：每局换地图、玩法和网络，8 局里有 1 局有人乱发消息。5,000 局约一分半钟。少见的问题只有这样才碰得到。打印出来的种子可以单独重现：`--judged-soak 1 <种子>`。
+
+```powershell
+python tools/sync-breakages.py
+```
+
+测试自己灵不灵：把这部分代码在副本里一次改坏一处，一共 26 处，一两分钟，每一处都要能报出来。
 
 ```powershell
 dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --judged-live
@@ -696,7 +716,7 @@ go test ./internal/...
 | 救人、杀人出结果，玩家 2~4 | 176/240 | 144/208 | 同上 | **144/208** |
 | 玩家 1 卡住时，别人的泡泡到时间后还留在画面上 | 1024/1324 | 不受影响 | 不受影响 | **24/49** |
 | 玩家 1 卡住时，别人捡道具 | 1856/4816，等他恢复 | 144/208 | 不受影响 | **144/208** |
-| 结束时 4 个画面完全一样 | 60 局里 50 局 | 96 局里 95 局 | 没有测 | **普通模式 181/181，其他模式 139/139** |
+| 结束时 4 个画面完全一样 | 60 局里 50 局 | 96 局里 95 局 | 没有测 | **普通模式 181/181，其他模式 139/139**；2026-12-22 放大到 1 万局，修好查出来的问题之后 10,000/10,000 |
 
 - 原来的办法有 10 局不一样，主要是掉落的道具不同：被困的人自己宣布“我憋死了”，房主同时判他被杀，两边各撒一份道具。新办法里憋死也由裁决来判，只有一个说法。
 - “服务器算”和“只转发”一样快：时间花在网线上，服务器算一次的时间可以忽略。所以不判断并不会让延迟更低，好处是服务器简单、省处理器。
@@ -762,7 +782,9 @@ dotnet run -c Release --project local-runtime/sync-experiment/app/Wait.csproj --
 | 什么时候能捡 | 飞鸟飞过、道具落地以后（1~5 秒，越靠左越晚） | 马上 |
 | 通知里的定时道具（`DelayedItems`，原版房主才会这样发） | 和别的一起投下来，并从自己的表里划掉 | 不显示，还当成新的定时道具加进表里，以后自己当了房主会再投一次 |
 
-- 飞鸟飞过的画面**还没有**：道具到时间直接出现在地上。
+- 飞鸟的画面（2026-12-24 补上）：`BattleArena3DView.SyncAirDrop`。鸟从右往左飞，飞到哪一列就放下那一列的道具；道具滑到目标格，正好在能捡的那一步落地；落地前目标格的地面上有一个淡粉色的圈。
+  - 模拟层只多了给画面看的 `PickupBirdSentAtMs`、`PickupBirdAt` 和 `FlyingPickups`，规则、随机数和消息都没动。`TestAirDrops` 用离线、房主、新办法、客人四种身份检查：画面拿到的落地时刻就是第一次能捡到的时刻。
+  - 图是 `effects/airdrop_bird_f0`~`f3`。没有图时不画鸟，圈和道具照常。圈的颜色是拿 380 张地图的空地量过才选的，淡金色在沙地和草地上看不见。
 - 两端对照工具没有覆盖这一块，由 `BattleJudgeTests.TestAirDrops` 照参考测试里的数字检查。
 
 ---
@@ -805,22 +827,21 @@ UI 重构或接入正式 Prefab / Canvas 时，**不要把协议或模拟逻辑�
 
 ## 4. 每次改动后的标准验收流程
 
+**改代码的人**做下面 1~4，然后交给 Gemini 跑同步一致性测试和在游戏里看，最后由 Claude Code 核实。规则、步骤和记录都在 [SYNC_CONSISTENCY_TEST.md](SYNC_CONSISTENCY_TEST.md)。
+
 ```powershell
 # 1. 确认服务端只改了该改的（只允许为“对局同步的新办法”改 server/；和它无关的改动，输出必须为空）
 git diff --name-only -- server/
 
-# 2. 跑纯 C# 核心测试（必须全部 PASS）
-dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
+# 2. 同步一致性测试，约 5 分钟：手感对照、多人对局、真服务器联机、规则用例、服务器自己的测试（最后必须是 RESULT: PASS）
+#    写代码过程中想快一点，可以先只跑 dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
+powershell -ExecutionPolicy Bypass -File tools/run-sync-checks.ps1 -By Claude
 
-# 3. 改过 Core/Battle 时：与服务端参考实现逐例对照（最后一行必须是 RESULT: client core is identical ...，退出码 0）
-#    做法和判定见第 2 节“两端对照工具”
-powershell -ExecutionPolicy Bypass -File tools/run-parity-diff.ps1
-
-# 4. 停掉旧客户端后无头编译 Unity（必须 Errors=0 Warnings=0）
+# 3. 停掉旧客户端后无头编译 Unity（必须 Errors=0 Warnings=0）
 Get-Process -Name QqtangDaoistClient -ErrorAction SilentlyContinue | Stop-Process -Force
 powershell -ExecutionPolicy Bypass -File tools/build-unity-client.ps1 -SkipArtPrepare
 
-# 5. 确认没有把图片/音频/.map/.exe 加入 Git
+# 4. 确认没有把图片/音频/.map/.exe 加入 Git
 git status -s
 ```
 
@@ -842,5 +863,5 @@ git status -s
 - 严格对照 server/internal/game/battleengine/human_movement.go 实现原版 PLAYER_MOVE (Current/Corner/End) 走廊预测、Sequence/TimeMS 乱序过滤与视觉平滑队列，彻底解决远端 10Hz 瞬移；
 - 严格对照 server/internal/game/battleengine/movement.go 1:1 移植原版 FUN_005cfc10 移动、格中心截断、滑角拐弯、过泡判定与推箱接触计数，并在 CoreTests 补齐像素级回归测试；
 - 实现原版 4 方向后按优先栈、开启 Application.runInBackground 与帧步长钳制、补 UDP 冗余窗口与动态本机 IP、对齐远端泡泡时钟（如需给 UI 暴露 Ping/RTT 等只读指标，加在 ClientStateStore / QqtangSessionClient 上即可）。
-每完成一轮改动，请运行 CoreTests 和 tools/build-unity-client.ps1 -SkipArtPrepare 验证 0 错 0 警告。
+每完成一轮改动，请运行 tools/run-sync-checks.ps1 -By Claude 和 tools/build-unity-client.ps1 -SkipArtPrepare（0 错 0 警告），再交给 Gemini 按 docs/SYNC_CONSISTENCY_TEST.md 测，测完由你核实。
 ```

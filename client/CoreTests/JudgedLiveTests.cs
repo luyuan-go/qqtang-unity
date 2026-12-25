@@ -134,18 +134,18 @@ namespace Qqtang.Core.Tests
                     await leaveAt25Seconds();
                     return;
                 }
-                Seat.Diff ??= CompareAtEnd();
+                Seat.Diff ??= CompareAtEnd(atRest: endMs == EndMs && Seat.Screen.ElapsedMs >= EndMs);
             }
 
             /// <summary>The end can come between the judge's step and the screen's. Both go on up to a second; what really differs stays different.</summary>
-            private string CompareAtEnd()
+            private string CompareAtEnd(bool atRest)
             {
-                string diff = JudgedRoundTests.Compare(Seat.Round.Judge.Sim, Seat.Screen);
+                string diff = JudgedRoundTests.Compare(Seat.Round.Judge.Sim, Seat.Screen, atRest);
                 for (int i = 0; diff != "" && i < 40; i++)
                 {
                     Seat.Round.Judge.AdvanceTo(Seat.Round.Judge.Sim.ElapsedMs + 25);
                     Seat.Screen.Step(25, BattleDirection.None, false);
-                    diff = JudgedRoundTests.Compare(Seat.Round.Judge.Sim, Seat.Screen);
+                    diff = JudgedRoundTests.Compare(Seat.Round.Judge.Sim, Seat.Screen, atRest);
                 }
                 return diff;
             }
@@ -161,7 +161,7 @@ namespace Qqtang.Core.Tests
                 }
                 if (screen.ClockBehindMs <= 200 && (seat.Checkpoints.Count == 0 || round.ServerMs >= seat.Checkpoints[^1].until + 1000))
                     seat.Checkpoints.Add((round.ServerMs, JudgedRoundTests.Hash(round.Judge.Sim)));
-                if (round.Judge.Sim.IsFinished) seat.Diff ??= CompareAtEnd();
+                if (round.Judge.Sim.IsFinished) seat.Diff ??= CompareAtEnd(atRest: false);
                 seat.SawEmotion |= screen.GetActor(OwnerId).ActiveEmotionId == 3;
                 Collect();
 

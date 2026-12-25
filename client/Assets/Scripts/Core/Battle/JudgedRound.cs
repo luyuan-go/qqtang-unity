@@ -70,6 +70,12 @@ namespace Qqtang.Core.Battle
         public bool UdpIsDead { get; private set; }
 
         /// <summary>
+        /// Cells of the screen that had to be put right so far. A few in a round are two players at the same box or bubble at
+        /// the same moment; more is a fault in this code or a client that sends nonsense.
+        /// </summary>
+        public int Corrected { get; private set; }
+
+        /// <summary>
         /// What the server keeps accounts of (hits, deaths, rescues, items, buns, the result), in the judge's order. Every
         /// client reports it and the server books what most of them say.
         /// </summary>
@@ -170,9 +176,10 @@ namespace Qqtang.Core.Battle
             ClockLeadMs = Math.Max(ClockLeadMs, ServerMs - clockMs);
             uint behind = (uint)Math.Max(0L, clockMs + ClockLeadMs - _screen.ElapsedMs);
             _screen.ClockBehindMs = behind;
-            // After a stall the messages that piled up are taken at the pace at which the screen catches up, not all at once.
+            // After a stall the messages that piled up are taken at the pace at which the screen catches up, not all at once:
+            // before each of its steps all that the judge knew before the same one.
             bool stalled = behind > StallMs;
-            uint until = !stalled ? ServerMs : ServerMs > behind ? ServerMs - behind : 0;
+            uint until = !stalled ? ServerMs : ServerMs > behind ? ServerMs - behind + Rule1BattleSimulation.MovementProjectionStepMs - 1 : 0;
             while (_waiting.Count > 0 && _waiting.Peek().Stamp <= until)
             {
                 RoundEntry entry = _waiting.Dequeue();
@@ -183,8 +190,14 @@ namespace Qqtang.Core.Battle
                     else if (entry.Schema == GameEventSchemas.PlayerUseBomb)
                     {
                         uint putAt = PlayerUseBombMessage.Parse(entry.Body).ClientTime;
-                        foreach (var bubble in _screen.Bombs)
-                            if (bubble.OwnerId == entry.From && bubble.PlacedAtMs == putAt) bubble.OnItsWay = false;
+                        var bubble = _screen.Bombs.Find(b => b.OwnerId == entry.From && b.PlacedAtMs == putAt);
+                        if (bubble != null)
+                        {
+                            bubble.OnItsWay = false;
+                            // In the server's order, as at the judge: of two bubbles put into one cell at once a kick takes the first.
+                            _screen.Bombs.Remove(bubble);
+                            _screen.Bombs.Add(bubble);
+                        }
                     }
                     if (entry.From != BattleJudge.ServerSender) Report(entry.Schema, entry.Body);
                 }
@@ -199,9 +212,10 @@ namespace Qqtang.Core.Battle
                 shown.PosX = boss.PosX;
                 shown.PosY = boss.PosY;
             }
-            if (stalled || ServerMs < _followAtMs) return;
+            // Only while both are at the same moment: a judge that still waits for the network does not know yet what has landed.
+            if (stalled || ServerMs < _followAtMs || Judge.Sim.ElapsedMs + StallMs < _screen.ElapsedMs) return;
             _followAtMs = ServerMs + FollowEveryMs;
-            _screen.FollowJudge(Judge.Sim);
+            Corrected += _screen.FollowJudge(Judge.Sim);
         }
 
         private void OnVerdict(ushort schema, byte[] body)

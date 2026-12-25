@@ -55,7 +55,7 @@ if ($WorkerIndex -lt 0) {
         go test -c -o $binaries[1] ./internal/server/probe
         Assert-Native "Building the reference movement-packet dump"
     } finally { Pop-Location }
-    dotnet build (Join-Path $toolDir "harness\ParityHarness.csproj") -c Release -o $binDir -nologo -v q -clp:NoSummary
+    dotnet build (Join-Path $toolDir "harness\ParityHarness.csproj") -c Release -o $binDir -nologo -v q -clp:NoSummary --no-incremental   # else a file put back from a backup, with its old date, is left out
     Assert-Native "Building the client harness"
 }
 

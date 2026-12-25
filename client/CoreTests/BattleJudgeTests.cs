@@ -19,9 +19,9 @@ namespace Qqtang.Core.Tests
         public static void RunAll(Action<string> pass)
         {
             TestJudgeDecidesWithoutAPlayer();
-            pass("Judge without a local player: air runs out by its word alone, rules 7/8 and 3 are closed, a Boss walks, forged verdicts are dropped");
+            pass("Judge without a local player: bubbles burst and air runs out by its word alone, rules 7/8 and 3 are closed, a Boss walks, forged verdicts are dropped");
             TestAirDrops();
-            pass("Air drops: burnt items return with the due supply, one bird in 30 s, native landing time, 64/32 limits, nothing sent twice");
+            pass("Air drops: burnt items return with the due supply, one bird in 30 s, native landing time, 64/32 limits, nothing sent twice, the screen is told the true path and landing");
         }
 
         private static LoadedMapData OpenMap(int width, int height, uint rule)
@@ -61,7 +61,14 @@ namespace Qqtang.Core.Tests
                 PlayerId = 2, ClientTime = 1000, BombId = 1, Row = (byte)screen.LocalActor.CurrentCell.Row,
                 Column = (byte)screen.LocalActor.CurrentCell.Col, Power = 2
             }.Marshal());
-            while (screen.LocalActor.State == ActorLifeState.Active) screen.Step(25, BattleDirection.None, false);
+            // The judge runs on this very machine, so no word of it can get lost: until it speaks the bubble stays, however late.
+            while (screen.ElapsedMs < 6000) screen.Step(25, BattleDirection.None, false);
+            Assert(screen.Bombs.Count == 1 && screen.LocalActor.State == ActorLifeState.Active, "in a judged round a screen must not let a bubble burst by itself");
+            var burst = new BombExplodeMessage { PlayerId = JudgeId, ClientTime = 6000 };
+            byte row = (byte)screen.LocalActor.CurrentCell.Row, column = (byte)screen.LocalActor.CurrentCell.Col;
+            burst.Bombs.Add(new ExplodedBombEntry { PlayerId = 2, ClientTime = 1000, BombId = 1, Row = row, Column = column, RowMin = row, RowMax = row, ColumnMin = column, ColumnMax = column });
+            screen.ApplyRemoteMessage(JudgeId, GameEventSchemas.NotifyBombExplode, burst.Marshal());
+            screen.Step(25, BattleDirection.None, false);
             var report = screen.OutgoingPeerEvents.Single(e => e.schemaId == GameEventSchemas.PlayerBeExploded);
             uint hitAt = PlayerExplodedMessage.Parse(report.body).ClientTime;
             judge.Apply(Said(hitAt + 100, 1, (ushort)report.schemaId, report.body));
@@ -81,6 +88,21 @@ namespace Qqtang.Core.Tests
             Assert(screen.LocalActor.State == ActorLifeState.Dead && screen.Pickups.Count(p => !p.Consumed) == 2, "the verdict closes it on the screen");
             judge.AdvanceTo(hitAt + 30_000);
             Assert(said.Count(v => v.schema == GameEventSchemas.NotifyPlayerDie) == 1, "one death, one verdict");
+
+            // A box opens on every screen when it opens at the judge's, 500 ms after the burst, however late the word of it comes.
+            foreach (var (hearsAt, opensAt) in new[] { (5025u, 5500u), (5400u, 5500u), (5800u, 5825u) })
+            {
+                var map = OpenMap(15, 13, 1);
+                map.Cells[5 * 15 + 7] = new BattleCell { Collision = CellCollision.Breakable, Durability = 1, MapElementOccupied = true, MapElementId = 2001, ElementWidth = 1, ElementHeight = 1 };
+                var watcher = new Rule1BattleSimulation();
+                watcher.Initialize(Begin(), map, 1, false, judged: true);
+                while (watcher.ElapsedMs < hearsAt) watcher.Step(25, BattleDirection.None, false);
+                var broken = new BombExplodeMessage { PlayerId = JudgeId, ClientTime = 5000 };
+                broken.MapElems.Add(new ExplodedMapElementEntry { MapElementId = 2001, Row = 5, Column = 7 });
+                watcher.ApplyRemoteMessage(JudgeId, GameEventSchemas.NotifyBombExplode, broken.Marshal());
+                while (watcher.Map.GetCell(5, 7).Collision != CellCollision.Open && watcher.ElapsedMs < 7000) watcher.Step(25, BattleDirection.None, false);
+                Assert(watcher.ElapsedMs == opensAt, $"heard of at {hearsAt} ms the box opens at {watcher.ElapsedMs}");
+            }
 
             // 2. A rescue stops the clock.
             said.Clear();
@@ -114,6 +136,16 @@ namespace Qqtang.Core.Tests
             judge.AdvanceTo(18_000);
             var over = GameOverData.Parse(said.Single(v => v.schema == GameEventSchemas.NotifyGameOver).body);
             Assert(judge.Sim.IsFinished && over.Results.Single(r => r.PlayerId == 1).Result == GameResultCode.Win, "rule 7 must be closed for team 1");
+
+            // A capture trap holds a player with all four layers. When the air is out he is dead, not one layer down.
+            var layered = new Rule1BattleSimulation();
+            layered.Initialize(Begin(4), OpenMap(15, 13, 7), 1, false, judged: true);
+            judge = new BattleJudge(Begin(4), OpenMap(15, 13, 7), false, (s, b) => layered.ApplyRemoteMessage(JudgeId, s, b));
+            judge.Apply(Said(5000, 2, GameEventSchemas.PlayerBeExploded, Hit(2, 5000)));
+            layered.ApplyRemoteMessage(2, GameEventSchemas.PlayerBeExploded, Hit(2, 5000));
+            judge.AdvanceTo(15_000);
+            Assert((judge.Sim.GetActor(2).State, layered.GetActor(2).State) == (ActorLifeState.Dead, ActorLifeState.Dead) &&
+                   judge.Sim.GetActor(2).NativeHitPoints == layered.GetActor(2).NativeHitPoints, "rule 7: the judge's word about a death is the death itself");
 
             // 5. Rule 3 at its deadline.
             said.Clear();
@@ -155,6 +187,73 @@ namespace Qqtang.Core.Tests
                 guest.Step(25, BattleDirection.None, false);
                 Assert(guest.Pickups.Count(p => !p.Consumed && p.SceneId == 3) == 1, $"column {col}: the item has landed after {delay} ms");
             }
+
+            // What the screen draws (FlyingPickups, PickupBirdAt) is what the rules do, whoever decides: the bird is above the column
+            // when an item leaves it, and whoever walks into the cell gets the item from LandsAtMs on and not one step earlier.
+            foreach (string who in new[] { "offline", "host", "judged", "guest" })
+            {
+                bool decides = who == "offline" || who == "host";
+                Rule1BattleSimulation Sent(int n)
+                {
+                    var sim = new Rule1BattleSimulation { IsOfflineSoloMode = who == "offline" };
+                    sim.Initialize(Begin(), OpenMap(15, 13, 1), (ushort)(decides ? 1 : 2), false, who == "judged");
+                    sim.SetElapsedMsForTest(30_000 + 325 * (uint)n); // another path every time
+                    if (decides)
+                        for (int k = 0; k < 6; k++) sim.ScheduledPickups.Add(new ScheduledPickup { SceneId = 2, DueMs = 30_000 });
+                    sim.Step(25, BattleDirection.None, false);
+                    if (decides) return sim;
+                    var bird = new DispatchItemEventData { Time = sim.ElapsedMs };
+                    foreach (var (row, col) in new[] { (0, 0), (12, 14), (6, 7), (11, 1), (1, 13), (7, 7) })
+                        bird.Items.Add(new DispatchedGameItem { ItemId = 2, Row = (byte)row, Col = (byte)col });
+                    sim.ApplyRemoteMessage(who == "judged" ? JudgeId : (ushort)1, GameEventSchemas.NotifyDispatchItem, bird.Marshal());
+                    return sim;
+                }
+                for (int i = 0; i < 6; i++)
+                {
+                    var sim = Sent(i);
+                    uint sentAt = sim.PickupBirdSentAtMs;
+                    Assert(sentAt == sim.ElapsedMs && sim.FlyingPickups.Count == 6, $"{who}: the bird has just set off with six items");
+                    FlyingPickup item = sim.FlyingPickups[i];
+                    string what = $"{who}, item {i} to row {item.Cell.Row} column {item.Cell.Col}";
+                    sim.PickupBirdAt(item.DropsAtMs - sentAt, out float x, out _);
+                    Assert(x == (item.Cell.Col + 1) * 40, $"{what}: the bird lets go of it at x = {x}");
+                    sim.PickupBirdAt(item.DropsAtMs + 25 - sentAt, out _, out float y);
+                    int rows = Math.Abs((int)((y + 0.001f) / 40) - item.Cell.Row);
+                    Assert(item.LandsAtMs - item.DropsAtMs == (who == "guest" ? 200 : 25 + 100 * rows), $"{what}: {item.LandsAtMs - item.DropsAtMs} ms for {rows} rows");
+                    uint got = 0;
+                    while (got == 0 && sim.ElapsedMs < sentAt + 10_000)
+                    {
+                        bool fromRight = item.Cell.Col == 0;
+                        sim.LocalActor.PosX = item.Cell.Col * 40 + (fromRight ? 40 : -1);
+                        sim.LocalActor.PosY = item.Cell.Row * 40 + 20;
+                        sim.Step(25, fromRight ? BattleDirection.Left : BattleDirection.Right, false);
+                        if (sim.OutgoingPeerEvents.Any(e => e.schemaId == (decides ? GameEventSchemas.NotifyPlayerGetItem : GameEventSchemas.RequestGetItem))) got = sim.ElapsedMs;
+                    }
+                    Assert(got == item.LandsAtMs, $"{what}: drawn to land at {item.LandsAtMs}, picked up at {got}");
+                }
+            }
+
+            // While one item is on its way to a cell another there is picked up or burns. In a judged round only that one is gone;
+            // if none lies there, it was the one on its way, and this screen is a little behind. Behind another host both go, as in
+            // the reference (ApplyVerifiedPickupAt, ApplyVerifiedItemDestruction).
+            foreach (bool burns in new[] { false, true })
+                foreach (var (judged, lying, left) in new[] { (true, true, 1), (true, false, 0), (false, true, 0) })
+                {
+                    ushort host1 = judged ? JudgeId : (ushort)1;
+                    var guest = new Rule1BattleSimulation();
+                    guest.Initialize(Begin(), OpenMap(15, 13, 1), 2, false, judged);
+                    guest.SetElapsedMsForTest(30_000);
+                    var bird = new DispatchItemEventData { Time = 30_000 };
+                    bird.Items.Add(new DispatchedGameItem { ItemId = 3, Row = 5, Col = 7 });
+                    guest.ApplyRemoteMessage(host1, GameEventSchemas.NotifyDispatchItem, bird.Marshal());
+                    if (lying) guest.Pickups.Add(new FieldPickup { SceneId = 3, Cell = new GridCell(5, 7) });
+                    var burnt = new ItemsExplodedEventData { PlayerId = host1, Time = 31_000 };
+                    burnt.Items.Add((3, 5, 7));
+                    if (burns) guest.ApplyRemoteMessage(host1, ModeEventSchemas.NotifyItemExploded, burnt.Marshal());
+                    else guest.ApplyRemoteMessage(host1, GameEventSchemas.NotifyPlayerGetItem, new PlayerItemEventMessage { PlayerId = 1, ClientTime = 31_000, ItemId = 3, PosX = 300, PosY = 220 }.Marshal());
+                    while (guest.ElapsedMs < 35_000) guest.Step(25, BattleDirection.None, false);
+                    Assert(guest.Pickups.Count(p => !p.Consumed) == left, $"below one in the air an item {(burns ? "burns" : "is picked up")} (judged: {judged}, lying: {lying}): {guest.Pickups.Count(p => !p.Consumed)} left");
+                }
 
             // TestDestroyedVisiblePickupReturnsThroughNativeBirdQueue, and both sides of the message.
             var begin = Begin();

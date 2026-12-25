@@ -29,6 +29,17 @@ namespace Qqtang.Core.Tests
                     await JudgedLiveTests.RunAsync(Pass, args.Where(a => int.TryParse(a, out _)).Select(int.Parse).ToArray());
                     return 0;
                 }
+                if (args.Contains("--judged-soak")) // how many rounds, from which seed on
+                {
+                    int[] numbers = args.Where(a => int.TryParse(a, out _)).Select(int.Parse).ToArray();
+                    Pass(JudgedRoundTests.Soak(numbers[0], numbers.Length > 1 ? numbers[1] : 1, Path.Combine(LiveServer.RepoRoot, "client", "Assets", "StreamingAssets", "LocalMaps")));
+                    return 0;
+                }
+                if (args.Contains("--live-only"))
+                {
+                    await RunLiveAsync();
+                    return 0;
+                }
                 TestQqTeaRoundTrip();
                 TestUdpChecksumAndRoundTrip();
                 TestGameplayBatchRoundTrip();
@@ -45,6 +56,7 @@ namespace Qqtang.Core.Tests
                 TestStaticCatalogs();
                 TestBubbleSkinResolution();
                 TestBattleCosmeticsAndTryOns();
+                TestWaitingRoomItems();
                 await TestCommerceClientAsync();
                 TestCommerceStateMerge();
                 TestRealMapFileIfPresent();
@@ -52,12 +64,7 @@ namespace Qqtang.Core.Tests
                     Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..")), "client", "Assets", "StreamingAssets", "LocalMaps"),
                     Pass);
 
-                if (!args.Contains("--unit-only"))
-                {
-                    int withSwitchOn = 0;
-                    await Task.WhenAll(TestLiveGoServerEndToEndAsync(false, Pass), TestLiveGoServerEndToEndAsync(true, _ => withSwitchOn++), JudgedLiveTests.RunAsync(Pass));
-                    if (withSwitchOn > 0) Pass($"Judged rounds switched on in the server, one client that cannot judge: the {withSwitchOn} live checks above pass just the same");
-                }
+                if (!args.Contains("--unit-only")) await RunLiveAsync();
 
                 Console.WriteLine($"\nALL {_passed} CHECKS PASSED!");
                 return 0;
@@ -67,6 +74,13 @@ namespace Qqtang.Core.Tests
                 Console.Error.WriteLine($"\nTEST FAILED: {ex}");
                 return 1;
             }
+        }
+
+        private static async Task RunLiveAsync()
+        {
+            int withSwitchOn = 0;
+            await Task.WhenAll(TestLiveGoServerEndToEndAsync(false, Pass), TestLiveGoServerEndToEndAsync(true, _ => withSwitchOn++), JudgedLiveTests.RunAsync(Pass));
+            if (withSwitchOn > 0) Pass($"Judged rounds switched on in the server, one client that cannot judge: the {withSwitchOn} live checks above pass just the same");
         }
 
         private static void Assert(bool cond, string message)
@@ -1000,6 +1014,28 @@ namespace Qqtang.Core.Tests
             Pass("Battle cosmetics (worn per role) + try-on overlay");
         }
 
+        /// <summary>A room theme and a name card follow the player when they change role in the room, and every client picks the same one.</summary>
+        private static void TestWaitingRoomItems()
+        {
+            var catalogs = new StaticCatalogs();
+            catalogs.ItemsById[7001] = new ItemCatalogEntry { Id = 7001, Category = "bg" };
+            catalogs.ItemsById[7002] = new ItemCatalogEntry { Id = 7002, Category = "bg" };
+            catalogs.ItemsById[7003] = new ItemCatalogEntry { Id = 7003, Category = "namecard" };
+            ItemInfoData Item(ushort id, byte status, byte role, uint qty = 1) =>
+                new ItemInfoData { ItemId = id, Quantity = qty, Status = status, RoleId = role };
+            var items = new List<ItemInfoData> { Item(7003, 1, 5), Item(7002, 1, 5), Item(7001, 1, 2) };
+
+            Assert(catalogs.WornRoomItem(items, 5, "background") == 7002, "the theme worn on the role being played comes first");
+            Assert(catalogs.WornRoomItem(items, 9, "background") == 7001, "a role without a theme keeps the player's theme");
+            items.Reverse();
+            Assert(catalogs.WornRoomItem(items, 9, "background") == 7001, "the order of the inventory must not change which theme shows");
+            Assert(catalogs.WornRoomItem(items, 9, "namecard") == 7003, "the name card is looked up in its own slot");
+            Assert(catalogs.WornRoomItem(new List<ItemInfoData> { Item(7001, 0, 0), Item(7001, 2, 0), Item(7002, 1, 1, 0) }, 1, "background") == 0,
+                "a theme in the backpack, in the cabinet or no longer owned must not show");
+            Assert(catalogs.WornRoomItem(null, 1, "background") == 0, "a member without items has no theme");
+            Pass("Waiting room items (theme + name card follow the player)");
+        }
+
         private sealed class FakeCommerceTransport : ICommerceTransport
         {
             public readonly Queue<CommerceHttpResult> Answers = new Queue<CommerceHttpResult>();
@@ -1033,23 +1069,34 @@ namespace Qqtang.Core.Tests
                 "login is an unauthenticated POST to /v1/auth/login");
             Assert(http.Sent[0].body == "{\"provider\":\"dev\",\"credential\":\"a\\\"b\\\\c\"}", $"request strings must be JSON-escaped, got {http.Sent[0].body}");
 
-            http.Answer(200, "{\"items\":[{\"sku\":\"bubble-1189\",\"item_id\":1189,\"price\":120}]," +
+            http.Answer(200, "{\"items\":[{\"sku\":\"bubble-1189\",\"item_id\":1189,\"price\":120},{\"sku\":\"bubble-1445\",\"item_id\":1445,\"price\":121}," +
+                             "{\"sku\":\"theme-2435\",\"item_id\":2435,\"price\":180}]," +
+                             "\"series\":[{\"sku\":\"series-1\",\"name\":\"新春系列\",\"item_ids\":[1189,1445,2435]}],\"series_percent\":85," +
                              "\"topups\":[{\"product_id\":\"spirit-60\",\"amount_cents\":600,\"spirit\":60}]," +
                              "\"pass_volumes\":[{\"volume\":1,\"sku\":\"pass-1\",\"price\":180,\"free\":[0,11],\"premium\":[20,21]}]," +
                              "\"ads_enabled\":true,\"payment_providers\":[\"dev\"]}");
             CommerceCatalog catalog = await client.GetCatalogAsync();
-            Assert(catalog.Items.Count == 1 && catalog.Items[0].Sku == "bubble-1189" && catalog.Items[0].ItemId == 1189 && catalog.Items[0].Price == 120, "catalog items");
+            Assert(catalog.Items.Count == 3 && catalog.Items[0].Sku == "bubble-1189" && catalog.Items[0].ItemId == 1189 && catalog.Items[0].Price == 120, "catalog items");
             Assert(catalog.TopUps[0].ProductId == "spirit-60" && catalog.TopUps[0].AmountCents == 600 && catalog.TopUps[0].Spirit == 60, "catalog top-ups");
             Assert(catalog.PassVolumes[0].Sku == "pass-1" && catalog.PassVolumes[0].Free[1] == 11 && catalog.PassVolumes[0].Premium[0] == 20, "catalog pass volumes");
             Assert(catalog.AdsEnabled && catalog.PaymentProviders.Count == 1 && catalog.PaymentProviders[0] == "dev", "catalog switches");
-            Assert(catalog.AllItemIds().SetEquals(new uint[] { 1189, 0, 11, 20, 21 }), "goods of the shelf and of both pass tracks are kept out of the sugar-coin shop");
+            // The sums of the service's TestSeriesPriceCoversOnlyWhatIsMissing: a purchase at another price is refused.
+            foreach (var (held, missing, shelf, together) in new[] { ("", "1189 1445 2435", 421, 358), ("2435", "1189 1445", 241, 205), ("1189 1445", "2435", 180, 153), ("1189 1445 2435", "", 0, 0) })
+            {
+                string got = string.Join(" ", catalog.MissingOf(catalog.Series[0], id => Array.IndexOf(held.Split(' '), id.ToString()) >= 0, out long shelfPrice, out long price));
+                Assert(got == missing && shelfPrice == shelf && price == together, $"holding '{held}', a series sells '{got}' for {price} instead of {shelfPrice}");
+            }
+            Assert(catalog.Series[0].Sku == "series-1" && catalog.Series[0].Name == "新春系列", "catalog series");
+            Assert(catalog.AllItemIds().SetEquals(new uint[] { 1189, 1445, 2435, 0, 11, 20, 21 }), "goods of the shelf and of both pass tracks are kept out of the sugar-coin shop");
 
             http.Answer(200, "{\"uin\":1000001,\"balance\":-120,\"items\":[{\"item_id\":1189,\"delivered\":true},{\"item_id\":1445,\"delivered\":false}]," +
-                             "\"premium_volumes\":[1],\"gifts_left_this_week\":4,\"ads_left_this_week\":13,\"try_ons\":[{\"item_id\":1445,\"expires_at\":1700000000}]}");
+                             "\"premium_volumes\":[1],\"gifts_received\":[{\"id\":9,\"from_uin\":1000002,\"from_name\":\"小明\",\"item_id\":1445,\"sent_at\":1700000001}],\"gifts_left_this_week\":4,\"ads_left_this_week\":13,\"try_ons\":[{\"item_id\":1445,\"expires_at\":1700000000}]}");
             CommerceMe me = await client.GetMeAsync();
             Assert(http.Sent[2].method == "GET" && http.Sent[2].body == null && http.Sent[2].token == "tok", "authenticated requests carry the session token");
             Assert(me.Balance == -120 && me.Items.Count == 2 && me.Items[0].Delivered && !me.Items[1].Delivered, "a balance may be negative; delivery flags are per item");
             Assert(me.PremiumVolumes[0] == 1 && me.GiftsLeftThisWeek == 4 && me.AdsLeftThisWeek == 13, "weekly counters");
+            Assert(me.GiftsReceived.Count == 1 && me.GiftsReceived[0].Id == 9 && me.GiftsReceived[0].FromUin == 1000002 && me.GiftsReceived[0].FromName == "小明" &&
+                   me.GiftsReceived[0].ItemId == 1445 && me.GiftsReceived[0].SentAtUnix == 1700000001, "who sent what");
             Assert(me.TryOns[0].ItemId == 1445 && me.TryOns[0].ExpiresAtUnix == 1700000000, "try-ons");
 
             http.Answer(200, "{\"points\":30,\"volumes\":[{\"volume\":1,\"progress\":30,\"tiers_reached\":2,\"premium\":true," +
@@ -1539,6 +1586,12 @@ namespace Qqtang.Core.Tests
                 var skinBuy = await c1.BuyCommodityAsync(1189, ShopPaymentMethod.GameMoney, shopList.LatestShopListVersion);
                 Assert(skinBuy.ResultId == 0 && skinBuy.ItemIds.Contains(1189u), $"Bubble skin purchase failed: res={skinBuy.ResultId} msg={skinBuy.ResultString}");
                 await c1.SetItemStatusAsync(1189, 1, 1);
+                foreach (ushort roomItem in new ushort[] { 2435, 12004 }) // a room theme and a name card
+                {
+                    var roomBuy = await c1.BuyCommodityAsync(roomItem, ShopPaymentMethod.GameMoney, shopList.LatestShopListVersion);
+                    Assert(roomBuy.ResultId == 0 && roomBuy.ItemIds.Contains(roomItem), $"Buying {roomItem} failed: res={roomBuy.ResultId} msg={roomBuy.ResultString}");
+                    await c1.SetItemStatusAsync(roomItem, 1, 1);
+                }
                 ushort skinRoomId = await c1.CreateRoomAsync("SkinRoom", RoomPropertyFlag.Standard, RoomGameType.CompetitiveNoItem);
                 var skinEnter = await c2.EnterRoomAsync(skinRoomId, roleId: 2);
                 var wearer = skinEnter.Players.FirstOrDefault(m => m.Uin == c1.Uin);
@@ -1546,9 +1599,13 @@ namespace Qqtang.Core.Tests
                 Assert(skinEnter.ResultId == 0 && wearer != null && skinCatalog.EquippedBubbleSkin(wearer.Items, 1) == 1189 &&
                        skinCatalog.EquippedBubbleSkin(wearer.Items, 2) == 0,
                     $"Room member did not carry the worn bubble skin: res={skinEnter.ResultId} 1189 rows={string.Join(",", wearer?.Items.Where(i => i.ItemId == 1189).Select(i => $"status {i.Status} role {i.RoleId}") ?? Array.Empty<string>())}");
+                skinCatalog.LoadFromDirectories(Path.Combine(LiveServer.RepoRoot, "server"));
+                Assert(skinEnter.RoomOwnerId == wearer.PlayerId && skinCatalog.WornRoomItem(wearer.Items, 1, "background") == 2435 &&
+                       skinCatalog.WornRoomItem(wearer.Items, 2, "namecard") == 12004,
+                    "Room member did not see the owner's room theme and name card");
                 await c2.LeaveRoomAsync(skinRoomId);
                 await c1.LeaveRoomAsync(skinRoomId);
-                Pass("Live bubble skin: bought + worn on role 1 -> other member's room snapshot resolves skin 1189");
+                Pass("Live cosmetics: bought + worn on role 1 -> other member's room snapshot resolves skin 1189, theme 2435, name card 12004");
 
                 // 11. Live Friends (Add -> Notify -> Answer -> FriendUpdate -> FindFriend -> Remove)
                 await c1.AddFriendAsync(c2.Uin, "HiFriend");
