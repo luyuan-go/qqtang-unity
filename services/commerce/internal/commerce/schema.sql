@@ -65,12 +65,14 @@ CREATE TABLE IF NOT EXISTS purchases (
     price         BIGINT NOT NULL CHECK (price > 0),
     recipient_uin BIGINT NOT NULL REFERENCES accounts (uin), -- the payer unless this is a gift
     item_id       INTEGER NOT NULL DEFAULT 0,                -- cosmetic SKUs
-    pass_volume   INTEGER NOT NULL DEFAULT 0,                -- premium-track SKUs
+    pass_volume   INTEGER NOT NULL DEFAULT 0,                -- premium-track SKUs; a series SKU leaves both 0, its items carry source 'purchase:<id>'
+    sender_name   TEXT NOT NULL DEFAULT '',                  -- the payer's nickname when they sent a gift, shown to its recipient
     clawed_back   BOOLEAN NOT NULL DEFAULT false,            -- gift taken back after the payer's top-up was refunded
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (uin, request_id)
 );
 CREATE INDEX IF NOT EXISTS purchases_gifts ON purchases (uin, created_at) WHERE recipient_uin <> uin;
+CREATE INDEX IF NOT EXISTS purchases_received ON purchases (recipient_uin, id) WHERE recipient_uin <> uin;
 
 -- Desired ownership of each cosmetic this service sold or awarded, plus its
 -- delivery state. The sync worker makes the game inventory match `owned`

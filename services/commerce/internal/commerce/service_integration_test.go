@@ -3,10 +3,10 @@ package commerce
 // These tests need a real PostgreSQL: the rules under test (row locks, unique
 // constraints, SKIP LOCKED) are the database's own behaviour.
 //
-//	docker compose up -d   (in services/commerce)
-//	COMMERCE_TEST_DATABASE_URL=postgres://commerce:commerce@127.0.0.1:5432/commerce?sslmode=disable go test ./...
+//	docker compose up -d && docker compose exec postgres createdb -U commerce commerce_test   (in services/commerce)
+//	COMMERCE_TEST_DATABASE_URL=postgres://commerce:commerce@127.0.0.1:5432/commerce_test?sslmode=disable go test ./...
 //
-// The test database's public schema is dropped and recreated on every run.
+// The test database's public schema is dropped and recreated on every run: never name one you want to keep.
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,6 +97,7 @@ func (g *fakeGame) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var account gm.Account
 		account.UIN = uin
+		account.Profile.Nickname = fmt.Sprint("player ", uin)
 		account.Profile.GameInfo.Wins = g.wins[uin]
 		for id := range g.inventory[uin] {
 			account.Profile.Inventory = append(account.Profile.Inventory, struct {
@@ -141,6 +143,7 @@ func newFixture(t *testing.T) *fixture {
 
 	catalog := &Catalog{
 		Items:  []ItemSKU{{SKU: "skin-1", ItemID: 1, Price: 120}, {SKU: "skin-2", ItemID: 2, Price: 120}},
+		Series: []SeriesSKU{{SKU: "series-1", Name: "both skins", ItemIDs: []uint16{1, 2}}},
 		TopUps: []TopUp{{ProductID: "spirit-300", AmountCents: 3000, Spirit: 300}},
 		PassVolumes: []PassVolume{{Volume: 1, SKU: "pass-1", Price: 180,
 			Free:    []uint16{0, 11, 0, 12, 0, 13, 0, 14, 0, 15},
@@ -212,13 +215,54 @@ func (f *fixture) syncAll() {
 	}
 }
 
+// The example catalog is what local setups run with. Which of its IDs are game equipment only the game server can
+// tell, at startup; everything else about the file is checked here.
+func TestExampleCatalogIsValid(t *testing.T) {
+	catalog, err := LoadCatalog("../../catalog.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gameItems []gm.Item
+	for id := range uint32(0x10000) {
+		gameItems = append(gameItems, gm.Item{ID: id, Equipment: true})
+	}
+	if err := catalog.Validate(gameItems); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSeriesPriceCoversOnlyWhatIsMissing(t *testing.T) {
+	series := SKU{ID: "s", Series: []ItemSKU{{ItemID: 1, Price: 120}, {ItemID: 2, Price: 121}, {ItemID: 3, Price: 180}}}
+	for _, c := range []struct {
+		held, missing string
+		price         int64
+	}{
+		{"", "[1 2 3]", 358}, // 421 × 0.85 = 357.85, rounded up
+		{"3", "[1 2]", 205},  // 241 × 0.85 = 204.85, rounded up; the client's test holds the same sum
+		{"1 2", "[3]", 153},  // a single missing item gets the series price too
+		{"1 2 3 4", "[]", 0},
+	} {
+		items, price := series.offer(func(itemID uint16) bool { return slices.Contains(strings.Fields(c.held), fmt.Sprint(itemID)) })
+		if fmt.Sprint(items) != c.missing || price != c.price {
+			t.Errorf("holding %q: offer = %v for %d, want %s for %d", c.held, items, price, c.missing, c.price)
+		}
+	}
+}
+
 func TestCatalogRejectsAnythingButCosmetics(t *testing.T) {
-	gameItems := []gm.Item{{ID: 1, Equipment: true, Slot: "bubble"}, {ID: 9001, Equipment: true, Slot: "frame"}, {ID: 20003}}
+	gameItems := []gm.Item{{ID: 1, Equipment: true, Slot: "bubble"}, {ID: 2, Equipment: true, Slot: "bubble"}, {ID: 9001, Equipment: true, Slot: "frame"}, {ID: 20003}}
+	shelf := []ItemSKU{{SKU: "a", ItemID: 1, Price: 10}, {SKU: "b", ItemID: 2, Price: 10}}
 	for name, catalog := range map[string]*Catalog{
 		"battle prop":  {Items: []ItemSKU{{SKU: "prop", ItemID: 20003, Price: 10}}},
 		"avatar frame": {Items: []ItemSKU{{SKU: "frame", ItemID: 9001, Price: 10}}},
 		"sold twice":   {Items: []ItemSKU{{SKU: "a", ItemID: 1, Price: 10}, {SKU: "b", ItemID: 1, Price: 10}}},
 		"free price":   {Items: []ItemSKU{{SKU: "a", ItemID: 1, Price: 0}}},
+
+		"series of one":             {Items: shelf, Series: []SeriesSKU{{SKU: "s", Name: "s", ItemIDs: []uint16{1}}}},
+		"series counting one twice": {Items: shelf, Series: []SeriesSKU{{SKU: "s", Name: "s", ItemIDs: []uint16{1, 1, 2}}}},
+		"series beyond the shelf":   {Items: shelf[:1], Series: []SeriesSKU{{SKU: "s", Name: "s", ItemIDs: []uint16{1, 2}}}},
+		"series without a name":     {Items: shelf, Series: []SeriesSKU{{SKU: "s", ItemIDs: []uint16{1, 2}}}},
+		"series under a used sku":   {Items: shelf, Series: []SeriesSKU{{SKU: "a", Name: "s", ItemIDs: []uint16{1, 2}}}},
 	} {
 		if err := catalog.Validate(gameItems); err == nil {
 			t.Errorf("%s: the catalog must be rejected", name)
@@ -281,6 +325,72 @@ func TestPurchaseChargesOnceAndDelivers(t *testing.T) {
 	}
 }
 
+func TestSeriesChargesOnceForWhatIsMissing(t *testing.T) {
+	f := newFixture(t)
+	uin, friend := f.login("1000001"), f.login("1000002")
+	f.topUp(uin)
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "single", SKU: "skin-1", Price: 120}); err != nil {
+		t.Fatal(err)
+	}
+	// skin-1 has not reached the game yet, and it still counts: the price of both (204) is out of date.
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "old page", SKU: "series-1", Price: 204}); !errors.Is(err, ErrPriceChanged) {
+		t.Fatalf("a series at the price of items the player has must fail with price_changed, got %v", err)
+	}
+	rest := PurchaseRequest{RequestID: "rest", SKU: "series-1", Price: 102}
+	first, err := f.Purchase(f.ctx, uin, rest)
+	if err != nil || first.Price != 102 || first.Balance != 78 {
+		t.Fatalf("the missing half = %+v, %v; want price 102 and balance 78", first, err)
+	}
+	if retry, err := f.Purchase(f.ctx, uin, rest); err != nil || retry != first || f.balance(uin) != 78 {
+		t.Fatalf("retry = %+v, %v; want the first purchase and no second charge", retry, err)
+	}
+	f.syncAll()
+	if !f.game.has(uin, 1) || !f.game.has(uin, 2) {
+		t.Fatal("both skins must reach the game inventory")
+	}
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "again", SKU: "series-1", Price: 102}); !errors.Is(err, ErrAlreadyOwned) {
+		t.Fatalf("a complete series must be refused as already_owned, got %v", err)
+	}
+	if _, err := f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: "gift", SKU: "series-1", Price: 204, RecipientUIN: friend}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a series cannot be a gift, got %v", err)
+	}
+	// An item the game holds without this service having sold it counts as well.
+	f.topUp(friend)
+	f.game.inventory[friend][2] = true
+	if bought, err := f.Purchase(f.ctx, friend, rest); err != nil || bought.Balance != 198 {
+		t.Fatalf("the half next to a GM grant = %+v, %v; want balance 198", bought, err)
+	}
+}
+
+// A friend's gift can land while the player buys the series it belongs to. Exactly one of the two may be charged for that item.
+func TestSeriesAndGiftOfTheSameSkinAtOnce(t *testing.T) {
+	f := newFixture(t)
+	for round := range 20 {
+		buyer, friend := f.login(fmt.Sprint("buyer", round)), f.login(fmt.Sprint("friend", round))
+		if _, err := f.db.ExecContext(f.ctx, `UPDATE accounts SET balance = 300 WHERE uin IN ($1, $2)`, buyer, friend); err != nil {
+			t.Fatal(err)
+		}
+		var buyErr, giftErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, buyErr = f.Purchase(f.ctx, buyer, PurchaseRequest{RequestID: "series", SKU: "series-1", Price: 204})
+		}()
+		go func() {
+			defer wg.Done()
+			_, giftErr = f.Purchase(f.ctx, friend, PurchaseRequest{RequestID: "gift", SKU: "skin-2", Price: 120, RecipientUIN: buyer})
+		}()
+		wg.Wait()
+		switch {
+		case buyErr == nil && errors.Is(giftErr, ErrAlreadyOwned) && f.balance(buyer) == 96 && f.balance(friend) == 300:
+		case giftErr == nil && (errors.Is(buyErr, ErrPriceChanged) || errors.Is(buyErr, ErrAlreadyOwned)) && f.balance(buyer) == 300 && f.balance(friend) == 180:
+		default:
+			t.Fatalf("round %d: series %v, gift %v, balances %d and %d", round, buyErr, giftErr, f.balance(buyer), f.balance(friend))
+		}
+	}
+}
+
 func TestConcurrentPurchasesOfOneSkinChargeOnce(t *testing.T) {
 	f := newFixture(t)
 	uin := f.login("1000001")
@@ -308,6 +418,42 @@ func TestConcurrentPurchasesOfOneSkinChargeOnce(t *testing.T) {
 	}
 }
 
+// Two purchases at the same moment would both see the full balance if the payer's row were not locked; see lockAccount.
+// Each request is sent twice, as by an impatient retry: both copies must get the same answer.
+func TestTwoPurchasesAtOnceCannotSpendTheSameBalance(t *testing.T) {
+	f := newFixture(t)
+	for round := range 20 {
+		uin := f.login(fmt.Sprint("buyer", round))
+		if _, err := f.db.ExecContext(f.ctx, `UPDATE accounts SET balance = 120 WHERE uin = $1`, uin); err != nil {
+			t.Fatal(err)
+		}
+		skus := []string{"skin-1", "skin-1", "skin-2", "skin-2"}
+		bought, errs := make([]Purchase, len(skus)), make([]error, len(skus))
+		var wg sync.WaitGroup
+		for i, sku := range skus {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				bought[i], errs[i] = f.Purchase(f.ctx, uin, PurchaseRequest{RequestID: sku, SKU: sku, Price: 120})
+			}()
+		}
+		wg.Wait()
+		paid := 0
+		for i := 0; i < len(skus); i += 2 {
+			switch {
+			case errs[i] == nil && errs[i+1] == nil && bought[i] == bought[i+1]:
+				paid++
+			case errors.Is(errs[i], ErrInsufficientFunds) && errors.Is(errs[i+1], ErrInsufficientFunds):
+			default:
+				t.Fatalf("round %d: %s sent twice = %+v, %v and %+v, %v", round, skus[i], bought[i], errs[i], bought[i+1], errs[i+1])
+			}
+		}
+		if paid != 1 || f.balance(uin) != 0 {
+			t.Fatalf("round %d: %d of 2 skins paid with the 灵石 for one, balance %d", round, paid, f.balance(uin))
+		}
+	}
+}
+
 func TestRefundTakesBackGiftsUntilTheDebtIsCovered(t *testing.T) {
 	f := newFixture(t)
 	payer, friend := f.login("1000001"), f.login("1000002")
@@ -326,12 +472,22 @@ func TestRefundTakesBackGiftsUntilTheDebtIsCovered(t *testing.T) {
 	if !f.game.has(friend, 2) {
 		t.Fatal("the gift must reach the friend's game inventory")
 	}
+	if me, err := f.Me(f.ctx, friend); err != nil || len(me.GiftsReceived) != 1 || me.GiftsReceived[0].FromUIN != payer ||
+		me.GiftsReceived[0].FromName != "player 1000001" || me.GiftsReceived[0].ItemID != 2 || me.GiftsReceived[0].SentAt == 0 {
+		t.Fatalf("the friend must see who sent what: %+v, %v", me.GiftsReceived, err)
+	}
+	if me, _ := f.Me(f.ctx, payer); len(me.GiftsReceived) != 0 {
+		t.Fatalf("what the payer bought for themselves is no gift: %+v", me.GiftsReceived)
+	}
 
 	f.pay(order, payment.Refunded)
 	f.pay(order, payment.Refunded) // a repeated refund notification changes nothing
 	// 300 topped up, 240 spent, 300 refunded = -240; the gift (120) is taken back and credited = -120.
 	if got := f.balance(payer); got != -120 {
 		t.Fatalf("payer balance = %d after the refund, want -120", got)
+	}
+	if me, _ := f.Me(f.ctx, friend); len(me.GiftsReceived) != 0 {
+		t.Fatalf("a gift that was taken back must leave the list: %+v", me.GiftsReceived)
 	}
 	f.game.online[friend] = true
 	f.syncAll()

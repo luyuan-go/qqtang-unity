@@ -237,7 +237,7 @@ namespace Qqtang.UnityClient.UI
             var iconGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
             iconGo.transform.SetParent(parent, false);
             var img = iconGo.GetComponent<Image>();
-            img.sprite = _ctx.Art.GetItemIconSprite(itemId);
+            img.sprite = _ctx.Art.GetItemLookSprite(_ctx.Catalogs.GetEquipmentSlot(itemId), itemId);
             img.preserveAspect = true;
             UiFactory.SetLayout(iconGo, prefW: 28f, prefH: 28f);
         }

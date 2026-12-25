@@ -36,6 +36,7 @@ type Client struct {
 type Account struct {
 	UIN     uint32 `json:"uin"`
 	Profile struct {
+		Nickname  string `json:"nickname"`
 		Inventory []struct {
 			ID       uint16 `json:"id"`
 			Quantity uint32 `json:"quantity"`

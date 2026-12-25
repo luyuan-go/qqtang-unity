@@ -55,6 +55,8 @@ const (
 	GiftMinAccountAge = 7 * 24 * time.Hour
 	AdWeeklyLimit     = 14
 	AdTryOnDuration   = time.Hour
+	SeriesPercent     = 85 // what is missing of a series costs this much of its shelf prices (§7)
+	giftsShown        = 20 // the newest received gifts that Me lists
 	SessionTTL        = 12 * time.Hour
 )
 
@@ -123,11 +125,12 @@ func (s *Service) Ready(ctx context.Context) error {
 // CatalogView is what clients see of the shop.
 type CatalogView struct {
 	*Catalog
-	AdsEnabled bool `json:"ads_enabled"`
+	SeriesPercent int  `json:"series_percent"`
+	AdsEnabled    bool `json:"ads_enabled"`
 }
 
 func (s *Service) Catalog() CatalogView {
-	return CatalogView{Catalog: s.catalog, AdsEnabled: s.adsEnabled}
+	return CatalogView{Catalog: s.catalog, SeriesPercent: SeriesPercent, AdsEnabled: s.adsEnabled}
 }
 
 // Me is a player's wallet and commerce state.
@@ -136,6 +139,7 @@ type Me struct {
 	Balance        int64       `json:"balance"`
 	Items          []OwnedItem `json:"items"`
 	PremiumVolumes []int       `json:"premium_volumes"`
+	GiftsReceived  []Gift      `json:"gifts_received"` // newest first
 	GiftsLeft      int         `json:"gifts_left_this_week"`
 	AdsLeft        int         `json:"ads_left_this_week"`
 	TryOns         []TryOn     `json:"try_ons"`
@@ -148,28 +152,29 @@ type OwnedItem struct {
 	Delivered bool   `json:"delivered"`
 }
 
+// Gift is a cosmetic another player bought for this one.
+type Gift struct {
+	ID       int64  `json:"id"`
+	FromUIN  uint32 `json:"from_uin"`
+	FromName string `json:"from_name"` // the sender's nickname at the time
+	ItemID   uint16 `json:"item_id"`
+	SentAt   int64  `json:"sent_at"` // Unix seconds
+}
+
 func (s *Service) Me(ctx context.Context, uin uint32) (Me, error) {
-	me := Me{UIN: uin, Items: []OwnedItem{}, PremiumVolumes: []int{}, TryOns: []TryOn{}}
+	me := Me{UIN: uin}
 	err := s.inSnapshot(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT balance FROM accounts WHERE uin = $1`, uin).Scan(&me.Balance); err != nil {
+		err := tx.QueryRowContext(ctx, `SELECT balance FROM accounts WHERE uin = $1`, uin).Scan(&me.Balance)
+		if err != nil {
 			return notFoundIfNoRows(err, "account %d has not signed in", uin)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT item_id, synced_version >= version FROM entitlements WHERE uin = $1 AND owned ORDER BY item_id`, uin)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var item OwnedItem
-			if err := rows.Scan(&item.ItemID, &item.Delivered); err != nil {
-				rows.Close()
-				return err
-			}
-			me.Items = append(me.Items, item)
-		}
-		if err := closeRows(rows); err != nil {
+		if me.Items, err = ownedItems(ctx, tx, uin); err != nil {
 			return err
 		}
 		if me.PremiumVolumes, err = premiumVolumes(ctx, tx, uin); err != nil {
+			return err
+		}
+		if me.GiftsReceived, err = giftsReceived(ctx, tx, uin); err != nil {
 			return err
 		}
 		var giftsSent, adsWatched int
@@ -266,6 +271,42 @@ func revokeEntitlement(ctx context.Context, tx *sql.Tx, uin uint32, itemID uint1
 		SET owned = false, version = version + 1, sync_attempts = 0, next_sync_at = now(), last_sync_error = ''
 		WHERE uin = $1 AND item_id = $2 AND owned AND source = $3`, uin, itemID, source)
 	return err
+}
+
+// ownedItems lists every cosmetic this service sold or awarded to the player, delivered or not.
+func ownedItems(ctx context.Context, tx *sql.Tx, uin uint32) ([]OwnedItem, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT item_id, synced_version >= version FROM entitlements WHERE uin = $1 AND owned ORDER BY item_id`, uin)
+	if err != nil {
+		return nil, err
+	}
+	items := []OwnedItem{}
+	for rows.Next() {
+		var item OwnedItem
+		if err := rows.Scan(&item.ItemID, &item.Delivered); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, closeRows(rows)
+}
+
+func giftsReceived(ctx context.Context, tx *sql.Tx, uin uint32) ([]Gift, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, uin, sender_name, item_id, extract(epoch FROM created_at)::bigint FROM purchases
+		WHERE recipient_uin = $1 AND recipient_uin <> uin AND NOT clawed_back ORDER BY id DESC LIMIT $2`, uin, giftsShown)
+	if err != nil {
+		return nil, err
+	}
+	gifts := []Gift{}
+	for rows.Next() {
+		var gift Gift
+		if err := rows.Scan(&gift.ID, &gift.FromUIN, &gift.FromName, &gift.ItemID, &gift.SentAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		gifts = append(gifts, gift)
+	}
+	return gifts, closeRows(rows)
 }
 
 func premiumVolumes(ctx context.Context, tx *sql.Tx, uin uint32) ([]int, error) {

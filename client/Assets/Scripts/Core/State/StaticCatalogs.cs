@@ -330,19 +330,41 @@ namespace Qqtang.Core.State
             return worn;
         }
 
-        // These items wear the Daoist bubble skins, so their names follow the new art instead of
-        // Commodity.ini / item-id-catalog.json (copied from the original client and read-only server/docs).
-        private static readonly Dictionary<ushort, string> BubbleSkinNames = new Dictionary<ushort, string>
+        /// <summary>
+        /// The item a player shows in the waiting room in one slot: "background" is the theme of the rooms they own,
+        /// "namecard" the card behind their seat. Both follow the player, not the role: the role is picked in the room,
+        /// where the backpack cannot be opened, so changing it must not take the item away. The one worn on the role
+        /// being played wins, then the one on the lowest role ID, so every client picks the same item. 0 = none.
+        /// </summary>
+        public ushort WornRoomItem(List<ItemInfoData> items, byte roleId, string slot)
+        {
+            ItemInfoData shown = null;
+            if (items == null) return 0;
+            foreach (var it in items)
+            {
+                if (it.Status != 1 || it.Quantity == 0 || GetEquipmentSlot(it.ItemId) != slot) continue;
+                if (it.RoleId == roleId) return it.ItemId;
+                if (shown == null || it.RoleId < shown.RoleId) shown = it;
+            }
+            return shown != null ? shown.ItemId : (ushort)0;
+        }
+
+        // These items wear Daoist art, so their names follow it instead of Commodity.ini / item-id-catalog.json
+        // (copied from the original client and read-only server/docs).
+        private static readonly Dictionary<ushort, string> DaoistItemNames = new Dictionary<ushort, string>
         {
             [1189] = "春雷灯笼糖泡",
             [1445] = "金龙贺岁糖泡",
+            [2435] = "新春庙会",
+            [4606] = "十里桃源",
+            [12004] = "桃花名片",
         };
 
-        private void ApplyBubbleSkinNames()
+        private void ApplyDaoistItemNames()
         {
             foreach (var c in ShopCommodities)
-                if (BubbleSkinNames.TryGetValue(c.ItemId, out string name)) c.Name = name;
-            foreach (var kv in BubbleSkinNames)
+                if (DaoistItemNames.TryGetValue(c.ItemId, out string name)) c.Name = name;
+            foreach (var kv in DaoistItemNames)
                 if (ItemsById.TryGetValue(kv.Key, out var item)) item.Name = kv.Value;
         }
 
@@ -352,7 +374,7 @@ namespace Qqtang.Core.State
         public StaticCatalogs()
         {
             SeedBuiltInDefaults();
-            ApplyBubbleSkinNames();
+            ApplyDaoistItemNames();
         }
 
         public void LoadFromDirectories(params string[] searchRoots)
@@ -373,7 +395,7 @@ namespace Qqtang.Core.State
                 TryLoadCommodityIni(Path.Combine(root, "Commodity.ini"));
                 TryLoadCommodityIni(Path.Combine(root, "config", "Commodity.ini"));
             }
-            ApplyBubbleSkinNames();
+            ApplyDaoistItemNames();
         }
 
         private void SeedBuiltInDefaults()

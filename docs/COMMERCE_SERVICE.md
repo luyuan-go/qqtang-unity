@@ -1,18 +1,19 @@
-# 商业服（commerce service）：设计、实现与交接（2026-12-10，2026-12-13 补上界面）
+# 商业服（commerce service）：设计、实现与交接（2026-12-10，2026-12-13 补上界面，2026-12-22 加系列和好友赠礼）
 
 > 范围：真钱和外观相关的全部服务端代码（`services/commerce/`，Go）与客户端代码（`client/Assets/Scripts/Core/Commerce/`、`Unity/CommerceHttpTransport.cs`、`Unity/UI/CommerceView.cs`，以及 `QqtangGameApp`、`BattleArena3DView`、`ArtAssetResolver`、`StaticCatalogs`、`ClientStateStore` 里的相关部分）。
 > 上位文档：[MONETIZATION_PLAN.md](MONETIZATION_PLAN.md)（卖什么、不卖什么）。本文回答「怎么做的、为什么这么做、还差什么」。
-> 交给 Gemini 的编译、测试和画面验收清单在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节。
+> 交给 Gemini 的编译、测试和画面验收清单在 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节和第 11 节。
 
 ## 0. 结论
 
 | 部分 | 状态 |
 |---|---|
-| 商业服代码（登录、灵石钱包、充值订单、购买与赠礼、通行证、激励视频试穿、发货到游戏） | 写完。`go build`、`go vet`、`gofmt` 干净；不需要数据库的测试全过 |
-| 商业服里依赖 PostgreSQL 的 13 个测试 | **没跑过**：本机没有数据库。交给 Gemini 跑（第 12 节） |
-| 客户端商业逻辑（HTTP 客户端、状态、`QqtangGameApp.Request*` 接口） | 写完。CoreTests 40/40 通过 |
-| 客户端战场外观（每人各自的泡泡、爆炸水柱、残影、脚印、入场特效、「经典显示」、试穿） | 写完。Unity 层用 Unity 自带的引用程序集做过一次只编译检查，0 错 0 警告；**没有在游戏里看过** |
-| 商城、钱包、通行证、赠礼、「经典显示」开关这些**界面** | 写完（`Unity/UI/CommerceView.cs`，第 8.3 节）。只编译检查 0 错 0 警告；**没有在游戏里看过**，画面验收归 Gemini |
+| 商业服代码（登录、灵石钱包、充值订单、购买、系列与赠礼、通行证、激励视频试穿、发货到游戏） | 写完。`go build`、`go vet`、`gofmt` 干净 |
+| 商业服的测试 | 2026-12-24 全部通过，含依赖 PostgreSQL 的 16 个；其中 7 个管扣钱和并发的又重复跑了 12 遍。故意改坏 11 处，每一处都有测试报错。步骤在第 12 节 |
+| 三个服务连起来 | 2026-12-24 第一次真的跑起来：真的数据库、游戏服、商业服，用客户端自己的 `CommerceClient` 登录、充值、买系列、赠礼、领通行证奖励、退款，24 步的余额和游戏背包都对。**没有从游戏界面上点过** |
+| 客户端商业逻辑（HTTP 客户端、状态、`QqtangGameApp.Request*` 接口） | 写完。CoreTests 单元测试 50/50 通过 |
+| 客户端战场外观（每人各自的泡泡、爆炸水柱、残影、脚印、入场特效、「经典显示」、试穿） | 写完。Unity 无头构建 `Errors=0 Warnings=0`；**没有在游戏里看过** |
+| 商城、钱包、通行证、赠礼、「经典显示」开关这些**界面** | 写完（`Unity/UI/CommerceView.cs`，第 8.3 节）。在编辑器里离屏渲染看过 16:9、20:9、4:3 三种屏幕；**没有在游戏里点过**，画面验收归 Gemini |
 | `server/` | 一行没改。`git diff --name-only HEAD -- server/` 为空 |
 | 移动、同步、判定、手感代码 | 一行没改（第 8.5 节说明外观代码为什么碰不到它们） |
 
@@ -65,13 +66,13 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 | `GET /healthz` | 进程活着 | — | 204 |
 | `GET /readyz` | 连得上数据库（负载均衡据此摘流量） | — | 204，否则 503 |
 | `POST /v1/auth/login` | 平台登录 | `provider`、`credential` | `uin`、`token`、`expires_at`（Unix 秒）、`game_password`（只有托管账号有） |
-| `GET /v1/catalog` | 商品目录（不用登录） | — | `items[]{sku,item_id,price}`、`topups[]{product_id,amount_cents,spirit}`、`pass_volumes[]{volume,sku,price,free[10],premium[10]}`、`ads_enabled`、`payment_providers[]` |
-| `GET /v1/me` | 钱包和拥有的东西 | — | `uin`、`balance`、`items[]{item_id,delivered}`、`premium_volumes[]`、`gifts_left_this_week`、`ads_left_this_week`、`try_ons[]{item_id,expires_at}` |
+| `GET /v1/catalog` | 商品目录（不用登录） | — | `items[]{sku,item_id,price}`、`series[]{sku,name,item_ids[]}`、`series_percent`（5.14）、`topups[]{product_id,amount_cents,spirit}`、`pass_volumes[]{volume,sku,price,free[10],premium[10]}`、`ads_enabled`、`payment_providers[]` |
+| `GET /v1/me` | 钱包和拥有的东西 | — | `uin`、`balance`、`items[]{item_id,delivered}`、`premium_volumes[]`、`gifts_received[]{id,from_uin,from_name,item_id,sent_at}`（最近 20 件，新的在前）、`gifts_left_this_week`、`ads_left_this_week`、`try_ons[]{item_id,expires_at}` |
 | `GET /v1/pass` | 通行证 | — | `points`、`volumes[]{volume,progress,tiers_reached,premium,claimed_free[],claimed_premium[],claimable}` |
 | `POST /v1/pass/claim` | 一键领取某一卷里已达到的全部奖励 | `volume` | 同 `GET /v1/pass` |
 | `POST /v1/orders` | 开一张充值订单 | `product_id`、`provider` | `id`、`product_id`、`amount_cents`、`spirit`、`provider`、`state` |
 | `GET /v1/orders/{id}` | 查自己的订单 | — | 同上 |
-| `POST /v1/purchases` | 用灵石买外观或通行证典藏轨；带 `recipient_uin` 就是赠礼 | `request_id`、`sku`、`price`（玩家看到的价格，见 5.12）、`recipient_uin`（可选） | `id`、`sku`、`price`、`recipient_uin`、`item_id`、`pass_volume`、`balance` |
+| `POST /v1/purchases` | 用灵石买外观、系列里还没有的那几件，或通行证典藏轨；带 `recipient_uin` 就是赠礼，只能送单件外观 | `request_id`、`sku`、`price`（玩家看到的价格，见 5.12）、`recipient_uin`（可选） | `id`、`sku`、`price`、`recipient_uin`、`item_id`、`pass_volume`、`balance` |
 | `POST /v1/ads/reward` | 上报看完一条激励视频，换 1 小时试穿 | `request_id`、`item_id` | `item_id`、`expires_at` |
 | `POST /v1/payments/{provider}/notify` | 支付平台的服务器通知 | 由平台决定，适配器验签 | 204 |
 | `POST /v1/dev/orders/{id}/pay` | 只在开发环境存在：把自己的 `dev` 订单标成已支付 | `{}` | 订单 |
@@ -101,13 +102,15 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 | `identities` | 平台身份 → 游戏账号 | 主键 `(provider, external_id)`；`uin` 唯一（一对一） |
 | `ledger` | 余额的每一次变动，和变动本身在同一个事务里写 | `UNIQUE (uin, reason, reference)` |
 | `orders` | 一张充值订单，状态 `created → paid → refunded` | `UNIQUE (provider, provider_txn)` |
-| `purchases` | 一次灵石消费（含赠礼） | `UNIQUE (uin, request_id)` |
+| `purchases` | 一次灵石消费（含赠礼）。赠礼还记下送礼人当时的昵称 `sender_name`，给收礼人看 | `UNIQUE (uin, request_id)` |
 | `entitlements` | 某玩家**应该**拥有或不拥有某件外观，以及送达进度 | 主键 `(uin, item_id)`；`version` / `synced_version` |
 | `pass_premium` | 某玩家买了某一卷的典藏轨 | 主键 `(uin, volume)` |
 | `pass_claims` | 领过的通行证奖励 | 主键 `(uin, volume, tier, track)` |
 | `ad_rewards` | 一次激励视频试穿，只用来算周上限和有效期 | 主键 `(uin, request_id)` |
 
 游戏还没上线，所以 `schema.sql` 就是第一版，没有迁移脚本，数据可以整库清掉重建。上线之后再改表结构，要改成带版本号的迁移（见第 11 节）。
+
+2026-12-22 给 `purchases` 加了 `sender_name` 这一列。`CREATE TABLE IF NOT EXISTS` 不会给已有的表补列，所以**在那之前建过的本地开发库要重建**，否则每次购买都会返回 500：先停商业服，再执行 `docker compose -f services/commerce/docker-compose.yml down -v`，然后 `up -d`。
 
 ## 5. 一致性设计
 
@@ -116,7 +119,7 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 ### 5.1 一个玩家同一时刻只有一个请求在改他的钱
 
 - **问题**：同一个玩家的两个请求可能落在两个副本上，同时读到「余额 120」，各扣一次。
-- **做法**：凡是动余额或周限额的事务，第一步先锁住这个玩家的 `accounts` 行（`lockAccount`）。
+- **做法**：凡是动余额或周限额的事务，第一步先锁住这个玩家的 `accounts` 行（`lockAccount`）。测试：`TestTwoPurchasesAtOnceCannotSpendTheSameBalance`。
 - **为什么**：锁在数据库里，所以对所有副本都有效，不需要另外的分布式锁或 Redis。不同玩家互不阻塞。
 
 ### 5.2 锁用 `FOR NO KEY UPDATE`，不用 `FOR UPDATE`
@@ -175,7 +178,7 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 
 ### 5.9 「已经拥有」怎么判断
 
-以游戏背包为准：购买前先读收货人的背包，已经有就拒绝（哪怕那件是 GM 手工发的）。`entitlements` 的主键 `(uin, item_id)` 是并发时的最后一道保险：两个副本同时卖同一件，只有一个能写进去（`TestConcurrentPurchasesOfOneSkinChargeOnce`）。
+两处有一处有就算有，拒绝购买：收货人的游戏背包（哪怕那件是 GM 手工发的），和商业服已经卖给他、还没送到的东西。`entitlements` 的主键 `(uin, item_id)` 是并发时的最后一道保险：两个副本同时卖同一件，只有一个能写进去（`TestConcurrentPurchasesOfOneSkinChargeOnce`）。
 
 ### 5.10 商品目录在启动时校验
 
@@ -188,6 +191,8 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 赠礼每 7 天最多 5 笔，激励视频每 7 天最多 14 次。计数是在已经锁住玩家那一行之后数最近 7 天的记录，所以并发时也数得准。没有日上限，也没有「每周一清零」这种让人掐点的时刻。
 
 赠礼还要求送礼账号在商业服首次登录满 7 天（开发环境为 0）。方案里原来写的是「好友满 7 天」，但 GM 接口读不到好友关系，所以换成了账号年龄：同样挡住「新建小号立刻转移」。
+
+客户端只让玩家从自己的好友列表里选收礼人，但商业服查不到好友关系，不校验这一点：改过的客户端可以送给任何一个存在的玩家。挡住滥用的是账号年龄、每周 5 笔和退款追回（5.7），不是好友列表。
 
 ### 5.12 只按玩家看到的价格成交
 
@@ -203,6 +208,15 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 - **做法**：购买和赠礼前读收货人的背包（这一步本来就要做，用来判断「已经拥有」），放不下就返回 `inventory_full`，不扣灵石。领通行证时，这一次要领的几件必须全放得下，否则一件都不领；奖励不会过期，腾出位置再领就是。
 - **剩下的缝隙**：检查之后、到账之前的一两秒里，玩家在游戏里又拿到别的新物品，正好占掉最后一格。这种情况不会丢东西：发货会一直重试，有空位就送达（5.6）。
 - 测试：`TestHasRoomForStopsAtTheGamesItemLimit`（不需要数据库）、`TestAFullBackpackIsRefusedBeforeItCostsAnything`。
+
+### 5.14 系列：一次买下还没有的那几件
+
+- **是什么**：`catalog.json` 的 `series` 里，一行把货架上的几件外观组成一个系列，它自己有一个 `sku`。买它等于一次买下还没有的那几件，按这几件的货架价合计的 85% 收（`SeriesPercent`），不足 1 灵石的部分进位。一件都没有时一起买，也是这个算法。
+- **价格不写在目录里**：它取决于玩家还差哪几件。客户端用同一个算式算出来显示给玩家（`CommerceCatalog.MissingOf`），服务端在锁住玩家之后再算一次（`SKU.offer`）。两边不一样就返回 `price_changed`，一分不扣，和单件改价是同一条路（5.12）。
+- **正在买的时候别人送来其中一件**：先提交的那笔算数。系列这一笔写 `entitlements` 时会发现有一件已经有了，于是整笔回滚，返回 `already_owned`，一分不扣；客户端刷新后显示新的差几件和新价格。
+- **只能买给自己**：送人的价格取决于对方已经有哪几件，报出价格就等于告诉送礼人对方有什么。
+- **启动时校验**（5.10）：系列要有名字，至少两件，每一件都必须在货架上单卖，不能重复。所以单件原价永远看得到。
+- 测试：`TestSeriesPriceCoversOnlyWhatIsMissing`（不需要数据库）、`TestSeriesChargesOnceForWhatIsMissing`、`TestSeriesAndGiftOfTheSameSkinAtOnce`。
 
 ## 6. 水平扩展
 
@@ -237,11 +251,12 @@ GM 接口是管理员接口：只监听本机（`127.0.0.1:18100`），凭据只
 | `Core/Commerce/CommerceClient.cs` | 纯 C#。请求、解析、错误种类、带同一个 `request_id` 的重试 |
 | `Unity/CommerceHttpTransport.cs` | 用 `UnityWebRequest` 发请求（PC、手机、WebGL 小游戏都能用） |
 | `Core/State/ClientStateStore.cs` | `CommerceCatalog`、`CommerceMe`、`CommercePass` 三个状态和对应的 `Apply*` |
-| `Core/State/StaticCatalogs.cs` | `BattleCosmetics`、`EquippedBattleCosmetics`、`WithTryOns` |
+| `Core/State/StaticCatalogs.cs` | `BattleCosmetics`、`EquippedBattleCosmetics`、`WithTryOns`；房间里看得见的主题和名片用 `WornRoomItem` |
 | `Unity/QqtangGameApp.cs` | 登录后接上商业服；给界面用的 `Request*` |
-| `Unity/UI/CommerceView.cs` | 商城页签里灵石这一侧的全部界面：余额、充值、外观货架、赠礼、试穿入口、通行证 |
-| `Unity/UI/LobbyAndNavView.cs`、`Unity/UI/InventoryShopCraftView.cs` | 各加了几行：设置里的「经典显示」、商城页签上的红点；糖币商城不再列出灵石商品 |
-| `Unity/BattleArena3DView.cs`、`Unity/ArtAssetResolver.cs` | 战场上画外观 |
+| `Unity/UI/CommerceView.cs` | 商城页签里灵石这一侧的全部界面：余额、充值、外观货架、系列、赠礼、收到的礼物、试穿入口、通行证 |
+| `Unity/UI/RoomPanelView.cs` | 房间主题和名片（8.5） |
+| `Unity/UI/LobbyAndNavView.cs`、`Unity/UI/InventoryShopCraftView.cs` | 各加了几行：设置里的「经典显示」、商城页签上的红点；糖币商城不再列出灵石商品；背包图标改成外观在游戏里的真实样子 |
+| `Unity/BattleArena3DView.cs`、`Unity/ArtAssetResolver.cs` | 战场上画外观；`GetItemLookSprite` 给货架、通行证、背包取图 |
 
 Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开工程后要一起提交。
 
@@ -251,6 +266,7 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 - **平台登录**（`RequestPlatformLogin`）：先拿平台凭据登录商业服，商业服返回 UIN 和一次性游戏密码，再用它们登录游戏服。
 - **什么时候刷新**：登录后、每局结算后（通行证进度变了）、界面调用 `RequestCommerceRefresh` 时（打开商城或通行证页）。
 - **购买或领取之后**：重新拉 `/v1/me`，每秒一次、最多 5 次，直到物品显示「已送达」。送达的物品由 `ApplyCommerceMe` 补进本地背包，不用重新登录。
+- **收到礼物**：每次拉到 `/v1/me` 都比一下最新一件礼物的编号，比这台设备上次提示过的大，就用吐司说一次「X 送了你「Y」」（`AnnounceGifts`，编号记在 `PlayerPrefs` 的 `qqt_gift_seen_<UIN>`）。不为它单独轮询，所以对方不会马上看到，要等到登录、结算或打开商城。
 - **商业服地址**：`PlayerPrefs` 的 `qqt_commerce_url`，默认 `http://127.0.0.1:18200`。发布版必须改成 HTTPS 地址（第 11 节）。
 - **会话 12 小时过期**：本地测试登录会自动重登；生产环境提示「商城登录已过期，请重新登录」。
 
@@ -262,14 +278,18 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 |---|---|
 | 放在商城页签里面，不新开顶层页签；默认停在糖币商城 | 顶栏已经排满；也不把花钱的页面推到玩家面前 |
 | 目录、钱包、通行证三样都拿到了才显示这一条 | 商业服没开时，商城页签和以前完全一样，不会有点了没反应的按钮 |
-| 货架上画的是这件外观在对局里的真实样子，没有对局美术时才用背包图标 | 背包图标还是原版旧图：1189 的图标是冰蓝泡泡，对局里是红灯笼。照图标卖等于货不对板 |
+| 货架上画的是这件外观在对局里的真实样子，没有我们自己的图时才用原版图标 | 原版图标画的是别的东西：1189 的图标是冰蓝泡泡，对局里是红灯笼。照图标卖等于货不对板 |
+| 点图片看大图。泡泡有同款水柱的，两张并排放，类别写「泡泡+同款水柱」 | 房间主题缩在卡片里看不清；水柱平时看不到，不摆出来玩家不知道有 |
+| 系列排在货架最前面，写明还差几件、一起买多少、单买多少；集齐了只写「已集齐」 | 三个数都摆出来，玩家自己比。没有「限时」「省 X 元」 |
+| 送礼时从好友列表里点一个人，在线的排前面；没点人之前「确认赠送」是灰的 | 手填 UIN 会填错，而礼物送出去收不回来 |
+| 收到礼物只弹一次吐司，灵石商城页底部有「收到的礼物」 | 要让人知道是谁送的，但不弹窗、不亮红点 |
 | 每次花灵石都先弹确认框，写明价格、余额、买后剩多少 | 花钱的动作要看清楚再点 |
 | 第一次点「确认」就先关掉确认框，再发请求 | 连点两下，第二下点不到东西。服务端还有 `request_id` 和「每件只能拥有一次」两层兜底 |
 | 余额不够时，确认按钮变成「去充值」；这个版本不能充值就写「灵石不足」并禁用 | 不留一个点下去必然报错的按钮 |
 | 充值入口只在 `CanTopUp` 为真时出现：有档位、商业服收这个渠道、本机接好了支付 | 正式版在支付适配器接好之前，不会露出充值按钮 |
 | 钱包、物品、通行证拿到新数据时才重建列表 | 界面状态随时在变。每次都重建的话，按下和抬起之间按钮被换掉，玩家那一下就白点了 |
 | 红点只表示「有通行证奖励可以领」，子页签和顶栏的商城页签上各一个 | 红点是方便，不是催促。新商品、余额都不亮红点 |
-| 试穿入口只在有视频可播时出现；正在试穿的写「试穿中」，不显示剩余时间 | 方案 §1 不要倒计时 |
+| 试穿入口只在有视频可播时出现；正在试穿的写「试穿中」，不显示剩余时间。房间主题和名片没有试穿 | 方案 §1 不要倒计时。主题和名片是静止的图，大图里已经看全了 |
 | 糖币商城不列出灵石商品和通行证奖励 | 第 9 节。商业服没开时照旧全部列出 |
 | 「经典显示」放在设置里，一直可见 | 别人的皮肤来自游戏服，和商业服开没开无关 |
 
@@ -277,8 +297,8 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 
 | 字段 | 内容 | 为空表示 |
 |---|---|---|
-| `CommerceCatalog` | `Items[]{Sku, ItemId, Price}`、`TopUps[]{ProductId, AmountCents, Spirit}`、`PassVolumes[]{Volume, Sku, Price, Free[10], Premium[10]}`、`PaymentProviders`、`AdsEnabled`；`AllItemIds()` 是货架和通行证的全部物品 | 商业服没连上：隐藏灵石商城和通行证 |
-| `CommerceMe` | `Balance`、`Items[]{ItemId, Delivered}`、`PremiumVolumes`、`GiftsLeftThisWeek`、`AdsLeftThisWeek`、`TryOns[]{ItemId, ExpiresAtUnix}` | 同上 |
+| `CommerceCatalog` | `Items[]{Sku, ItemId, Price}`、`Series[]{Sku, Name, ItemIds}`、`SeriesPercent`、`TopUps[]{ProductId, AmountCents, Spirit}`、`PassVolumes[]{Volume, Sku, Price, Free[10], Premium[10]}`、`PaymentProviders`、`AdsEnabled`；`AllItemIds()` 是货架和通行证的全部物品；`MissingOf(series, has, …)` 算一个系列还差哪几件、多少钱 | 商业服没连上：隐藏灵石商城和通行证 |
+| `CommerceMe` | `Balance`、`Items[]{ItemId, Delivered}`、`PremiumVolumes`、`GiftsReceived[]{Id, FromUin, FromName, ItemId, SentAtUnix}`、`GiftsLeftThisWeek`、`AdsLeftThisWeek`、`TryOns[]{ItemId, ExpiresAtUnix}` | 同上 |
 | `CommercePass` | `Points`、`Volumes[]{Volume, Progress(0..120), TiersReached, Premium, ClaimedFree, ClaimedPremium, Claimable}` | 同上 |
 
 发动作（`QqtangGameApp`）：
@@ -287,7 +307,7 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 |---|---|
 | `RequestCommerceRefresh()` | 打开商城或通行证页时调用。登录时没连上商业服的话，它会重新找一次 |
 | `RequestTopUp(productId)` | 充值。本地用 `dev` 支付，直接到账。入口只在 `CanTopUp` 为真时显示 |
-| `RequestCommercePurchase(sku, price, recipientUin = 0)` | 买外观或典藏轨；`price` 传玩家看到的价格（5.12）；`recipientUin` 非 0 是赠礼 |
+| `RequestCommercePurchase(sku, price, recipientUin = 0)` | 买外观、系列或典藏轨；`price` 传玩家看到的价格（5.12，系列见 5.14）；`recipientUin` 非 0 是赠礼，只能送单件外观 |
 | `RequestPassClaim(volume)` | 一键领取。红点只在 `Claimable > 0` 时亮 |
 | `RequestAdTryOn(itemId)` | 看视频换试穿。入口只在 `CanShowRewardedAd` 为真时显示 |
 | `ClassicDisplay` / `SetClassicDisplay(bool)` | 「经典显示」开关，下一局生效 |
@@ -321,7 +341,7 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 | 外观 | 物品类目 | 画法 | 美术文件（`ArtCache/daoist/skins/`） |
 |---|---|---|---|
 | 泡泡皮肤 | `bomb` | 按泡泡的主人换贴图 | `bubble_<ID>_f0..f2.png` |
-| 爆炸水柱 | 跟随泡泡皮肤 | 按水柱的主人换贴图 | `flame_<ID>_f0..f8.png`，9 张要么全给要么全不给 |
+| 爆炸水柱 | 跟随泡泡皮肤 | 按水柱的主人换贴图 | `flame_<ID>_f0..f8.png`，9 张要么全给要么全不给。1189 和 1445 已有 |
 | 脚印 | `footprint` | 每走 16 像素在脚下留一个，0.7 秒淡出 | `footprint_<ID>.png` |
 | 残影 | `huanying` | 每走 16 像素留一个，0.32 秒淡出 | `phantom_<ID>.png` |
 | 入场特效 | `enter` | 开局时在出生点播一次，1.2 秒 | `entrance_<ID>.png` |
@@ -334,7 +354,19 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 - **永远在地面层**：脚印、残影、入场特效的排序值固定在 -2000 附近。地面图块都在 -2400 以下，所有参与前后遮挡的东西（泡泡、水柱、方块、玩家）都在 0 以上。所以它们画在地面之上、其余一切之下，不可能盖住泡泡或水柱。
 - **躲在草丛里不留痕迹**：玩家站在可藏身的图块下时不产生脚印和残影，否则会暴露位置。被困住时也不产生。
 - **入场特效 1.2 秒**，开局本来就有 3 秒的准备阶段，不延长开局，不挡操作。
+- **配套水柱只换颜色**：导出时每帧的尺寸和透明度都从默认水柱原样拷贝，所以爆炸范围看起来和默认一样。
 - **只读不写**：这些代码只读取「已经算好的显示位置」，不写回任何模拟状态。没有改 `Core/Battle`、`Core/Network`、`Core/Protocol`，没有改插值和时序。全部用对象池和共享材质，没有新建 `Material`。
+
+**房间主题和名片**不在战场上，画在房间界面里（`RoomPanelView`）：
+
+| 外观 | 槽位 | 画法 | 美术文件（`ArtCache/daoist/skins/`） |
+|---|---|---|---|
+| 房间主题 | `background` | 房主穿着的那件，铺在座位区后面，全房间都看得到。房主没穿就是原来的版式 | `background_<ID>.png` |
+| 名片 | `namecard` | 各人穿着的那件，铺在自己的座位卡底下 | `namecard_<ID>.png` |
+
+- 自己的读本地背包，别人的读进房时的成员快照，和战场外观一样。所以在房间外换好再进房，别人才看得到新的。
+- 它们跟着玩家走，不跟着角色走，原因见 [MONETIZATION_PLAN.md](MONETIZATION_PLAN.md) 第 12 节。
+- 不受「经典显示」影响：那个开关只管对局里的画面。
 
 ## 9. 这次查出来并且已经修掉的问题
 
@@ -374,8 +406,10 @@ Unity 会为新文件和 `Core/Commerce` 目录生成 `.meta`，第一次打开�
 | 重试之间没有等待 | `Core` 里不能用 Unity 的等待，也不能用 `Task.Delay`。最多 3 次，之后提示玩家稍后再试 |
 | 改过的客户端仍然能用糖币买到灵石商品 | 我们的客户端已经不列出它们，但游戏服照样接受这样的购买请求。要彻底堵上，得在上线前把这些商品从游戏服的商城表里拿掉（改数据文件，不改 `server/` 代码），见第 11 节 |
 | 一次要领的通行证奖励放不下时，一件都不领 | 比「领一半、剩一半」好解释。奖励不会过期 |
-| 赠礼要手填对方的 UIN，没有好友选择器 | 先把功能做通。UIN 在好友列表和顶栏上都看得到 |
-| 收礼的人没有「谁送了你什么」的提示 | 物品会直接出现在背包里，但 `/v1/me` 不带赠送人。要做的话加一个字段和一条提示 |
+| 系列不能整套送人 | 5.14 |
+| 收到的礼物只列最近 20 件；因退款被收回的礼物会从列表里消失 | 够看「谁送了我什么」，又不会越拉越长 |
+| 系列里的东西退款时不收回 | 和其他买给自己的东西一样（5.7） |
+| 泡泡皮肤等战场外观按角色穿，换个角色就看不到了 | 原版的装备规则：一件东西只能穿在一个角色上。要改成跟着玩家走得先定规则，这次没动 |
 | 货架上没有「穿上」按钮，买完要去背包穿 | 背包本来就能穿，不做第二个入口 |
 
 ## 11. 上线前还要做的事（都不在这次的代码范围内）
@@ -414,10 +448,10 @@ docker compose -f services/commerce/docker-compose.yml exec postgres createdb -U
 ```
 
 ```powershell
-cd services/commerce; $env:GOTOOLCHAIN = "go1.26.11"; $env:COMMERCE_TEST_DATABASE_URL = "postgres://commerce:commerce@127.0.0.1:5432/commerce_test?sslmode=disable"; go test ./... -count=1
+cd services/commerce; $env:GOTOOLCHAIN = "go1.26.11"; $env:COMMERCE_TEST_DATABASE_URL = "postgres://commerce:commerce@127.0.0.1:5432/commerce_test?sslmode=disable"; go test ./... -count=1 -v
 ```
 
-不设 `COMMERCE_TEST_DATABASE_URL` 时，这 13 个测试会被跳过而不是失败，看输出时注意区分。
+`internal/commerce` 应该是 19 个 `PASS`、没有 `SKIP`。不设 `COMMERCE_TEST_DATABASE_URL` 时，其中 16 个会被跳过而不是失败，看输出时注意区分。
 
 客户端：
 
@@ -425,4 +459,4 @@ cd services/commerce; $env:GOTOOLCHAIN = "go1.26.11"; $env:COMMERCE_TEST_DATABAS
 dotnet run --project client/CoreTests/Qqtang.Core.Tests.csproj -- --unit-only
 ```
 
-冒烟步骤见 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节。
+冒烟步骤见 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 0 节；房间主题、名片、水柱、系列和赠礼的画面验收见第 11 节。

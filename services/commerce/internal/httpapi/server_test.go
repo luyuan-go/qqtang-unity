@@ -29,6 +29,7 @@ func TestRoutesAuthenticationAndErrorMapping(t *testing.T) {
 	}{
 		{"GET", "/healthz", "", "", http.StatusNoContent, ""},
 		{"GET", "/v1/catalog", "", "", http.StatusOK, `"payment_providers":["dev"]`},
+		{"GET", "/v1/catalog", "", "", http.StatusOK, `"series_percent":85`},
 		{"GET", "/v1/me", "", "", http.StatusUnauthorized, `"error":"unauthorized"`},
 		{"GET", "/v1/me", expired, "", http.StatusUnauthorized, `"error":"unauthorized"`},
 		{"POST", "/v1/purchases", "not-a-token", `{}`, http.StatusUnauthorized, `"error":"unauthorized"`},

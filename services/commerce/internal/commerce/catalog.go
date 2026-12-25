@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 
 	"qqtang/commerce/internal/gm"
 	"qqtang/commerce/internal/pass"
@@ -15,6 +16,7 @@ import (
 // editing the file never rewrites what players already paid.
 type Catalog struct {
 	Items       []ItemSKU    `json:"items"`
+	Series      []SeriesSKU  `json:"series"`
 	TopUps      []TopUp      `json:"topups"`
 	PassVolumes []PassVolume `json:"pass_volumes"`
 
@@ -28,6 +30,14 @@ type ItemSKU struct {
 	SKU    string `json:"sku"`
 	ItemID uint16 `json:"item_id"`
 	Price  int64  `json:"price"`
+}
+
+// SeriesSKU sells whatever of a series the player does not have yet, together
+// at SeriesPercent of the shelf prices. Its cosmetics are on the shelf one by one as well.
+type SeriesSKU struct {
+	SKU     string   `json:"sku"`
+	Name    string   `json:"name"`
+	ItemIDs []uint16 `json:"item_ids"`
 }
 
 // TopUp is a real-money product that credits 灵石 (1 灵石 = ¥0.1).
@@ -47,12 +57,32 @@ type PassVolume struct {
 	Premium []uint16 `json:"premium"`
 }
 
-// SKU is one thing a player can buy with 灵石: a cosmetic, or a volume's premium track.
+// SKU is one thing a player can buy with 灵石: a cosmetic, the rest of a series, or a volume's premium track.
 type SKU struct {
 	ID         string
-	Price      int64
+	Price      int64 // 0 for a series: it depends on what the player still lacks
 	ItemID     uint16
 	PassVolume int
+	Series     []ItemSKU
+}
+
+// offer returns the cosmetics the SKU gives a player who may have some of them
+// already, and the price. The client shows the price of a series by the same
+// sum (CommerceCatalog.MissingOf); if the two ever differ, the purchase is refused.
+func (sku SKU) offer(has func(itemID uint16) bool) (items []uint16, price int64) {
+	if sku.Series == nil {
+		if sku.ItemID != 0 && !has(sku.ItemID) {
+			items = []uint16{sku.ItemID}
+		}
+		return items, sku.Price
+	}
+	for _, item := range sku.Series {
+		if !has(item.ItemID) {
+			items = append(items, item.ItemID)
+			price += item.Price
+		}
+	}
+	return items, (price*SeriesPercent + 99) / 100
 }
 
 // Avatar frames are honours for rank and seasons. Selling them would make the honour worthless.
@@ -101,7 +131,7 @@ func (c *Catalog) Validate(gameItems []gm.Item) error {
 		return nil
 	}
 	addSKU := func(sku SKU) error {
-		if sku.ID == "" || sku.Price <= 0 {
+		if sku.ID == "" || sku.Price <= 0 && sku.Series == nil {
 			return fmt.Errorf("sku %q needs an id and a positive price", sku.ID)
 		}
 		if _, duplicate := c.skus[sku.ID]; duplicate {
@@ -119,6 +149,22 @@ func (c *Catalog) Validate(gameItems []gm.Item) error {
 			return err
 		}
 		c.shopItems[item.ItemID] = true
+	}
+	for _, series := range c.Series {
+		var items []ItemSKU
+		for _, itemID := range series.ItemIDs {
+			shelf := slices.IndexFunc(c.Items, func(item ItemSKU) bool { return item.ItemID == itemID })
+			if shelf < 0 || slices.Contains(items, c.Items[shelf]) {
+				return fmt.Errorf("series %q: item %d must be on the shelf, and in the series once", series.SKU, itemID)
+			}
+			items = append(items, c.Items[shelf])
+		}
+		if series.Name == "" || len(items) < 2 {
+			return fmt.Errorf("series %q needs a name and at least two items", series.SKU)
+		}
+		if err := addSKU(SKU{ID: series.SKU, Series: items}); err != nil {
+			return err
+		}
 	}
 	for i, volume := range c.PassVolumes {
 		if volume.Volume != i+1 {

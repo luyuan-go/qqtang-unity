@@ -43,6 +43,14 @@ namespace Qqtang.Core.Commerce
         public long Price; // 灵石
     }
 
+    /// <summary>A series: buying it gives whatever of it the player still lacks, for less than one by one. It cannot be a gift.</summary>
+    public sealed class CommerceSeries
+    {
+        public string Sku;
+        public string Name;
+        public List<ushort> ItemIds = new List<ushort>();
+    }
+
     public sealed class CommerceTopUp
     {
         public string ProductId;
@@ -62,10 +70,25 @@ namespace Qqtang.Core.Commerce
     public sealed class CommerceCatalog
     {
         public List<CommerceItemSku> Items = new List<CommerceItemSku>();
+        public List<CommerceSeries> Series = new List<CommerceSeries>();
+        public int SeriesPercent; // of the shelf prices
         public List<CommerceTopUp> TopUps = new List<CommerceTopUp>();
         public List<CommercePassVolume> PassVolumes = new List<CommercePassVolume>();
         public List<string> PaymentProviders = new List<string>();
         public bool AdsEnabled; // hide the whole rewarded-ad entry when false
+
+        /// <summary>
+        /// What a player still lacks of a series, and what that costs one by one (shelfPrice) and together (price).
+        /// The service does the same sum (SKU.offer in services/commerce) and refuses a purchase at any other price.
+        /// </summary>
+        public List<ushort> MissingOf(CommerceSeries series, Predicate<ushort> has, out long shelfPrice, out long price)
+        {
+            List<ushort> missing = series.ItemIds.FindAll(itemId => !has(itemId));
+            shelfPrice = 0;
+            foreach (ushort itemId in missing) shelfPrice += Items.Find(sku => sku.ItemId == itemId).Price;
+            price = (shelfPrice * SeriesPercent + 99) / 100;
+            return missing;
+        }
 
         /// <summary>Every item sold for 灵石 or given by the pass. The sugar-coin shop leaves these out: it would sell them for next to nothing.</summary>
         public HashSet<uint> AllItemIds()
@@ -94,11 +117,22 @@ namespace Qqtang.Core.Commerce
         public long ExpiresAtUnix;
     }
 
+    /// <summary>A cosmetic another player bought for this one.</summary>
+    public struct CommerceGift
+    {
+        public long Id; // later gifts have higher ones
+        public uint FromUin;
+        public string FromName; // the sender's nickname at the time
+        public ushort ItemId;
+        public long SentAtUnix;
+    }
+
     public sealed class CommerceMe
     {
         public long Balance; // 灵石; negative after a refund of 灵石 already spent
         public List<CommerceOwnedItem> Items = new List<CommerceOwnedItem>();
         public List<int> PremiumVolumes = new List<int>();
+        public List<CommerceGift> GiftsReceived = new List<CommerceGift>(); // the latest ones, newest first
         public int GiftsLeftThisWeek;
         public int AdsLeftThisWeek;
         public List<CommerceTryOn> TryOns = new List<CommerceTryOn>();
@@ -191,9 +225,15 @@ namespace Qqtang.Core.Commerce
         public async Task<CommerceCatalog> GetCatalogAsync()
         {
             var o = await Send("GET", "/v1/catalog", null);
-            var catalog = new CommerceCatalog { AdsEnabled = Bool(o, "ads_enabled") };
+            var catalog = new CommerceCatalog { AdsEnabled = Bool(o, "ads_enabled"), SeriesPercent = (int)Long(o, "series_percent") };
             foreach (var x in Objects(o, "items"))
                 catalog.Items.Add(new CommerceItemSku { Sku = Str(x, "sku"), ItemId = (ushort)Long(x, "item_id"), Price = Long(x, "price") });
+            foreach (var x in Objects(o, "series"))
+            {
+                var series = new CommerceSeries { Sku = Str(x, "sku"), Name = Str(x, "name") };
+                foreach (long item in Numbers(x, "item_ids")) series.ItemIds.Add((ushort)item);
+                catalog.Series.Add(series);
+            }
             foreach (var x in Objects(o, "topups"))
                 catalog.TopUps.Add(new CommerceTopUp { ProductId = Str(x, "product_id"), AmountCents = Long(x, "amount_cents"), Spirit = Long(x, "spirit") });
             foreach (var x in Objects(o, "pass_volumes"))
@@ -219,6 +259,12 @@ namespace Qqtang.Core.Commerce
             foreach (var x in Objects(o, "items"))
                 me.Items.Add(new CommerceOwnedItem { ItemId = (ushort)Long(x, "item_id"), Delivered = Bool(x, "delivered") });
             foreach (long volume in Numbers(o, "premium_volumes")) me.PremiumVolumes.Add((int)volume);
+            foreach (var x in Objects(o, "gifts_received"))
+                me.GiftsReceived.Add(new CommerceGift
+                {
+                    Id = Long(x, "id"), FromUin = (uint)Long(x, "from_uin"), FromName = Str(x, "from_name"),
+                    ItemId = (ushort)Long(x, "item_id"), SentAtUnix = Long(x, "sent_at"),
+                });
             foreach (var x in Objects(o, "try_ons")) me.TryOns.Add(ParseTryOn(x));
             return me;
         }
@@ -240,7 +286,7 @@ namespace Qqtang.Core.Commerce
             ParseOrder(await Send("POST", "/v1/dev/orders/" + Uri.EscapeDataString(orderId) + "/pay", "{}"));
 
         /// <summary>
-        /// Buys a cosmetic or a premium pass track with 灵石; a non-zero recipientUin makes it a gift.
+        /// Buys a cosmetic, the rest of a series or a premium pass track with 灵石; a non-zero recipientUin makes a cosmetic a gift.
         /// requestId is the idempotency key: make one per player action (see <see cref="NewRequestId"/>). If the
         /// answer is lost, the same key is sent again, so the player pays once however many attempts it takes.
         /// price is the one the player was shown; if it has changed since, the service charges nothing and answers

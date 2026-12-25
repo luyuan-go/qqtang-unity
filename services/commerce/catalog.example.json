@@ -1,7 +1,12 @@
 {
   "items": [
     { "sku": "bubble-1189", "item_id": 1189, "price": 120 },
-    { "sku": "bubble-1445", "item_id": 1445, "price": 120 }
+    { "sku": "bubble-1445", "item_id": 1445, "price": 120 },
+    { "sku": "theme-2435", "item_id": 2435, "price": 180 },
+    { "sku": "theme-4606", "item_id": 4606, "price": 180 }
+  ],
+  "series": [
+    { "sku": "series-spring-festival", "name": "新春系列", "item_ids": [1189, 1445, 2435] }
   ],
   "topups": [
     { "product_id": "spirit-60", "amount_cents": 600, "spirit": 60 },

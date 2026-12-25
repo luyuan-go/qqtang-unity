@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Qqtang.Core.Commerce;
 using Qqtang.Core.State;
 using UnityEngine;
@@ -45,7 +47,8 @@ namespace Qqtang.UnityClient.UI
         private readonly RectTransform _buyCard;
         private readonly Text _buyTitle;
         private readonly Text _buyText;
-        private readonly InputField _recipientInput;
+        private readonly RectTransform _friendList;
+        private readonly RectTransform _friendRows;
         private readonly Text _buyHint;
         private readonly Button _buyConfirm;
         private readonly Text _buyConfirmLabel;
@@ -53,6 +56,14 @@ namespace Qqtang.UnityClient.UI
         private long _buyPrice;
         private bool _buyIsGift;
         private bool _buyIsShort;
+        private uint _recipient; // the friend a gift goes to, 0 until one is picked
+        private string _shownFriends;
+
+        private readonly RectTransform _previewModal;
+        private readonly Text _previewTitle;
+        private readonly Image _previewArt;
+        private readonly Image _previewFlame; // the matching explosion of a bubble skin
+        private readonly Text _previewText;
 
         private bool _onShopTab;
         private Page _page = Page.SugarShop;
@@ -73,10 +84,22 @@ namespace Qqtang.UnityClient.UI
             _sugarTab = UiFactory.CreateTabButton(_strip, "糖币商城", null, () => SelectPage(Page.SugarShop), 118f);
             _shelfTab = UiFactory.CreateTabButton(_strip, "灵石商城", null, () => SelectPage(Page.Shelf), 118f);
             _passTab = UiFactory.CreateTabButton(_strip, "通行证", null, () => SelectPage(Page.Pass), 118f);
+            foreach (var tab in new[] { _sugarTab, _shelfTab, _passTab }) UiFactory.SetLayout(tab.gameObject, flexW: 0f);
             _passTabLabel = _passTab.GetComponentInChildren<Text>(true);
             UiFactory.SetLayout(UiFactory.CreateEmpty(_strip, "Spacer").gameObject, flexW: 1f);
-            _balanceText = UiFactory.CreateText(_strip, "", 14, UiFactory.AccentGold, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(_balanceText.gameObject, prefW: 160f, prefH: 34f);
+            Sprite spiritIcon = _ctx.Art?.GetUiIconSprite("ui/icons/spirit_stone");
+            if (spiritIcon != null)
+            {
+                var sGo = new GameObject("SpiritStoneIcon", typeof(RectTransform), typeof(Image));
+                sGo.transform.SetParent(_strip, false);
+                var sImg = sGo.GetComponent<Image>();
+                sImg.sprite = spiritIcon;
+                sImg.preserveAspect = true;
+                sImg.raycastTarget = false;
+                UiFactory.SetLayout(sGo, prefW: 22f, prefH: 22f);
+            }
+            _balanceText = UiFactory.CreateText(_strip, "", 14, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
+            UiFactory.SetLayout(_balanceText.gameObject, prefW: 136f, prefH: 34f);
             _topUpButton = UiFactory.CreateButton(_strip, "充值", OpenTopUpModal, fontSize: 13, width: 72f).gameObject;
 
             _shelfRoot = CreatePage(contentArea, "SpiritShelf", "灵石商城 · 只卖外观，不影响输赢", out _shelfNote, out _shelfContent);
@@ -92,9 +115,8 @@ namespace Qqtang.UnityClient.UI
             _buyModal = CreateModal(modalParent, "BuyModal", "", out _buyCard, out _buyTitle);
             _buyText = UiFactory.CreateText(_buyCard, "", 14, UiFactory.TextLight, TextAnchor.MiddleCenter);
             UiFactory.SetLayout(_buyText.gameObject, prefH: 62f, flexH: 1f);
-            _recipientInput = UiFactory.CreateInputField(_buyCard, "对方的 UIN");
-            _recipientInput.contentType = InputField.ContentType.IntegerNumber;
-            _recipientInput.characterLimit = 10; // a UIN is a 32-bit number
+            _friendList = UiFactory.CreateScrollView(_buyCard, "Friends", out _friendRows, spacing: 4f);
+            UiFactory.SetLayout(_friendList.gameObject, prefH: 188f);
             _buyHint = UiFactory.CreateText(_buyCard, "", 12, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
             UiFactory.SetLayout(_buyHint.gameObject, prefH: 18f);
             var buyButtons = UiFactory.CreateEmpty(_buyCard, "Buttons");
@@ -104,6 +126,18 @@ namespace Qqtang.UnityClient.UI
             _buyConfirm = UiFactory.CreateButton(buyButtons, "确认", ConfirmBuy, UiFactory.AccentVermilion, width: 140f);
             _buyConfirmLabel = _buyConfirm.GetComponentInChildren<Text>(true);
 
+            _previewModal = CreateModal(modalParent, "PreviewModal", "", out RectTransform previewCard, out _previewTitle);
+            previewCard.sizeDelta = new Vector2(720f, 580f);
+            var pictures = UiFactory.CreateEmpty(previewCard, "Pictures");
+            UiFactory.AddHLayout(pictures.gameObject, 12f, 0, 0, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(pictures.gameObject, flexH: 1f);
+            _previewArt = AddPicture(pictures, null, 0f, () => _previewModal.gameObject.SetActive(false));
+            _previewFlame = AddPicture(pictures, null, 0f, () => _previewModal.gameObject.SetActive(false));
+            foreach (var picture in new[] { _previewArt, _previewFlame }) UiFactory.SetLayout(picture.gameObject, flexW: 1f, flexH: 1f);
+            _previewText = UiFactory.CreateText(previewCard, "", 14, UiFactory.TextLight, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(_previewText.gameObject, prefH: 24f);
+            UiFactory.CreateButton(previewCard, "关闭", () => _previewModal.gameObject.SetActive(false), UiFactory.AccentMuted);
+
             SetActiveView(MainTab.Lobby);
         }
 
@@ -112,13 +146,16 @@ namespace Qqtang.UnityClient.UI
             _onShopTab = tab == MainTab.Shop;
             _buyModal.gameObject.SetActive(false);
             _topUpModal.gameObject.SetActive(false);
+            _previewModal.gameObject.SetActive(false);
             if (_onShopTab) _ctx.App.RequestCommerceRefresh();
             ShowPage();
         }
 
         public void RefreshAllVisible()
         {
-            if (_onShopTab) ShowPage();
+            if (!_onShopTab) return;
+            ShowPage();
+            if (_buyModal.gameObject.activeSelf && _buyIsGift) ShowFriends(); // names and who is online come in one by one
         }
 
         /// <summary>A dot for a tab label while a pass reward waits to be claimed. Nothing else in the shop ever lights one.</summary>
@@ -166,59 +203,108 @@ namespace Qqtang.UnityClient.UI
         private void RebuildShelf()
         {
             CommerceMe me = _ctx.Store.CommerceMe;
-            _shelfNote.text = $"本周还能送 {me.GiftsLeftThisWeek} 次礼物";
+            _shelfNote.text = $"点图片看大图 · 本周还能送 {me.GiftsLeftThisWeek} 次礼物";
             UiFactory.ClearChildren(_shelfContent);
+            var cards = UiFactory.CreateEmpty(_shelfContent, "Cards").gameObject.AddComponent<GridLayoutGroup>();
+            cards.cellSize = new Vector2(284f, 300f);
+            cards.spacing = new Vector2(12f, 12f);
+            cards.childAlignment = TextAnchor.UpperCenter;
+            foreach (var series in _ctx.Store.CommerceCatalog.Series) AddSeriesCard(cards.transform, series);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             foreach (var sku in _ctx.Store.CommerceCatalog.Items)
             {
                 ushort itemId = sku.ItemId;
-                string goods = $"{_ctx.Catalogs.GetItemName(itemId)} · {KindLabel(itemId)}";
+                string name = _ctx.Catalogs.GetItemName(itemId);
+                string goods = $"{name} · {KindLabel(itemId)}";
                 bool held = _ctx.Store.Inventory.Exists(i => i.ItemId == itemId && i.Quantity > 0);
                 bool delivering = !held && me.Items.Exists(i => i.ItemId == itemId);
 
-                var row = UiFactory.CreatePanel(_shelfContent, "Sku_" + sku.Sku, UiFactory.BgSlateLight);
-                UiFactory.SetLayout(row.gameObject, prefH: 56f);
-                UiFactory.AddHLayout(row.gameObject, 8f, 12, 6);
-                AddIcon(row, BattleArt(itemId), 42f);
-                AddText(row, goods, 14, UiFactory.TextLight, TextAnchor.MiddleLeft);
-                AddText(row, $"{sku.Price} 灵石", 14, UiFactory.AccentGold, TextAnchor.MiddleRight, 90f);
+                var card = UiFactory.CreateSpringSeatCard(cards.transform, "Sku_" + sku.Sku);
+                UiFactory.AddVLayout(card.gameObject, 3f, 16, 14);
+                UiFactory.SetLayout(AddPicture(card, ItemArt(itemId), 0f, () => OpenPreview(itemId)).gameObject, flexH: 1f);
+                AddText(card, name, 16, UiFactory.AccentGold, TextAnchor.MiddleCenter);
+                AddText(card, $"{KindLabel(itemId)}    {sku.Price} 灵石", 14, UiFactory.TextLight, TextAnchor.MiddleCenter);
 
-                if (!held && !delivering)
+                // A room theme or a name card is a still picture, and the preview shows all of it: only what moves in battle is worth trying on.
+                bool inBattle = !IsRoomItem(itemId);
+                if (inBattle && !held && !delivering)
                 {
                     if (me.TryOns.Exists(t => t.ItemId == itemId && t.ExpiresAtUnix > now))
-                        AddText(row, "试穿中", 13, UiFactory.AccentCeladon, TextAnchor.MiddleCenter, 132f);
+                        AddText(card, "试穿中", 13, UiFactory.AccentCeladon, TextAnchor.MiddleCenter);
                     else if (_ctx.App.CanShowRewardedAd)
-                        UiFactory.CreateButton(row, "看视频试穿 1 小时", () => _ctx.App.RequestAdTryOn(itemId), UiFactory.AccentMuted, fontSize: 12, width: 132f);
+                        UiFactory.CreateButton(card, "看视频试穿 1 小时", () => _ctx.App.RequestAdTryOn(itemId), UiFactory.AccentMuted, fontSize: 12, height: 30f);
                 }
 
+                var row = UiFactory.CreateEmpty(card, "Buttons");
+                UiFactory.AddHLayout(row.gameObject, 10f, 0, 0, TextAnchor.MiddleCenter);
+                UiFactory.SetLayout(row.gameObject, prefH: 34f);
                 bool canGift = me.GiftsLeftThisWeek > 0;
                 var gift = UiFactory.CreateButton(row, "赠送", () => OpenBuyModal(sku.Sku, goods, sku.Price, gift: true),
-                    canGift ? UiFactory.AccentCeladon : UiFactory.AccentMuted, fontSize: 13, width: 68f);
+                    canGift ? UiFactory.AccentCeladon : UiFactory.AccentMuted, fontSize: 13, width: 108f);
                 gift.interactable = canGift;
 
                 if (held || delivering)
-                    AddText(row, held ? "已拥有" : "发放中", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter, 84f);
+                    AddText(row, held ? "已拥有" : "发放中", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter, 108f);
                 else
-                    UiFactory.CreateButton(row, "购买", () => OpenBuyModal(sku.Sku, goods, sku.Price, gift: false), UiFactory.AccentVermilion, fontSize: 13, width: 84f);
+                    UiFactory.CreateButton(row, "购买", () => OpenBuyModal(sku.Sku, goods, sku.Price, gift: false), UiFactory.AccentVermilion, fontSize: 13, width: 108f);
+            }
+
+            if (me.GiftsReceived.Count > 0) AddText(_shelfContent, "收到的礼物", 15, UiFactory.AccentGold, TextAnchor.MiddleLeft);
+            foreach (var gift in me.GiftsReceived)
+            {
+                var row = UiFactory.CreatePanel(_shelfContent, "Gift_" + gift.Id, UiFactory.BgSlateLight);
+                UiFactory.SetLayout(row.gameObject, prefH: 38f);
+                UiFactory.AddHLayout(row.gameObject, 8f, 12, 4);
+                UiFactory.SetLayout(AddPicture(row, ItemArt(gift.ItemId), 28f, () => OpenPreview(gift.ItemId)).gameObject, prefW: 40f);
+                AddText(row, $"{gift.FromName} 送的「{_ctx.Catalogs.GetItemName(gift.ItemId)}」", 13, UiFactory.TextLight, TextAnchor.MiddleLeft);
+                string day = DateTimeOffset.FromUnixTimeSeconds(gift.SentAtUnix).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                AddText(row, day, 12, UiFactory.TextSubtle, TextAnchor.MiddleRight, 90f);
             }
         }
 
-        // What the item really looks like in battle; its inventory icon when it has no battle art yet.
-        private Sprite BattleArt(ushort itemId)
+        private void AddSeriesCard(Transform cards, CommerceSeries series)
         {
-            string slot = _ctx.Catalogs.GetEquipmentSlot(itemId);
-            Sprite art = slot == "bubble" ? _ctx.Art.GetBubbleSprite(itemId) : _ctx.Art.GetCosmeticSprite(slot, itemId);
-            return art != null ? art : _ctx.Art.GetItemIconSprite(itemId);
+            var s = _ctx.Store;
+            List<ushort> missing = s.CommerceCatalog.MissingOf(series,
+                itemId => s.Inventory.Exists(i => i.ItemId == itemId && i.Quantity > 0) || s.CommerceMe.Items.Exists(i => i.ItemId == itemId),
+                out long shelfPrice, out long price);
+            bool none = missing.Count == series.ItemIds.Count;
+
+            var card = UiFactory.CreateSpringSeatCard(cards, "Series_" + series.Sku);
+            UiFactory.AddVLayout(card.gameObject, 3f, 16, 14);
+            var pictures = UiFactory.CreateEmpty(card, "Pictures");
+            UiFactory.AddHLayout(pictures.gameObject, 6f, 0, 0, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(pictures.gameObject, flexH: 1f);
+            foreach (ushort itemId in series.ItemIds)
+                UiFactory.SetLayout(AddPicture(pictures, ItemArt(itemId), 0f, () => OpenPreview(itemId)).gameObject, flexW: 1f, flexH: 1f);
+            AddText(card, $"{series.Name} · {series.ItemIds.Count} 件", 16, UiFactory.AccentGold, TextAnchor.MiddleCenter);
+            if (missing.Count == 0)
+            {
+                AddText(card, "已集齐", 14, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+                return;
+            }
+            AddText(card, $"{(none ? "一起买" : $"还差 {missing.Count} 件")}  {price} 灵石（单买 {shelfPrice}）", 14, UiFactory.TextLight, TextAnchor.MiddleCenter);
+            var row = UiFactory.CreateEmpty(card, "Buttons");
+            UiFactory.AddHLayout(row.gameObject, 10f, 0, 0, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(row.gameObject, prefH: 34f);
+            string goods = $"{series.Name} · {string.Join("、", missing.Select(itemId => _ctx.Catalogs.GetItemName(itemId)))}";
+            UiFactory.CreateButton(row, none ? "买全套" : "补齐", () => OpenBuyModal(series.Sku, goods, price, gift: false), UiFactory.AccentVermilion, fontSize: 13, width: 108f);
         }
+
+        private Sprite ItemArt(ushort itemId) => _ctx.Art.GetItemLookSprite(_ctx.Catalogs.GetEquipmentSlot(itemId), itemId);
+
+        private bool IsRoomItem(ushort itemId) => _ctx.Catalogs.GetEquipmentSlot(itemId) is "background" or "namecard";
 
         private string KindLabel(ushort itemId)
         {
             switch (_ctx.Catalogs.GetEquipmentSlot(itemId))
             {
-                case "bubble": return "泡泡皮肤";
+                case "bubble": return _ctx.Art.HasOwnFlame(itemId) ? "泡泡+同款水柱" : "泡泡皮肤";
                 case "phantom": return "残影";
                 case "footprint": return "脚印";
                 case "entrance": return "入场特效";
+                case "background": return "房间主题";
+                case "namecard": return "名片";
                 default: return "外观";
             }
         }
@@ -279,7 +365,21 @@ namespace Qqtang.UnityClient.UI
                 AddText(cell, $"{track} · 无", 13, UiFactory.TextSubtle, TextAnchor.MiddleLeft);
                 return;
             }
-            AddIcon(cell, _ctx.Art.GetItemIconSprite(itemId), 28f);
+            UiFactory.SetLayout(AddPicture(cell, ItemArt(itemId), 28f, () => OpenPreview(itemId)).gameObject, prefW: 40f); // a name card is wider than tall
+            if (!unlocked)
+            {
+                Sprite lockSp = _ctx.Art?.GetUiIconSprite("ui/icons/pass_lock");
+                if (lockSp != null)
+                {
+                    var lGo = new GameObject("LockIcon", typeof(RectTransform), typeof(Image));
+                    lGo.transform.SetParent(cell, false);
+                    var lImg = lGo.GetComponent<Image>();
+                    lImg.sprite = lockSp;
+                    lImg.preserveAspect = true;
+                    lImg.raycastTarget = false;
+                    UiFactory.SetLayout(lGo, prefW: 16f, prefH: 16f);
+                }
+            }
             AddText(cell, $"{track} · {_ctx.Catalogs.GetItemName(itemId)}", 13, UiFactory.TextLight, TextAnchor.MiddleLeft);
             bool claimable = reached && unlocked && !claimed;
             string status = claimed ? "已领取" : claimable ? "可领取" : reached ? "解锁后可领" : string.Empty;
@@ -287,6 +387,19 @@ namespace Qqtang.UnityClient.UI
         }
 
         // --- Dialogs ---
+
+        private void OpenPreview(ushort itemId)
+        {
+            _previewTitle.text = $"{_ctx.Catalogs.GetItemName(itemId)} · {KindLabel(itemId)}";
+            _previewArt.sprite = ItemArt(itemId);
+            bool flame = _ctx.Catalogs.GetEquipmentSlot(itemId) == "bubble" && _ctx.Art.HasOwnFlame(itemId);
+            _previewFlame.gameObject.SetActive(flame);
+            if (flame) _previewFlame.sprite = _ctx.Art.GetAnimatedFlameSprite(itemId, 3);
+            string seen = !IsRoomItem(itemId) ? "对局里所有人都看得到"
+                : KindLabel(itemId) == "名片" ? "铺在你的座位卡上，全房间都看得到" : "你当房主时，全房间都看得到";
+            _previewText.text = $"{seen} · 到背包里装备后生效";
+            _previewModal.gameObject.SetActive(true);
+        }
 
         private void OpenBuyModal(string sku, string goods, long price, bool gift)
         {
@@ -299,15 +412,37 @@ namespace Qqtang.UnityClient.UI
             _buyTitle.text = gift ? "送给朋友" : "确认购买";
             string after = _buyIsShort ? $"还差 {price - me.Balance}" : $"买后剩 {me.Balance - price}";
             _buyText.text = $"{goods}\n{price} 灵石（余额 {me.Balance}，{after}）\n一次买断，永不过期";
-            _recipientInput.text = string.Empty;
-            _recipientInput.gameObject.SetActive(gift);
+            _friendList.gameObject.SetActive(gift);
             _buyHint.text = $"本周还能送 {me.GiftsLeftThisWeek} 次，送出后不能撤回";
-            _buyHint.color = UiFactory.TextSubtle;
             _buyHint.gameObject.SetActive(gift);
-            _buyConfirm.interactable = !_buyIsShort || _ctx.App.CanTopUp;
+            _buyConfirm.interactable = _buyIsShort ? _ctx.App.CanTopUp : !gift;
+            _recipient = 0;
+            _shownFriends = null;
+            if (gift) ShowFriends();
             _buyConfirmLabel.text = !_buyIsShort ? (gift ? "确认赠送" : "确认购买") : _ctx.App.CanTopUp ? "去充值" : "灵石不足";
-            _buyCard.sizeDelta = new Vector2(460f, gift ? 318f : 244f);
+            _buyCard.sizeDelta = new Vector2(460f, gift ? 470f : 244f);
             _buyModal.gameObject.SetActive(true);
+        }
+
+        // The friends a gift can go to, those online first. Tapping one picks them.
+        private void ShowFriends()
+        {
+            var details = _ctx.Store.FriendDetails;
+            var friends = _ctx.Store.FriendUins.Select(uin => (uin, info: details.TryGetValue(uin, out var info) ? info : null))
+                .OrderBy(f => f.info != null && f.info.Online ? 0 : 1)
+                .Select(f => (f.uin, label: f.info == null ? $"好友 {f.uin}" : $"{(f.info.Online ? "● 在线" : "○ 离线")}  {f.info.Nickname} ({f.uin})")).ToList();
+            string shown = _recipient + "\n" + string.Join("\n", friends.Select(f => f.label));
+            if (shown == _shownFriends) return; // rebuilding rows that are the same could swallow a tap
+            _shownFriends = shown;
+            UiFactory.ClearChildren(_friendRows);
+            if (friends.Count == 0) AddText(_friendRows, "还没有好友。先到「社交」里加好友，再来送礼物", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+            foreach (var (uin, label) in friends)
+                UiFactory.CreateButton(_friendRows, label, () =>
+                {
+                    _recipient = uin;
+                    if (!_buyIsShort) _buyConfirm.interactable = true;
+                    ShowFriends();
+                }, uin == _recipient ? UiFactory.AccentCeladon : UiFactory.AccentMuted, fontSize: 13, height: 34f);
         }
 
         private void ConfirmBuy()
@@ -318,15 +453,9 @@ namespace Qqtang.UnityClient.UI
                 OpenTopUpModal();
                 return;
             }
-            uint recipient = 0;
-            if (_buyIsGift && (!uint.TryParse(_recipientInput.text, out recipient) || recipient == 0 || recipient == _ctx.Store.Uin))
-            {
-                _buyHint.text = "请输入对方的 UIN（数字，不能是自己）";
-                _buyHint.color = UiFactory.AccentDanger;
-                return;
-            }
+            if (_buyIsGift && _recipient == 0) return; // without a recipient the service would take it as bought for oneself
             _buyModal.gameObject.SetActive(false); // closed before anything is sent, so a double tap cannot buy twice
-            _ctx.App.RequestCommercePurchase(_buySku, _buyPrice, recipient);
+            _ctx.App.RequestCommercePurchase(_buySku, _buyPrice, _recipient);
         }
 
         private void OpenTopUpModal()
@@ -358,7 +487,7 @@ namespace Qqtang.UnityClient.UI
             UiFactory.SetLayout(header.gameObject, prefH: 30f);
             AddText(header, title, 16, UiFactory.AccentGold, TextAnchor.MiddleLeft);
             note = AddText(header, "", 13, UiFactory.TextSubtle, TextAnchor.MiddleRight, 320f);
-            var scroll = UiFactory.CreateScrollView(root, "Scroll", out content, spacing: 5f);
+            var scroll = UiFactory.CreateScrollView(root, "Scroll", out content, Color.clear, spacing: 5f);
             UiFactory.SetLayout(scroll.gameObject, flexW: 1f, flexH: 1f);
             return root;
         }
@@ -382,15 +511,17 @@ namespace Qqtang.UnityClient.UI
             return text;
         }
 
-        private static void AddIcon(Transform parent, Sprite sprite, float size)
+        // A picture that does something when tapped. Size 0 leaves its size to the layout around it.
+        private static Image AddPicture(Transform parent, Sprite sprite, float size, Action onClick)
         {
-            var go = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+            var go = new GameObject("Picture", typeof(RectTransform), typeof(Image), typeof(Button));
             go.transform.SetParent(parent, false);
             var image = go.GetComponent<Image>();
             image.sprite = sprite;
             image.preserveAspect = true;
-            image.raycastTarget = false;
+            go.GetComponent<Button>().onClick.AddListener(() => onClick());
             UiFactory.SetLayout(go, prefW: size, prefH: size);
+            return image;
         }
     }
 }

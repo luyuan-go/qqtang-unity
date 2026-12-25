@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"qqtang/commerce/internal/gm"
@@ -27,9 +28,9 @@ type Purchase struct {
 	Balance      int64  `json:"balance"` // the payer's balance afterwards
 }
 
-// Purchase spends 灵石 on a cosmetic or a premium pass track, for the payer
-// or, for cosmetics, as a gift. A retried request (same request_id) returns
-// the first result and charges nothing more.
+// Purchase spends 灵石 on a cosmetic, the rest of a series or a premium pass
+// track, for the payer or, for a cosmetic, as a gift. A retried request (same
+// request_id) returns the first result and charges nothing more.
 func (s *Service) Purchase(ctx context.Context, uin uint32, request PurchaseRequest) (Purchase, error) {
 	if request.RequestID == "" || len(request.RequestID) > 64 {
 		return Purchase{}, fail(ErrInvalid, "request_id must be 1 to 64 characters")
@@ -43,32 +44,33 @@ func (s *Service) Purchase(ctx context.Context, uin uint32, request PurchaseRequ
 	if !ok {
 		return Purchase{}, fail(ErrNotFound, "no sku %q", request.SKU)
 	}
-	if request.Price != sku.Price {
-		return Purchase{}, fail(ErrPriceChanged, "%s costs %d, not %d", sku.ID, sku.Price, request.Price)
-	}
 	recipient := request.RecipientUIN
 	if recipient == 0 {
 		recipient = uin
 	}
 	gift := recipient != uin
 	if gift && sku.ItemID == 0 {
-		return Purchase{}, fail(ErrInvalid, "pass tracks cannot be gifted")
+		// What a series costs depends on what the recipient has, and that is not the payer's to know.
+		return Purchase{}, fail(ErrInvalid, "only single cosmetics can be gifted")
 	}
-	if sku.ItemID != 0 {
-		// The game may already hold the item (a GM grant, say). Never sell it twice.
-		account, err := s.game.Account(ctx, recipient)
+	var account gm.Account // the recipient's game account; a pass track does not depend on it
+	if sku.PassVolume == 0 {
+		var err error
+		account, err = s.game.Account(ctx, recipient)
 		if errors.Is(err, gm.ErrNotFound) {
 			return Purchase{}, fail(ErrNotFound, "player %d does not exist", recipient)
 		}
 		if err != nil {
 			return Purchase{}, err
 		}
-		if account.Owns(sku.ItemID) {
-			return Purchase{}, fail(ErrAlreadyOwned, "player %d already has item %d", recipient, sku.ItemID)
+	}
+	senderName := ""
+	if gift {
+		payer, err := s.game.Account(ctx, uin)
+		if err != nil {
+			return Purchase{}, err
 		}
-		if !account.HasRoomFor(sku.ItemID) {
-			return Purchase{}, fail(ErrInventoryFull, "player %d already holds %d kinds of item", recipient, gm.MaxItemKinds)
-		}
+		senderName = payer.Profile.Nickname
 	}
 
 	var result Purchase
@@ -84,6 +86,22 @@ func (s *Service) Purchase(ctx context.Context, uin uint32, request PurchaseRequ
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		owned, err := ownedItems(ctx, tx, recipient)
+		if err != nil {
+			return err
+		}
+		// The game may hold an item this service never sold (a GM grant, say), and this service one it has not delivered yet. Never sell either again.
+		items, price := sku.offer(func(itemID uint16) bool {
+			return account.Owns(itemID) || slices.ContainsFunc(owned, func(item OwnedItem) bool { return item.ItemID == itemID })
+		})
+		switch {
+		case len(items) == 0 && sku.PassVolume == 0:
+			return fail(ErrAlreadyOwned, "player %d already has %s", recipient, sku.ID)
+		case request.Price != price:
+			return fail(ErrPriceChanged, "%s costs %d, not %d", sku.ID, price, request.Price)
+		case !account.HasRoomFor(items...):
+			return fail(ErrInventoryFull, "player %d has no room for %d more kinds of item (at most %d)", recipient, len(items), gm.MaxItemKinds)
+		}
 		if gift {
 			if err := s.checkGiftAllowed(ctx, tx, uin); err != nil {
 				return err
@@ -92,38 +110,44 @@ func (s *Service) Purchase(ctx context.Context, uin uint32, request PurchaseRequ
 				return err
 			}
 		}
-		if balance < sku.Price {
-			return fail(ErrInsufficientFunds, "balance %d is below price %d", balance, sku.Price)
+		if balance < price {
+			return fail(ErrInsufficientFunds, "balance %d is below price %d", balance, price)
 		}
 		var id int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO purchases (uin, request_id, sku, price, recipient_uin, item_id, pass_volume)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-			uin, request.RequestID, sku.ID, sku.Price, recipient, sku.ItemID, sku.PassVolume).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(ctx, `INSERT INTO purchases (uin, request_id, sku, price, recipient_uin, item_id, pass_volume, sender_name)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+			uin, request.RequestID, sku.ID, price, recipient, sku.ItemID, sku.PassVolume, senderName).Scan(&id); err != nil {
 			return err
 		}
-		granted, err := grantGoods(ctx, tx, sku, recipient, id)
+		granted, err := grantGoods(ctx, tx, items, sku.PassVolume, recipient, id)
 		if err != nil {
 			return err
 		}
 		if !granted {
 			return fail(ErrAlreadyOwned, "player %d already has %s", recipient, sku.ID)
 		}
-		if balance, err = addBalance(ctx, tx, uin, -sku.Price, "purchase", strconv.FormatInt(id, 10)); err != nil {
+		if balance, err = addBalance(ctx, tx, uin, -price, "purchase", strconv.FormatInt(id, 10)); err != nil {
 			return err
 		}
-		result = Purchase{ID: id, SKU: sku.ID, Price: sku.Price, RecipientUIN: recipient, ItemID: sku.ItemID, PassVolume: sku.PassVolume, Balance: balance}
+		result = Purchase{ID: id, SKU: sku.ID, Price: price, RecipientUIN: recipient, ItemID: sku.ItemID, PassVolume: sku.PassVolume, Balance: balance}
 		return nil
 	})
 	return result, err
 }
 
-// grantGoods hands over what a SKU sells. It returns false if the recipient already has it.
-func grantGoods(ctx context.Context, tx *sql.Tx, sku SKU, recipient uint32, purchaseID int64) (bool, error) {
-	if sku.ItemID != 0 {
-		return grantEntitlement(ctx, tx, recipient, sku.ItemID, fmt.Sprintf("purchase:%d", purchaseID))
+// grantGoods hands over what was bought: cosmetics, or a premium track if passVolume is set.
+// It returns false if the recipient has any of it by now: a gift can arrive at the same moment.
+func grantGoods(ctx context.Context, tx *sql.Tx, items []uint16, passVolume int, recipient uint32, purchaseID int64) (bool, error) {
+	for _, itemID := range items {
+		if granted, err := grantEntitlement(ctx, tx, recipient, itemID, fmt.Sprintf("purchase:%d", purchaseID)); err != nil || !granted {
+			return false, err
+		}
+	}
+	if passVolume == 0 {
+		return true, nil
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO pass_premium (uin, volume, purchase_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-		recipient, sku.PassVolume, purchaseID)
+		recipient, passVolume, purchaseID)
 	if err != nil {
 		return false, err
 	}

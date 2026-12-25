@@ -141,6 +141,18 @@ namespace Qqtang.UnityClient
             int file = Array.IndexOf(args, "-replay") + 1, from = Array.IndexOf(args, "-replay-from") + 1;
             if (file > 0 && file < args.Length)
                 StartRoundReplay(args[file], from > 0 && from < args.Length && uint.TryParse(args[from], out uint seconds) ? seconds * 1000 : 0);
+            int soloIdx = Array.IndexOf(args, "-solo-map") + 1;
+            ushort previewMapId = 0;
+            if (soloIdx > 0 && soloIdx < args.Length)
+                ushort.TryParse(args[soloIdx], out previewMapId);
+            if (previewMapId == 0)
+            {
+                foreach (string a in args)
+                    if (a != null && a.StartsWith("soloMap=", StringComparison.OrdinalIgnoreCase))
+                        ushort.TryParse(a.Substring(8), out previewMapId);
+            }
+            if (previewMapId > 0)
+                StartOfflineSoloMatch(1, 3, OfflinePracticeMode.Classic, previewMapId);
 #endif
         }
 
@@ -1919,8 +1931,8 @@ namespace Qqtang.UnityClient
         }
 
         /// <summary>
-        /// Buys a CommerceCatalog SKU with 灵石: a cosmetic or a pass volume's premium track. price is the one the
-        /// player was shown and agreed to. A non-zero recipientUin gifts a cosmetic.
+        /// Buys a CommerceCatalog SKU with 灵石: a cosmetic, the rest of a series or a pass volume's premium track.
+        /// price is the one the player was shown and agreed to. A non-zero recipientUin gifts a cosmetic.
         /// </summary>
         public async void RequestCommercePurchase(string sku, long price, uint recipientUin = 0)
         {
@@ -1939,7 +1951,8 @@ namespace Qqtang.UnityClient
                     await StartCommerceAsync(); // show the new price, so the player can decide again
                     throw;
                 }
-                string done = recipientUin != 0 ? $"已赠送给 {recipientUin}" : bought.ItemId != 0 ? "购买成功，到账后在背包里穿上" : "典藏轨已解锁";
+                string done = recipientUin != 0 ? $"已送给 {(_store.FriendDetails.TryGetValue(recipientUin, out var friend) ? friend.Nickname : recipientUin.ToString())}"
+                    : bought.PassVolume != 0 ? "典藏轨已解锁" : "购买成功，到账后在背包里穿上";
                 ShowToast($"{done}！剩余灵石 {bought.Balance}");
                 await RefreshUntilDeliveredAsync();
             });
@@ -1981,7 +1994,21 @@ namespace Qqtang.UnityClient
         private async Task RefreshCommerceAsync()
         {
             _store.ApplyCommerceMe(await _commerce.GetMeAsync());
+            AnnounceGifts();
             _store.ApplyCommercePass(await _commerce.GetPassAsync());
+        }
+
+        // Says once per device who sent the player something. The list on the 灵石商城 page keeps it.
+        private void AnnounceGifts()
+        {
+            var gifts = _store.CommerceMe.GiftsReceived;
+            string key = "qqt_gift_seen_" + _store.Uin;
+            long.TryParse(PlayerPrefs.GetString(key), out long seen);
+            int fresh = gifts.FindAll(gift => gift.Id > seen).Count;
+            if (fresh == 0) return;
+            ShowToast($"{gifts[0].FromName} 送了你「{_catalogs.GetItemName(gifts[0].ItemId)}」{(fresh > 1 ? $"，一共收到 {fresh} 件礼物" : "")}");
+            PlayerPrefs.SetString(key, gifts[0].Id.ToString());
+            PlayerPrefs.Save();
         }
 
         // A bought or claimed item reaches the game inventory a second or two later. ApplyCommerceMe then adds
