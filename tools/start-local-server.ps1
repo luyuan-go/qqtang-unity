@@ -62,7 +62,6 @@ $cfg = @"
   ],
   "adventure_rules_path": "$(& $esc (Join-Path $serverDir 'configs\adventure-rules.json'))",
   "role_rules_path": "$(& $esc (Join-Path $serverDir 'configs\role-rules.json'))",
-  "equipment_seeds_path": "$(& $esc (Join-Path $serverDir 'configs\starter-loadouts.json'))",
   "combine_recipes_path": "$(& $esc (Join-Path $serverDir 'data\qqt_combine_recipes.json'))",
   "break_egg_rewards_path": "$(& $esc (Join-Path $serverDir 'configs\break-egg-rewards.json'))",
   "forge_rules_path": "$(& $esc (Join-Path $serverDir 'data\qqt_forge_rules.json'))",

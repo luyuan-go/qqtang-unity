@@ -699,7 +699,7 @@ func (server *Server) bookJudgedFact(round *judgedRound, vote judgedVote) {
 	}
 	session := vote.session
 	id, local, remote := session.connectionID, session.localAddress, session.remoteAddress
-	outcome := newTCPDispatchOutcome(vote.config, vote.packet)
+	var outcome tcpDispatchOutcome
 	err := runRoomActor(server, round.roomID, "judged-fact", func() error {
 		session.mu.Lock()
 		defer session.mu.Unlock()
@@ -728,7 +728,7 @@ func (server *Server) bookJudgedFact(round *judgedRound, vote judgedVote) {
 	// result, up to ten seconds in which players still pick up a Boss's treasure.
 	server.runBackground(func() {
 		server.deliverTCPSequence(tcpSequenceDelivery{
-			connection: session.connection, config: vote.config, session: session, connectionID: id,
+			connection: session.connection, session: session, connectionID: id,
 			local: local, remote: remote, request: vote.packet,
 			response: outcome.response, result: outcome.result, followUp: outcome.followUp, followUpResult: outcome.followUpResult,
 			startFollowUp: outcome.startFollowUp, startFollowUpResult: outcome.startFollowUpResult, startFollowUpDelay: outcome.startFollowUpDelay,

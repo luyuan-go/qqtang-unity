@@ -176,38 +176,6 @@ func (runtime *Runtime) EngineSnapshot() *Engine {
 	return runtime.engine.Clone()
 }
 
-// ReconcileHumanMovement applies an authenticated original-client absolute
-// movement sample. This boundary is available only for human participants;
-// virtual policies must continue to advance exclusively through Step.
-func (runtime *Runtime) ReconcileHumanMovement(playerID uint16, position Position) error {
-	if runtime == nil || runtime.engine == nil {
-		return fmt.Errorf("battle runtime is nil")
-	}
-	index := runtime.engine.actorIndex(playerID)
-	if index < 0 || runtime.engine.actors[index].Source != ParticipantHuman {
-		return fmt.Errorf("battle runtime movement player %d is not human", playerID)
-	}
-	return runtime.engine.ApplyVerifiedMovementCheckpoint(playerID, position)
-}
-
-// ReconcileHumanMovementState additionally preserves the actor's last native
-// facing direction. Absolute position remains authoritative; the direction is
-// used only by observation/capability rules whose original client state is
-// orientation-dependent (for example transformed asymmetric movement).
-func (runtime *Runtime) ReconcileHumanMovementState(playerID uint16, position Position, direction Direction) error {
-	if _, _, ok := direction.delta(); !ok {
-		return fmt.Errorf("battle runtime movement player %d has invalid direction %d", playerID, direction)
-	}
-	if err := runtime.ReconcileHumanMovement(playerID, position); err != nil {
-		return err
-	}
-	if direction != DirectionNone {
-		index := runtime.engine.actorIndex(playerID)
-		runtime.engine.actors[index].Facing = direction
-	}
-	return nil
-}
-
 // AcceptHumanBombPlacement installs an authenticated original-client bomb in
 // the shared engine. The event has already been produced and delivered by the
 // human client, so live projection must never echo the returned event.
@@ -462,7 +430,11 @@ func (runtime *Runtime) stepWithTrace(humanActions []Action, concurrentPolicies 
 	}
 	evaluations := make([]runtimePolicyEvaluation, 0, len(runtime.virtualPlayerIDs))
 	for _, playerID := range runtime.virtualPlayerIDs {
-		if _, suspended := runtime.suspendedVirtual[playerID]; suspended {
+		idx := runtime.engine.actorIndex(playerID)
+		if idx < 0 {
+			return RuntimeStepResult{}, fmt.Errorf("missing virtual player %d", playerID)
+		}
+		if _, suspended := runtime.suspendedVirtual[playerID]; suspended || runtime.engine.actors[idx].State == ActorEliminated {
 			actions = append(actions, Action{PlayerID: playerID, Move: DirectionNone})
 			continue
 		}
@@ -616,7 +588,12 @@ func (runtime *Runtime) unsafeVirtualBombPlacers(actions []Action, candidateInde
 }
 
 func (runtime *Runtime) virtualActorSurvivesJointPlan(actions []Action, playerID uint16) bool {
-	clone := runtime.engine.Clone()
+	// The live placement guard must not consult future drops or unrevealed
+	// wall contents that were unavailable to the actor making this decision.
+	clone, err := runtime.engine.PolicySnapshot(playerID)
+	if err != nil {
+		return false
+	}
 	clone.rules.NativeOutcomeAuthority = false
 	remaining := saturatingAdd(clone.rules.BombFuseMS, clone.rules.FlameDurationMS)
 	first := true
