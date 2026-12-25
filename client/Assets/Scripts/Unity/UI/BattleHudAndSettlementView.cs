@@ -72,6 +72,14 @@ namespace Qqtang.UnityClient.UI
             HudRoot = UiFactory.CreateEmpty(parent, "BattleHud");
             UiFactory.Stretch(HudRoot);
 
+            // Render Daoist Xuan-paper mountain margin wallpaper strictly behind the 2.5D camera board
+            Sprite arenaBg = _ctx.Art?.GetBattleArenaBgSprite();
+            if (arenaBg != null)
+            {
+                var bgSync = HudRoot.gameObject.AddComponent<BattleBackdropSync>();
+                bgSync.Initialize(arenaBg);
+            }
+
             var hudSafe = UiFactory.CreateEmpty(HudRoot, "HudSafeArea");
             UiFactory.Stretch(hudSafe);
             hudSafe.gameObject.AddComponent<SafeAreaFitter>();
@@ -83,7 +91,7 @@ namespace Qqtang.UnityClient.UI
             topBar.anchorMax = new Vector2(1f, 1f);
             topBar.pivot = new Vector2(0.5f, 1f);
             topBar.sizeDelta = new Vector2(0f, 52f);
-            UiFactory.AddHLayout(topBar.gameObject, 10f, 34, 7);
+            UiFactory.AddHLayout(topBar.gameObject, 10f, 40, 7);
 
             _timerText = UiFactory.CreateText(topBar, "04:00", 22, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.AddTextShadow(_timerText.gameObject, new Color(0f, 0f, 0f, 0.7f));
@@ -129,7 +137,7 @@ namespace Qqtang.UnityClient.UI
             botBar.anchorMax = new Vector2(1f, 0f);
             botBar.pivot = new Vector2(0.5f, 0f);
             botBar.sizeDelta = new Vector2(0f, 56f);
-            UiFactory.AddHLayout(botBar.gameObject, 5f, 32, 7);
+            UiFactory.AddHLayout(botBar.gameObject, 5f, 40, 7);
 
             _localStatsText = UiFactory.CreateText(botBar, "泡:2 威:2 速:4", 12, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
             UiFactory.SetLayout(_localStatsText.gameObject, prefW: 205f, prefH: 36f);
@@ -730,6 +738,71 @@ namespace Qqtang.UnityClient.UI
                 case 13: return "坦克";
                 default: return "竞技";
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps a ScreenSpaceCamera backdrop canvas active behind the 2.5D BattleArena3DView board (z=+10)
+    /// whenever the battle HUD is visible, replacing the plain dark camera clear color with Daoist margin art.
+    /// </summary>
+    internal sealed class BattleBackdropSync : MonoBehaviour
+    {
+        private Canvas _canvas;
+        private GameObject _backdropGo;
+
+        public void Initialize(Sprite bgSprite)
+        {
+            if (bgSprite == null) return;
+            _backdropGo = new GameObject("BattleArenaBackdropCanvas", typeof(Canvas), typeof(CanvasScaler));
+            _canvas = _backdropGo.GetComponent<Canvas>();
+            _canvas.renderMode = RenderMode.ScreenSpaceCamera;
+            _canvas.worldCamera = Camera.main;
+            _canvas.planeDistance = 20f;
+            _canvas.sortingOrder = -10000;
+
+            var scaler = _backdropGo.GetComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1536f, 1024f);
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
+
+            var imgGo = new GameObject("BgImage", typeof(RectTransform), typeof(Image));
+            imgGo.transform.SetParent(_backdropGo.transform, false);
+            var rt = imgGo.GetComponent<RectTransform>();
+            UiFactory.Stretch(rt);
+            var img = imgGo.GetComponent<Image>();
+            img.sprite = bgSprite;
+            img.preserveAspect = false;
+            img.color = Color.white;
+            img.raycastTarget = false;
+
+            _backdropGo.SetActive(gameObject.activeInHierarchy);
+        }
+
+        private void OnEnable()
+        {
+            if (_backdropGo == null) return;
+            if (_canvas != null && _canvas.worldCamera == null)
+                _canvas.worldCamera = Camera.main;
+            _backdropGo.SetActive(true);
+        }
+
+        private void LateUpdate()
+        {
+            if (_canvas != null && _canvas.worldCamera == null)
+            {
+                var cam = Camera.main;
+                if (cam != null) _canvas.worldCamera = cam;
+            }
+        }
+
+        private void OnDisable()
+        {
+            if (_backdropGo != null) _backdropGo.SetActive(false);
+        }
+
+        private void OnDestroy()
+        {
+            if (_backdropGo != null) Destroy(_backdropGo);
         }
     }
 }

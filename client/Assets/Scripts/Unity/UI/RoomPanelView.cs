@@ -33,12 +33,20 @@ namespace Qqtang.UnityClient.UI
         private readonly Text _cardsStatusText;
         private int _lastRoomChatRevision = -1;
 
+        // Room theme: the room owner's worn background, shown to everyone behind the seat cards
+        private readonly RectTransform _theme;
+        private readonly Image _themeArt;
+        private readonly Text _themeCaption;
+        private readonly LayoutElement _seatsLayout;
+        private readonly LayoutElement _controlsLayout;
+
         private sealed class SeatSlotView
         {
             public byte SeatId;
             public RectTransform Card;
             public Image CardBg;
             public Outline CardOutline;
+            public Image NameCard;
             public GameObject OccupiedGroup;
             public Text TeamTag;
             public Text StateText;
@@ -121,7 +129,7 @@ namespace Qqtang.UnityClient.UI
 
             // 8 Seats Grid (4 cols x 2 rows)
             var seatsWrap = UiFactory.CreatePanel(left, "SeatsWrap", UiFactory.BgSlateCard, UiFactory.BorderSubtle);
-            UiFactory.SetLayout(seatsWrap.gameObject, flexW: 1f, prefH: 300f);
+            _seatsLayout = UiFactory.SetLayout(seatsWrap.gameObject, flexW: 1f, prefH: 300f);
             _seatsGrid = seatsWrap;
             var grid = seatsWrap.gameObject.AddComponent<GridLayoutGroup>();
             grid.cellSize = new Vector2(182f, 132f);
@@ -131,9 +139,30 @@ namespace Qqtang.UnityClient.UI
             grid.constraintCount = 4;
             BuildSeatSlotPool();
 
+            // The theme picture fills the seat area inside its paper edge, cropped to fit. Most of what is cropped
+            // comes off the bottom: the top strip is the part no seat card covers.
+            _theme = UiFactory.CreateEmpty(seatsWrap, "RoomTheme");
+            _theme.SetAsFirstSibling();
+            _theme.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+            _theme.gameObject.AddComponent<RectMask2D>();
+            UiFactory.Stretch(_theme, 8f, 8f, 8f, 8f);
+            var themeGo = new GameObject("Art", typeof(RectTransform), typeof(Image), typeof(AspectRatioFitter));
+            themeGo.transform.SetParent(_theme, false);
+            ((RectTransform)themeGo.transform).pivot = new Vector2(0.5f, 0.93f);
+            _themeArt = themeGo.GetComponent<Image>();
+            _themeArt.raycastTarget = false;
+            var themeTag = UiFactory.CreatePanel(_theme, "Caption", UiFactory.BgHudDark);
+            themeTag.anchorMin = themeTag.anchorMax = themeTag.pivot = new Vector2(0f, 1f);
+            themeTag.anchoredPosition = new Vector2(8f, -8f);
+            UiFactory.AddHLayout(themeTag.gameObject, 0f, 10, 3);
+            var tagFit = themeTag.gameObject.AddComponent<ContentSizeFitter>();
+            tagFit.horizontalFit = tagFit.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            _themeCaption = UiFactory.CreateText(themeTag, "", 12, UiFactory.TextOnDark);
+            _theme.gameObject.SetActive(false);
+
             // Team + Special Cards bar
             var controlsCard = UiFactory.CreatePanel(left, "ControlsCard", UiFactory.BgSlateCard, UiFactory.BorderSubtle);
-            UiFactory.SetLayout(controlsCard.gameObject, flexW: 1f, flexH: 1f);
+            _controlsLayout = UiFactory.SetLayout(controlsCard.gameObject, flexW: 1f, flexH: 1f);
             UiFactory.AddVLayout(controlsCard.gameObject, 8f, 12, 10);
 
             var teamRow = UiFactory.CreateEmpty(controlsCard, "TeamRow");
@@ -305,7 +334,7 @@ namespace Qqtang.UnityClient.UI
                 if (primImg != null)
                 {
                     Sprite sp = _ctx.Art?.GetPrimarySpringButtonSprite();
-                    if (sp != null) { primImg.sprite = sp; primImg.pixelsPerUnitMultiplier = 4.4f; primImg.color = Color.white; }
+                    if (sp != null) { primImg.sprite = sp; primImg.pixelsPerUnitMultiplier = 1.8f; primImg.color = Color.white; }
                     else primImg.color = new Color(1.00f, 0.74f, 0.62f, 1f);
                 }
             }
@@ -316,11 +345,13 @@ namespace Qqtang.UnityClient.UI
                 _primaryActionLabel.text = ready ? "取消准备" : "准备就绪";
                 if (primImg != null)
                 {
-                    Sprite jade = _ctx.Art?.GetSlicedUiSprite("ui/primary_normal", new Vector4(100f, 30f, 100f, 30f));
-                    if (jade != null) { primImg.sprite = jade; primImg.pixelsPerUnitMultiplier = 2.6f; }
+                    Sprite jade = _ctx.Art?.GetSlicedUiSprite("ui/primary_normal", new Vector4(24f, 18f, 24f, 18f));
+                    if (jade != null) { primImg.sprite = jade; primImg.pixelsPerUnitMultiplier = 1.8f; }
                     primImg.color = ready ? new Color(0.76f, 0.78f, 0.74f, 1f) : Color.white;
                 }
             }
+
+            bool themed = RefreshTheme();
 
             // 8 Fixed Pooled Seat Cards (ZERO destroy/recreate thrashing on Refresh)
             for (byte seat = 1; seat <= 8; seat++)
@@ -334,7 +365,8 @@ namespace Qqtang.UnityClient.UI
                 if (slot.CardBg != null && slot.CardBg.sprite == null)
                     slot.CardBg.color = member != null ? UiFactory.BgSlateLight : new Color(0.90f, 0.86f, 0.77f, 0.78f);
                 else if (slot.CardBg != null)
-                    slot.CardBg.color = member != null ? (isSelf ? new Color(1.00f, 0.98f, 0.88f, 1f) : Color.white) : new Color(0.92f, 0.89f, 0.82f, 0.80f);
+                    slot.CardBg.color = member != null ? (isSelf ? new Color(1.00f, 0.98f, 0.88f, 1f) : Color.white)
+                        : themed ? new Color(1f, 1f, 1f, 0.55f) : new Color(0.92f, 0.89f, 0.82f, 0.80f);
                 if (slot.CardOutline != null)
                     slot.CardOutline.effectColor = isSelf ? UiFactory.AccentGold : UiFactory.BorderSubtle;
 
@@ -342,6 +374,7 @@ namespace Qqtang.UnityClient.UI
                 {
                     slot.OccupiedGroup.SetActive(true);
                     slot.EmptyText.gameObject.SetActive(false);
+                    ShowArt(slot.NameCard, WornArt(member, "namecard", out _));
 
                     slot.TeamTag.text = $"队{member.TeamId}";
                     slot.TeamTag.color = UiFactory.TeamBadgeColor(member.TeamId);
@@ -375,10 +408,11 @@ namespace Qqtang.UnityClient.UI
                 {
                     slot.OccupiedGroup.SetActive(false);
                     slot.EmptyText.gameObject.SetActive(true);
+                    ShowArt(slot.NameCard, null);
 
                     bool locked = status == EnterRoomSeatStatus.Locked;
                     slot.EmptyText.text = locked ? $"座位 {seat}\n[已锁定]" : $"座位 {seat}\n[空位]";
-                    slot.EmptyText.color = locked ? UiFactory.AccentVermilion : UiFactory.TextSubtle;
+                    slot.EmptyText.color = locked ? UiFactory.AccentVermilion : themed ? UiFactory.TextLight : UiFactory.TextSubtle;
 
                     slot.ActionButton.gameObject.SetActive(isOwner);
                     if (isOwner)
@@ -407,6 +441,47 @@ namespace Qqtang.UnityClient.UI
             }
         }
 
+        /// <summary>
+        /// Puts the room owner's theme behind the seats, for everyone in the room. The seat area then takes the height
+        /// the controls below leave unused, as a strip above the cards; without a theme the layout is the plain one.
+        /// </summary>
+        private bool RefreshTheme()
+        {
+            var owner = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.RoomOwnerId);
+            Sprite art = WornArt(owner, "background", out ushort itemId);
+            bool themed = art != null;
+            _theme.gameObject.SetActive(themed);
+            _seatsLayout.flexibleHeight = themed ? 1f : 0f;
+            _controlsLayout.flexibleHeight = themed ? 0f : 1f;
+            _seatsGrid.GetComponent<GridLayoutGroup>().childAlignment = themed ? TextAnchor.LowerCenter : TextAnchor.UpperLeft;
+            if (!themed) return false;
+            _themeArt.sprite = art;
+            var fitter = _themeArt.GetComponent<AspectRatioFitter>();
+            fitter.aspectRatio = art.rect.width / art.rect.height;
+            fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+            _themeCaption.text = $"房间主题「{_ctx.Catalogs.GetItemName(itemId)}」 · 房主 {owner.Nickname}";
+            return true;
+        }
+
+        /// <summary>
+        /// The art of what a member wears in a waiting-room slot; null when they wear nothing there or it has no art of
+        /// ours. The local player is read from the live inventory, everyone else from the snapshot the server sent.
+        /// </summary>
+        private Sprite WornArt(RoomMemberData member, string slot, out ushort itemId)
+        {
+            itemId = 0;
+            if (member == null) return null;
+            var items = member.PlayerId == _ctx.Store.PlayerId ? _ctx.Store.Inventory : member.Items;
+            itemId = _ctx.Catalogs.WornRoomItem(items, member.GameInfo != null ? member.GameInfo.RoleId : (byte)1, slot);
+            return itemId != 0 ? _ctx.Art.GetCosmeticSprite(slot, itemId) : null;
+        }
+
+        private static void ShowArt(Image image, Sprite art)
+        {
+            image.sprite = art;
+            image.gameObject.SetActive(art != null);
+        }
+
         private void BuildSeatSlotPool()
         {
             UiFactory.ClearChildren(_seatsGrid);
@@ -414,6 +489,14 @@ namespace Qqtang.UnityClient.UI
             {
                 var card = UiFactory.CreateSpringSeatCard(_seatsGrid, $"Seat_{seat}");
                 UiFactory.AddVLayout(card.gameObject, 3f, 12, 9);
+
+                // Name card: fills the paper inside the seat frame, under everything else on the card
+                var ncGo = new GameObject("NameCard", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+                ncGo.transform.SetParent(card, false);
+                ncGo.GetComponent<LayoutElement>().ignoreLayout = true;
+                ncGo.GetComponent<Image>().raycastTarget = false;
+                UiFactory.Stretch((RectTransform)ncGo.transform, 7f, 7f, 7f, 7f);
+                ncGo.SetActive(false);
 
                 var occupied = UiFactory.CreateEmpty(card, "Occupied");
                 UiFactory.SetLayout(occupied.gameObject, flexW: 1f, flexH: 1f);
@@ -453,6 +536,7 @@ namespace Qqtang.UnityClient.UI
                     Card = card,
                     CardBg = card.GetComponent<Image>(),
                     CardOutline = card.GetComponent<Outline>(),
+                    NameCard = ncGo.GetComponent<Image>(),
                     OccupiedGroup = occupied.gameObject,
                     TeamTag = teamTag,
                     StateText = stTxt,

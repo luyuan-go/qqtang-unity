@@ -37,7 +37,9 @@ namespace Qqtang.UnityClient
         private Sprite _softShadowSprite;
         private Sprite _softRingSprite;
         private Sprite _softGlowSprite;
+        private Sprite _softPetalSprite;
         private Sprite _whiteSquareSprite;
+        private readonly Dictionary<string, Sprite[]> _groundSlabs = new Dictionary<string, Sprite[]>();
 
         public ArtAssetResolver(string cacheRoot = null)
         {
@@ -131,9 +133,10 @@ namespace Qqtang.UnityClient
         public Sprite GetUiIconSprite(string key) => GetOptionalUiSprite(key);
         public Sprite GetLoginBgSprite() => GetOptionalUiSprite("ui/login_bg_spring");
         public Sprite GetLobbyRoomBgSprite() => GetOptionalUiSprite("ui/lobby_room_bg_spring");
+        public Sprite GetBattleArenaBgSprite() => GetOptionalUiSprite("ui/battle_arena_bg_spring");
         public Sprite GetSpringWindowFrameSprite() => GetOptionalUiSprite("ui/window_frame_spring");
-        public Sprite GetHudBarSpringSprite() => GetSlicedUiSprite("ui/hud_bar_spring", new Vector4(190f, 36f, 190f, 36f));
-        public Sprite GetPrimarySpringButtonSprite() => GetSlicedUiSprite("ui/primary_btn_spring", new Vector4(165f, 38f, 165f, 38f));
+        public Sprite GetHudBarSpringSprite() => GetSlicedUiSprite("ui/hud_bar_spring", new Vector4(42f, 14f, 42f, 14f));
+        public Sprite GetPrimarySpringButtonSprite() => GetSlicedUiSprite("ui/primary_btn_spring", new Vector4(26f, 18f, 26f, 18f));
         public Sprite GetSeatCardSpringSprite() => GetSlicedUiSprite("ui/seat_card_spring", new Vector4(108f, 108f, 108f, 108f));
 
         public Sprite GetSlicedUiSprite(string key, Vector4 borderPx)
@@ -288,9 +291,9 @@ namespace Qqtang.UnityClient
         }
 
         /// <summary>
-        /// Art of a battle cosmetic that has no default to match (kind is "phantom", "footprint" or "entrance"):
-        /// ArtCache/daoist/skins/&lt;kind&gt;_&lt;itemId&gt;.png, or null when that item has no art yet and the
-        /// battle view draws its tinted placeholder.
+        /// Art of a cosmetic that has no default to match (kind is its equipment slot: "phantom", "footprint",
+        /// "entrance", "background" or "namecard"): ArtCache/daoist/skins/&lt;kind&gt;_&lt;itemId&gt;.png, or null when
+        /// that item has no art yet. The battle view then draws a tinted placeholder, the waiting room its plain look.
         /// </summary>
         public Sprite GetCosmeticSprite(string kind, ushort itemId)
         {
@@ -302,6 +305,22 @@ namespace Qqtang.UnityClient
             }
             return present ? GetCenteredSprite(key, Color.white) : null;
         }
+
+        /// <summary>
+        /// How an item really looks in the game, for shelves and lists; its inventory icon when it has no art of ours.
+        /// The icons of the original client show other things: 1189 is an ice-blue bubble there, a red lantern here.
+        /// </summary>
+        /// <param name="slot">The item's equipment slot, or null when it has none.</param>
+        public Sprite GetItemLookSprite(string slot, ushort itemId)
+        {
+            Sprite art = slot == null ? null
+                : slot != "bubble" ? GetCosmeticSprite(slot, itemId)
+                : HasCachedAsset($"skins/bubble_{itemId}_f0") ? GetBubbleSprite(itemId) : null;
+            return art != null ? art : GetItemIconSprite(itemId);
+        }
+
+        /// <summary>Whether a bubble skin brings its own explosion.</summary>
+        public bool HasOwnFlame(ushort bubbleItemId) => HasCachedAsset($"skins/flame_{bubbleItemId}_f0");
 
         /// <summary>The explosion of a bubble skin: skins/flame_&lt;skinId&gt;_f0..f8 when the skin brings its own, else the default flame.</summary>
         public Sprite GetAnimatedFlameSprite(uint bubbleStyleId, int frameIndex)
@@ -344,6 +363,13 @@ namespace Qqtang.UnityClient
 
         public Sprite GetRescueLowerSprite() => GetOptionalUiSprite("effects/rescue_lower");
         public Sprite GetRescueUpperSprite() => GetOptionalUiSprite("effects/rescue_upper");
+
+        /// <summary>One of the four wing-beat frames of the crane that brings air drops, or null without art.</summary>
+        public Sprite GetAirDropBirdSprite(int frameIndex)
+        {
+            string key = $"effects/airdrop_bird_f{frameIndex}";
+            return HasCachedAsset(key) ? GetCenteredSprite(key, Color.white) : null;
+        }
 
         // --- Maps, Items, Pickups, Pets, ChatBg ---
 
@@ -488,6 +514,79 @@ namespace Qqtang.UnityClient
             return _softGlowSprite;
         }
 
+        public Sprite GetSoftPetalSprite()
+        {
+            if (_softPetalSprite != null) return _softPetalSprite;
+            const int s = 24;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, false);
+            var px = new Color[s * s];
+            float half = (s - 1) * 0.5f;
+            for (int y = 0; y < s; y++)
+            {
+                for (int x = 0; x < s; x++)
+                {
+                    float dx = (x - half) / (half * 0.72f);
+                    float dy = (y - half) / half;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(1f - d);
+                    a = Mathf.SmoothStep(0f, 1f, a);
+                    px[y * s + x] = new Color(1f, 1f, 1f, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            _softPetalSprite = Sprite.Create(tex, new Rect(0, 0, s, s), new Vector2(0.5f, 0.5f), 24f);
+            return _softPetalSprite;
+        }
+
+        /// <summary>
+        /// Returns one sub-tile from a seamless NxN hand-painted ground slab (e.g. maps/ground_slab_china.png)
+        /// so large courtyards read as continuous sunlit masonry instead of a repeated 1x1 stamp grid.
+        /// Uses a single shared Texture2D (WebGL/MiniGame memory friendly).
+        /// </summary>
+        public Sprite GetGroundSlabSubSprite(string slabKey, int row, int col, int gridSize = 4)
+        {
+            if (gridSize <= 1) return null;
+            string cacheKey = $"{slabKey}#{gridSize}";
+            if (!_groundSlabs.TryGetValue(cacheKey, out Sprite[] tiles))
+            {
+                Texture2D tex = LoadOptionalDaoistTexture($"maps/{slabKey}");
+                if (tex == null)
+                {
+                    _groundSlabs[cacheKey] = null;
+                    return null;
+                }
+                // Wrap Repeat + small UV inset prevents bilinear seam bleeding between sub-tiles
+                tex.wrapMode = TextureWrapMode.Repeat;
+                tiles = new Sprite[gridSize * gridSize];
+                float cellW = tex.width / (float)gridSize;
+                float cellH = tex.height / (float)gridSize;
+                for (int r = 0; r < gridSize; r++)
+                {
+                    for (int c = 0; c < gridSize; c++)
+                    {
+                        // Unity texture Y=0 is bottom; map row 0 to top of slab
+                        float ry = (gridSize - 1 - r) * cellH;
+                        float rx = c * cellW;
+                        tiles[r * gridSize + c] = Sprite.Create(
+                            tex,
+                            new Rect(rx, ry, cellW, cellH),
+                            new Vector2(0.5f, 0.5f),
+                            Mathf.Max(cellW, cellH),
+                            0,
+                            SpriteMeshType.FullRect);
+                    }
+                }
+                _groundSlabs[cacheKey] = tiles;
+            }
+            if (tiles == null) return null;
+            int rr = ((row % gridSize) + gridSize) % gridSize;
+            int cc = ((col % gridSize) + gridSize) % gridSize;
+            return tiles[rr * gridSize + cc];
+        }
+
         public Sprite GetWhiteSquareSprite()
         {
             if (_whiteSquareSprite != null) return _whiteSquareSprite;
@@ -577,13 +676,21 @@ namespace Qqtang.UnityClient
             try
             {
                 byte[] bytes = File.ReadAllBytes(path);
-                var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                // Generate full mipmap chain + Trilinear filtering so 512-1024px HD art downscales razor-sharp
+                // without shimmering or jagged stair-stepping on Steam 1080p/2K/4K and Retina/WebGL displays.
+                var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
                 if (!tex.LoadImage(bytes))
                 {
                     UnityEngine.Object.Destroy(tex);
                     return false;
                 }
-                tex.filterMode = FilterMode.Bilinear;
+                tex.filterMode = FilterMode.Trilinear;
+                tex.mipMapBias = -0.35f;
+#if UNITY_WEBGL
+                tex.anisoLevel = 2;
+#else
+                tex.anisoLevel = 4;
+#endif
                 tex.wrapMode = TextureWrapMode.Clamp;
                 texture = tex;
                 return true;

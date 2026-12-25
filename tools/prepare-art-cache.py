@@ -97,23 +97,23 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "characters/trapped_1": "assets/characters/trapped/v2/moon-shadow.png",
     "characters/trapped_2": "assets/characters/trapped/v2/mountain-guardian.png",
     "characters/trapped_3": "assets/characters/trapped/v2/lotus-healer.png",
-    # Dedicated Daoist portraits for all 16 playable roles (4 starter roles upgraded to Spring Festival v6 Image 2.6 max)
+    # Dedicated Daoist portraits for all 16 playable roles (all 16 unified to Spring Festival v6 Image 2.6 max)
     "portraits/role_1": "assets/ui/spring-festival-v6/portrait_role_1_spring.png",
     "portraits/role_2": "assets/ui/spring-festival-v6/portrait_role_2_spring.png",
     "portraits/role_3": "assets/ui/spring-festival-v6/portrait_role_3_spring.png",
     "portraits/role_4": "assets/ui/spring-festival-v6/portrait_role_4_spring.png",
-    "portraits/role_5": "assets/characters/portraits-candidates/02_fire_talisman_boy-256.png",
-    "portraits/role_6": "assets/characters/portraits-candidates/08_alchemy_prodigy_boy-256.png",
-    "portraits/role_7": "assets/characters/portraits-candidates/01_ice_sword_girl-256.png",
-    "portraits/role_8": "assets/characters/portraits-candidates/05_celestial_musician_girl-256.png",
-    "portraits/role_9": "assets/characters/portraits-candidates/09_bamboo_archer_girl-256.png",
-    "portraits/role_13": "assets/characters/portraits-candidates/20_star_formation_master_girl-256.png",
-    "portraits/role_14": "assets/characters/portraits-candidates/06_thunder_caster_boy-256.png",
-    "portraits/role_18": "assets/characters/portraits-candidates/14_short_hair_snow_summoner_girl-256.png",
-    "portraits/role_19": "assets/characters/portraits-candidates/paper-kite-wanderer-256.png",
-    "portraits/role_20": "assets/characters/portraits-candidates/10_crimson_spear_girl-256.png",
-    "portraits/role_21": "assets/characters/portraits-candidates/15_water_dragon_scholar_boy-256.png",
-    "portraits/role_22": "assets/characters/portraits-candidates/jade-craft-artisan-256.png",
+    "portraits/role_5": "assets/characters/portraits-spring-v6/role_5.png",
+    "portraits/role_6": "assets/characters/portraits-spring-v6/role_6.png",
+    "portraits/role_7": "assets/characters/portraits-spring-v6/role_7.png",
+    "portraits/role_8": "assets/characters/portraits-spring-v6/role_8.png",
+    "portraits/role_9": "assets/characters/portraits-spring-v6/role_9.png",
+    "portraits/role_13": "assets/characters/portraits-spring-v6/role_13.png",
+    "portraits/role_14": "assets/characters/portraits-spring-v6/role_14.png",
+    "portraits/role_18": "assets/characters/portraits-spring-v6/role_18.png",
+    "portraits/role_19": "assets/characters/portraits-spring-v6/role_19.png",
+    "portraits/role_20": "assets/characters/portraits-spring-v6/role_20.png",
+    "portraits/role_21": "assets/characters/portraits-spring-v6/role_21.png",
+    "portraits/role_22": "assets/characters/portraits-spring-v6/role_22.png",
     # All 8 native transformation Daoist avatars (downscaled cleanly to 256px when PIL is available)
     "transforms/avatar_41": "assets/characters/motion-generated/transformations/avatar-41-qingyu-cloud-duck/master.png",
     "transforms/avatar_42": "assets/characters/motion-generated/transformations/avatar-42-ink-horn-fox/master.png",
@@ -158,6 +158,14 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "skins/phantom_1006": "assets/effects/cosmetics/phantom/1006.png",
     "skins/entrance_12": "assets/effects/cosmetics/entrance/12.png",
     "skins/entrance_13": "assets/effects/cosmetics/entrance/13.png",
+    # Waiting-room cosmetics (runtime: ArtAssetResolver.GetCosmeticSprite("background" / "namecard", itemId))
+    "skins/background_2435": "assets/ui/room-themes/2435.png",
+    "skins/background_4606": "assets/ui/room-themes/4606.png",
+    "skins/namecard_12002": "assets/ui/namecards/12002.png",
+    "skins/namecard_12003": "assets/ui/namecards/12003.png",
+    "skins/namecard_12004": "assets/ui/namecards/12004.png",
+    # The matching flames of bubble skins, all 9 frames or none (runtime: ArtAssetResolver.GetAnimatedFlameSprite)
+    **{f"skins/flame_{skin}_f{f}": f"assets/effects/flames/skins/{skin}/{f:02d}.png" for skin in (1189, 1445) for f in range(9)},
     # Full 9-frame Daoist cloud flame10 sequence
     "effects/flame": "assets/effects/flames/flame10/00.png",
     "effects/flame_f0": "assets/effects/flames/flame10/00.png",
@@ -192,9 +200,21 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "effects/rescue_lower": "assets/effects/states/rescue-lower-cloud-arc/00.png",
     "effects/rescue_upper": "assets/effects/states/rescue-upper-cloud-arc/00.png",
     "effects/bun": "assets/runtime/battle-props-20261112/bun.png",
-    # Core needle & temporary props (18 battlefield pickups are also loaded from assets/items/battlefield/art.json)
+    # Air-drop crane, 4-frame wing beat (runtime: ArtAssetResolver.GetAirDropBirdSprite; no bird is drawn without it)
+    **{f"effects/airdrop_bird_f{f}": f"assets/effects/airdrop-bird/{f:02d}.png" for f in range(4)},
+    # Core needle, HUD action items & temporary props (18 battlefield pickups + v2 HUD & drops)
     "pickups/scene_63": "assets/runtime/battle-props-20261112/needle.png",
+    "pickups/scene_41": "assets/items/pickups-v2/scene_41.png",
+    "pickups/scene_42": "assets/items/pickups-v2/scene_42.png",
+    "pickups/scene_43": "assets/items/pickups-v2/scene_43.png",
+    "pickups/scene_44": "assets/items/pickups-v2/scene_44.png",
+    "pickups/scene_46": "assets/items/pickups-v2/scene_46.png",
+    "pickups/scene_64": "assets/items/pickups-v2/scene_64.png",
     "pickups/shield_prop": "assets/runtime/battle-props-20261112/shield.png",
+    "items/item_30098": "assets/items/missing-catalog-v1/item_30098.png",
+    "items/item_30099": "assets/items/missing-catalog-v1/item_30099.png",
+    "pets/pet_100": "assets/pets/daoist-v1/pet_100.png",
+    **{f"chatbg/chat_{i}": f"assets/ui/chatbg-v1/chat_{i}.png" for i in range(10)},
     # Branding & Settlement Crests
     "ui/logo": "assets/ui/spring-festival-v6/logo_spring.png",
     "ui/victory": "assets/ui/results/victory.png",
@@ -206,22 +226,28 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "ui/dialog_frame_spring": "assets/ui/spring-festival-v5/dialog/master-v1.png",
     "ui/login_bg_spring": "assets/ui/spring-festival-v6/login_bg_spring.png",
     "ui/lobby_room_bg_spring": "assets/ui/spring-festival-v6/lobby_room_bg_spring.png",
-    "ui/hud_bar_spring": "assets/ui/spring-festival-v6/hud_bar_spring.png",
-    "ui/primary_btn_spring": "assets/ui/spring-festival-v6/primary_btn_spring.png",
+    "ui/battle_arena_bg_spring": "assets/ui/battle_arena_bg_spring.png",
+    "ui/hud_bar_spring": "assets/ui/controls-v2/hud_bar_spring.png",
+    "ui/primary_btn_spring": "assets/ui/controls-v2/primary_btn_spring.png",
     "ui/seat_card_spring": "assets/ui/spring-festival-v6/seat_card_spring.png",
     "ui/paper_card": "assets/ui/paper-card.png",
     "ui/title_plaque": "assets/ui/title-plaque.png",
-    "ui/primary_normal": "assets/ui/primary-normal.png",
-    "ui/primary_hover": "assets/ui/primary-hover.png",
-    "ui/primary_pressed": "assets/ui/primary-pressed.png",
-    # Daoist UI Controls (9-slice tabs, secondary buttons, inputs, checkboxes, sliders, scrollbars)
-    "ui/controls/tab_normal": "assets/ui/controls/tab-normal.png",
-    "ui/controls/tab_active": "assets/ui/controls/tab-active.png",
-    "ui/controls/secondary_normal": "assets/ui/controls/secondary-normal.png",
-    "ui/controls/secondary_hover": "assets/ui/controls/secondary-hover.png",
-    "ui/controls/input_normal": "assets/ui/controls/input-normal.png",
-    "ui/controls/input_focus": "assets/ui/controls/input-focus.png",
-    "ui/controls/input_disabled": "assets/ui/controls/input-disabled.png",
+    "ui/primary_normal": "assets/ui/controls-v2/primary_normal.png",
+    "ui/primary_hover": "assets/ui/controls-v2/primary_hover.png",
+    "ui/primary_pressed": "assets/ui/controls-v2/primary_pressed.png",
+    # Daoist UI Controls v2 (sleek 9-slice tabs, pill buttons, inputs, checkboxes, sliders, scrollbars)
+    "ui/controls/tab_normal": "assets/ui/controls-v2/tab_normal.png",
+    "ui/controls/tab_active": "assets/ui/controls-v2/tab_active.png",
+    "ui/controls/secondary_normal": "assets/ui/controls-v2/secondary_normal.png",
+    "ui/controls/secondary_hover": "assets/ui/controls-v2/secondary_hover.png",
+    "ui/controls/input_normal": "assets/ui/controls-v2/input_normal.png",
+    "ui/controls/input_focus": "assets/ui/controls-v2/input_focus.png",
+    "ui/controls/input_disabled": "assets/ui/controls-v2/input_disabled.png",
+    "ui/icons/spirit_stone": "assets/ui/controls-v2/spirit_stone.png",
+    "ui/icons/sugar_coin": "assets/ui/controls-v2/sugar_coin.png",
+    "ui/icons/pass_lock": "assets/ui/controls-v2/pass_lock.png",
+    "ui/icons/gift": "assets/ui/controls-v2/gift.png",
+    "ui/arena_corner": "assets/ui/controls-v2/arena_corner.png",
     "ui/controls/checkbox_off": "assets/ui/controls/checkbox-off.png",
     "ui/controls/checkbox_on": "assets/ui/controls/checkbox-on.png",
     "ui/controls/slider_track": "assets/ui/controls/slider-track.png",
@@ -260,7 +286,7 @@ CORE_DAOIST_ASSETS: Dict[str, str] = {
     "ui/touch/right": "assets/ui/touch-icons-20261113/right.png",
     "ui/actions/play": "assets/ui/action-icons-20261112/play.png",
     "ui/actions/pause": "assets/ui/action-icons-20261112/pause.png",
-    "ui/actions/close": "assets/ui/action-icons-20261112/close.png",
+    "ui/actions/close": "assets/ui/controls-v2/close.png",
     "ui/actions/next": "assets/ui/action-icons-20261112/next.png",
 }
 
@@ -617,6 +643,22 @@ def collect_character_motion_jobs(remake_dir: Optional[Path]) -> Tuple[Dict[str,
     if remake_dir is None or not remake_dir.is_dir():
         return jobs, counts
 
+    steam_hd_dir = remake_dir / "assets/characters/steam-hd-v5/exported"
+    unified_dir = remake_dir / "assets/characters/unified-v3/exported"
+    if steam_hd_dir.is_dir() or unified_dir.is_dir():
+        for slot in range(4):
+            for d in ("N", "E", "S", "W"):
+                pngs = sorted(steam_hd_dir.glob(f"run_{slot}_{d}_*.png")) if steam_hd_dir.is_dir() else []
+                if not pngs and unified_dir.is_dir():
+                    pngs = sorted(unified_dir.glob(f"run_{slot}_{d}_*.png"))
+                if not pngs:
+                    continue
+                counts[f"role_{slot}_{d}"] = len(pngs)
+                for idx, png in enumerate(pngs):
+                    jobs[f"characters/run_{slot}_{d}_{idx}"] = png.relative_to(remake_dir).as_posix()
+        if jobs:
+            return jobs, counts
+
     dir_sources: Dict[Tuple[int, str], Path] = {
         (0, "N"): remake_dir / "assets/characters/motion-continuation-20261112/daoist-child-north/frames",
         (0, "E"): remake_dir / "assets/characters/motion-continuation-20261112/daoist-child-east/frames",
@@ -716,6 +758,7 @@ def main() -> int:
     parser.add_argument("--no-audio", action="store_true", help="Skip downloading Daoist WAV audio clips")
     parser.add_argument("--no-icons", action="store_true", help="Skip downloading Daoist item icons")
     parser.add_argument("--skip-remote", action="store_true", help="Skip fetching remote daoist-remake assets")
+    parser.add_argument("--profile", choices=("steam", "webgl"), default="steam", help="Asset resolution tier: 'steam' (full HD) or 'webgl' (compact WeChat/Douyin/WebGL memory budget)")
     args = parser.parse_args()
 
     art_out = repo_root / "client" / "Assets" / "StreamingAssets" / "ArtCache"
@@ -831,6 +874,23 @@ def main() -> int:
 
         if args.remake_dir is not None:
             jobs.update(local_map_replacements(args.remake_dir, wanted))
+            for folder, prefix in (
+                ("assets/characters/unified-v3/exported", "characters"),
+                ("assets/characters/steam-hd-v5/exported", "characters"),
+                ("assets/maps/redesign-v2/exported", "maps"),
+                ("assets/maps/redesign-v2/legacy-mirror", "maps"),
+                ("assets/maps/unified-v3/exported", "maps"),
+                ("assets/maps/steam-hd-v5/exported", "maps"),
+                ("assets/maps/thumbs", "maps"),
+                ("assets/items/pickups-v2", "pickups"),
+                ("assets/items/missing-catalog-v1", "items"),
+                ("assets/pets/daoist-v1", "pets"),
+            ):
+                pdir = args.remake_dir / folder
+                if pdir.is_dir():
+                    for png in pdir.glob("*.png"):
+                        if png.stem.startswith(("role_", "trapped_", "elem_", "ground_slab_", "thumb_", "scene_", "item_", "pet_")):
+                            jobs[f"{prefix}/{png.stem}"] = f"{folder}/{png.name}"
 
         if not args.no_icons:
             icons: Dict[str, str] = {}
@@ -856,6 +916,15 @@ def main() -> int:
             jobs.update(icon_jobs)
 
         def target_max_dim(key: str) -> Optional[int]:
+            if args.profile == "webgl":
+                if key.startswith("characters/"):
+                    return 256
+                if key.startswith("maps/ground_slab_"):
+                    return 512
+                if key.startswith("maps/elem_"):
+                    return 256
+                if key.startswith("ui/"):
+                    return 1024
             if key in DOWNSCALE_EXACT_KEYS:
                 return DOWNSCALE_EXACT_KEYS[key]
             for prefix, lim in DOWNSCALE_PREFIXES.items():

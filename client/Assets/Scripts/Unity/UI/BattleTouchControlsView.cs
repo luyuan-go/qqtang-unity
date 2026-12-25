@@ -193,7 +193,11 @@ namespace Qqtang.UnityClient.UI
             bool show;
             if (_mode == 1) show = true;
             else if (_mode == 2) show = false;
+#if UNITY_STANDALONE
+            else show = false;
+#else
             else show = Application.isMobilePlatform || Input.touchSupported;
+#endif
             Root.gameObject.SetActive(show);
         }
 

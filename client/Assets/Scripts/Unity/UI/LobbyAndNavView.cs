@@ -94,31 +94,42 @@ namespace Qqtang.UnityClient.UI
             topBar.sizeDelta = new Vector2(0f, 64f);
             UiFactory.AddHLayout(topBar.gameObject, 6f, 16, 8);
 
-            var brandPlaque = UiFactory.CreateTitlePlaque(topBar, "灵葫堂", 16, 40f);
-            UiFactory.SetLayout(brandPlaque.gameObject, prefW: 102f, prefH: 40f);
+            var brandPlaque = UiFactory.CreateTitlePlaque(topBar, "灵葫堂", 15, 38f);
+            UiFactory.SetLayout(brandPlaque.gameObject, prefW: 92f, prefH: 38f);
 
-            AddTabButton(topBar, MainTab.Lobby, "大厅", "ui/icons/rooms", 88f);
-            AddTabButton(topBar, MainTab.Inventory, "背包", "ui/semantic/backpack", 88f);
-            AddTabButton(topBar, MainTab.Shop, "商城", "ui/icons/shop", 88f);
-            AddTabButton(topBar, MainTab.ForgeEgg, "锻造", "ui/semantic/forge", 88f);
-            AddTabButton(topBar, MainTab.Pets, "灵宠", "ui/semantic/pet_card", 88f);
-            AddTabButton(topBar, MainTab.Social, "社交", "ui/semantic/friends", 88f);
+            AddTabButton(topBar, MainTab.Lobby, "大厅", "ui/icons/rooms", 76f);
+            AddTabButton(topBar, MainTab.Inventory, "背包", "ui/semantic/backpack", 76f);
+            AddTabButton(topBar, MainTab.Shop, "商城", "ui/icons/shop", 76f);
+            AddTabButton(topBar, MainTab.ForgeEgg, "锻造", "ui/semantic/forge", 76f);
+            AddTabButton(topBar, MainTab.Pets, "灵宠", "ui/semantic/pet_card", 76f);
+            AddTabButton(topBar, MainTab.Social, "社交", "ui/semantic/friends", 76f);
 
             var spacer = UiFactory.CreateEmpty(topBar, "Spacer");
             UiFactory.SetLayout(spacer.gameObject, flexW: 1f);
 
-            _profileText = UiFactory.CreateText(topBar, "未登录", 13, UiFactory.TextLight, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(_profileText.gameObject, prefW: 175f, prefH: 42f);
+            _profileText = UiFactory.CreateText(topBar, "未登录", 12, UiFactory.TextLight, TextAnchor.MiddleRight, FontStyle.Bold);
+            UiFactory.SetLayout(_profileText.gameObject, prefW: 132f, prefH: 40f);
 
-            _moneyText = UiFactory.CreateText(topBar, "糖币: 0", 14, UiFactory.AccentGold, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(_moneyText.gameObject, prefW: 102f, prefH: 42f);
+            Sprite coinIcon = _ctx.Art?.GetUiIconSprite("ui/icons/sugar_coin");
+            if (coinIcon != null)
+            {
+                var cGo = new GameObject("SugarCoinIcon", typeof(RectTransform), typeof(Image));
+                cGo.transform.SetParent(topBar, false);
+                var cImg = cGo.GetComponent<Image>();
+                cImg.sprite = coinIcon;
+                cImg.preserveAspect = true;
+                cImg.raycastTarget = false;
+                UiFactory.SetLayout(cGo, prefW: 20f, prefH: 20f);
+            }
+            _moneyText = UiFactory.CreateText(topBar, "糖币: 0", 13, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
+            UiFactory.SetLayout(_moneyText.gameObject, prefW: 84f, prefH: 40f);
 
-            _pingText = UiFactory.CreateText(topBar, "延迟 --", 12, UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(_pingText.gameObject, prefW: 72f, prefH: 34f);
+            _pingText = UiFactory.CreateText(topBar, "延迟 --", 11, UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.SetLayout(_pingText.gameObject, prefW: 58f, prefH: 32f);
 
-            UiFactory.CreateButton(topBar, "战绩", OpenProfileModal, UiFactory.AccentCeladon, fontSize: 13, width: 58f, height: 34f);
-            UiFactory.CreateButton(topBar, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 13, width: 58f, height: 34f);
-            UiFactory.CreateButton(topBar, "注销", () => _ctx.App.RequestLogout(), UiFactory.AccentDanger, fontSize: 13, width: 58f, height: 34f);
+            UiFactory.CreateButton(topBar, "战绩", OpenProfileModal, UiFactory.AccentCeladon, fontSize: 12, width: 52f, height: 32f);
+            UiFactory.CreateButton(topBar, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 12, width: 52f, height: 32f);
+            UiFactory.CreateButton(topBar, "注销", () => _ctx.App.RequestLogout(), UiFactory.AccentDanger, fontSize: 12, width: 52f, height: 32f);
 
             // Content area below top bar
             ContentArea = UiFactory.CreateEmpty(safeRoot, "ContentArea");

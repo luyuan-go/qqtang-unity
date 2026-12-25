@@ -222,7 +222,7 @@ namespace Qqtang.UnityClient.UI
             if (img == null) return;
             img.sprite = hudSprite;
             img.type = Image.Type.Sliced;
-            img.pixelsPerUnitMultiplier = 2.8f;
+            img.pixelsPerUnitMultiplier = 1.6f;
             img.color = Color.white;
             var outline = bar.GetComponent<Outline>();
             if (outline != null) UnityEngine.Object.Destroy(outline);
@@ -371,12 +371,12 @@ namespace Qqtang.UnityClient.UI
             var go = new GameObject("Tab_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
             go.transform.SetParent(parent, false);
             var img = go.GetComponent<Image>();
-            Sprite tabNorm = Art?.GetSlicedUiSprite("ui/controls/tab_normal", new Vector4(52f, 30f, 52f, 30f));
+            Sprite tabNorm = Art?.GetSlicedUiSprite("ui/controls/tab_normal", new Vector4(24f, 18f, 24f, 22f));
             if (tabNorm != null)
             {
                 img.sprite = tabNorm;
                 img.type = Image.Type.Sliced;
-                img.pixelsPerUnitMultiplier = 2.4f;
+                img.pixelsPerUnitMultiplier = 2.2f;
                 img.color = Color.white;
             }
             else
@@ -415,12 +415,12 @@ namespace Qqtang.UnityClient.UI
             var img = btn.GetComponent<Image>();
             if (img != null && Art != null)
             {
-                Sprite sp = Art.GetSlicedUiSprite(active ? "ui/controls/tab_active" : "ui/controls/tab_normal", new Vector4(52f, 30f, 52f, 30f));
+                Sprite sp = Art.GetSlicedUiSprite(active ? "ui/controls/tab_active" : "ui/controls/tab_normal", new Vector4(24f, 18f, 24f, 22f));
                 if (sp != null)
                 {
                     img.sprite = sp;
                     img.type = Image.Type.Sliced;
-                    img.pixelsPerUnitMultiplier = 2.4f;
+                    img.pixelsPerUnitMultiplier = 2.2f;
                     img.color = Color.white;
                 }
                 else
@@ -456,13 +456,13 @@ namespace Qqtang.UnityClient.UI
             {
                 if (isSecondary)
                 {
-                    Sprite sNorm = Art.GetSlicedUiSprite("ui/controls/secondary_normal", new Vector4(52f, 30f, 52f, 30f));
-                    Sprite sHov = Art.GetSlicedUiSprite("ui/controls/secondary_hover", new Vector4(52f, 30f, 52f, 30f));
+                    Sprite sNorm = Art.GetSlicedUiSprite("ui/controls/secondary_normal", new Vector4(24f, 18f, 24f, 18f));
+                    Sprite sHov = Art.GetSlicedUiSprite("ui/controls/secondary_hover", new Vector4(24f, 18f, 24f, 18f));
                     if (sNorm != null)
                     {
                         img.sprite = sNorm;
                         img.type = Image.Type.Sliced;
-                        img.pixelsPerUnitMultiplier = height < 30f ? 3.2f : 2.5f;
+                        img.pixelsPerUnitMultiplier = height < 30f ? 2.6f : 2.1f;
                         img.color = Color.white;
                         if (sHov != null)
                         {
@@ -480,7 +480,7 @@ namespace Qqtang.UnityClient.UI
                     {
                         img.sprite = spSpring;
                         img.type = Image.Type.Sliced;
-                        img.pixelsPerUnitMultiplier = height < 30f ? 6.2f : (height >= 42f ? 4.4f : 5.4f);
+                        img.pixelsPerUnitMultiplier = height < 30f ? 2.6f : (height >= 42f ? 1.8f : 2.2f);
                         img.color = Color.white;
                         btn.transition = Selectable.Transition.ColorTint;
                         var cb = btn.colors;
@@ -497,14 +497,14 @@ namespace Qqtang.UnityClient.UI
 
                 if (!skinned && (isCeladon || isVermilion || isDanger || isGold))
                 {
-                    Sprite pNorm = Art.GetSlicedUiSprite("ui/primary_normal", new Vector4(100f, 30f, 100f, 30f));
-                    Sprite pHov = Art.GetSlicedUiSprite("ui/primary_hover", new Vector4(100f, 30f, 100f, 30f));
-                    Sprite pPre = Art.GetSlicedUiSprite("ui/primary_pressed", new Vector4(100f, 30f, 100f, 30f));
+                    Sprite pNorm = Art.GetSlicedUiSprite("ui/primary_normal", new Vector4(24f, 18f, 24f, 18f));
+                    Sprite pHov = Art.GetSlicedUiSprite("ui/primary_hover", new Vector4(24f, 18f, 24f, 18f));
+                    Sprite pPre = Art.GetSlicedUiSprite("ui/primary_pressed", new Vector4(24f, 18f, 24f, 18f));
                     if (pNorm != null)
                     {
                         img.sprite = pNorm;
                         img.type = Image.Type.Sliced;
-                        img.pixelsPerUnitMultiplier = height < 30f ? 4.0f : (height >= 42f ? 2.6f : 3.2f);
+                        img.pixelsPerUnitMultiplier = height < 30f ? 2.6f : (height >= 42f ? 1.8f : 2.2f);
                         if (isCeladon) img.color = Color.white;
                         else if (isVermilion) img.color = new Color(1.00f, 0.72f, 0.62f, 1f);
                         else if (isDanger) img.color = new Color(0.95f, 0.56f, 0.54f, 1f);
@@ -557,12 +557,12 @@ namespace Qqtang.UnityClient.UI
             go.transform.SetParent(parent, false);
             var img = go.GetComponent<Image>();
 
-            Sprite inpSprite = Art?.GetSlicedUiSprite("ui/controls/input_normal", new Vector4(40f, 38f, 40f, 38f));
+            Sprite inpSprite = Art?.GetSlicedUiSprite("ui/controls/input_normal", new Vector4(20f, 16f, 20f, 16f));
             if (inpSprite != null)
             {
                 img.sprite = inpSprite;
                 img.type = Image.Type.Sliced;
-                img.pixelsPerUnitMultiplier = 2.8f;
+                img.pixelsPerUnitMultiplier = 2.2f;
                 img.color = Color.white;
             }
             else

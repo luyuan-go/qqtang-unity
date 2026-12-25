@@ -46,6 +46,10 @@
 /client/.consulo/
 /client/Assembly-CSharp*.csproj
 /client/Qqtang.*.csproj
+/client/**/*.gen.csproj
+/client/Main.EntryPoint.csproj
+/client/NuGet.config
+/client/global.json
 /client/client.sln
 /client/*.unityproj
 /client/*.pidb

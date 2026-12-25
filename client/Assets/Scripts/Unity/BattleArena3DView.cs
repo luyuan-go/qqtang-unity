@@ -41,6 +41,7 @@ namespace Qqtang.UnityClient
         private readonly List<FlameVisual> _pooledFlames = new List<FlameVisual>();
         private readonly List<PickupVisual> _pooledPickups = new List<PickupVisual>();
         private readonly List<FieldObjVisual> _pooledFieldObjects = new List<FieldObjVisual>();
+        private readonly List<FieldObjVisual> _pooledFlyingPickups = new List<FieldObjVisual>();
         private readonly List<SpriteRenderer> _pooledProjectiles = new List<SpriteRenderer>();
 
         private readonly List<OneShotBurstFx> _activeBursts = new List<OneShotBurstFx>();
@@ -51,8 +52,10 @@ namespace Qqtang.UnityClient
         private readonly Stack<SparkParticle> _sparkPool = new Stack<SparkParticle>(32);
         private readonly List<CosmeticStamp> _activeStamps = new List<CosmeticStamp>();
         private readonly Stack<CosmeticStamp> _stampPool = new Stack<CosmeticStamp>(64);
+        private readonly List<AmbientMote> _ambientMotes = new List<AmbientMote>(24);
         private readonly HashSet<int> _prevFlameCells = new HashSet<int>();
         private readonly HashSet<int> _currFlameCells = new HashSet<int>();
+        private readonly Dictionary<uint, float> _bombSpawnTimes = new Dictionary<uint, float>(32);
 
         private readonly List<SpriteRenderer> _bunOrbs = new List<SpriteRenderer>();
         private GameObject _adventureDoorwayPortal;
@@ -76,10 +79,15 @@ namespace Qqtang.UnityClient
         private const long SpriteKindPickup = 8L << 56;
         private const long SpriteKindBurst = 9L << 56;
         private const long SpriteKindCosmetic = 10L << 56;
+        private const long SpriteKindBird = 11L << 56;
 
         // Cosmetic trails and entrances are floor decals: above every ground tile (those sort below -2400), below
         // everything that is Y-sorted (0 and up). They can therefore never cover a bubble, a flame, a block or a player.
         private const int FloorCosmeticOrder = -2000;
+        /// <summary>The bird of an air drop flies above everything on the board, but below explosions, HP bars and names.</summary>
+        private const int BirdOrder = 9250;
+        /// <summary>Height of the bird in tiles, wings up.</summary>
+        private const float BirdSize = 2f;
         /// <summary>Pixels a player travels between two trail stamps.</summary>
         private const float TrailStepPx = 16f;
         /// <summary>A longer jump in one frame is a respawn or teleport: the trail restarts there.</summary>
@@ -87,6 +95,7 @@ namespace Qqtang.UnityClient
 
         private enum CosmeticKind { Footprint, Phantom, Entrance }
         private static readonly string[] CosmeticArtNames = { "footprint", "phantom", "entrance" };
+        private SpriteRenderer _bird;
         private GameObject _localPetVisual;
         private SpriteRenderer _localPetSr;
         private uint _localPetVisualTypeId;
@@ -224,6 +233,19 @@ namespace Qqtang.UnityClient
             public float Age;
             public float Life;
             public float StartScale;
+            public Color BaseColor;
+        }
+
+        private sealed class AmbientMote
+        {
+            public Transform Tf;
+            public SpriteRenderer Sr;
+            public float Phase;
+            public float SpeedX;
+            public float SpeedY;
+            public float SwayAmp;
+            public float SwayFreq;
+            public float RotSpeed;
             public Color BaseColor;
         }
 
@@ -382,6 +404,19 @@ namespace Qqtang.UnityClient
             return sprite;
         }
 
+        /// <summary>Null (cached as such) without art.</summary>
+        private Sprite CachedBirdSprite(int frameIndex)
+        {
+            int idx = FrameMod(frameIndex, 4);
+            long key = SpriteKindBird | (long)idx;
+            if (!_spriteCache.TryGetValue(key, out Sprite sprite))
+            {
+                sprite = _art.GetAirDropBirdSprite(idx);
+                _spriteCache[key] = sprite;
+            }
+            return sprite;
+        }
+
         private void EnsureCamera()
         {
             _camera = Camera.main;
@@ -515,7 +550,89 @@ namespace Qqtang.UnityClient
             }
 
             PrewarmBattleSprites(sim);
+            SpawnAmbientAtmosphere(sim);
             ApplyCameraTransform();
+        }
+
+        private void SpawnAmbientAtmosphere(Rule1BattleSimulation sim)
+        {
+            if (_fxRoot == null) return;
+            Sprite petal = _art.GetSoftPetalSprite();
+            if (petal == null) return;
+
+            // Detect theme from dominant ground element IDs so each biome gets living atmosphere (zero ParticleSystem bloat -> 100% WebGL/MiniGame safe)
+            int theme = 0; // 0=china petals, 1=snow, 2=water glints, 3=embers
+            var visObjects = sim.Map?.VisualObjects;
+            if (visObjects != null)
+            {
+                for (int i = 0; i < visObjects.Count; i++)
+                {
+                    int eid = visObjects[i].ElementId;
+                    if (eid >= 2000 && eid < 3000 || (eid >= 16200 && eid < 16300)) { theme = 1; break; }
+                    if ((eid >= 5000 && eid < 6000) || (eid >= 15000 && eid < 16000)) { theme = 2; break; }
+                    if ((eid >= 4000 && eid < 5000) || (eid >= 10000 && eid < 11000) || (eid >= 16000 && eid < 16100)) { theme = 3; break; }
+                }
+            }
+
+            const int count = 18;
+            float bw = _width * TileSize;
+            float bh = _height * TileSize;
+            for (int i = 0; i < count; i++)
+            {
+                var go = new GameObject($"AmbientMote_{i}");
+                go.transform.SetParent(_fxRoot, false);
+                float rx = (i * 0.618034f % 1f) * bw;
+                float ry = -((i * 0.381966f + 0.13f) % 1f) * bh;
+                go.transform.position = new Vector3(rx, ry, 0f);
+                var sr = go.AddComponent<SpriteRenderer>();
+                sr.sprite = petal;
+                sr.sortingOrder = 9100;
+
+                Color col;
+                float sx, sy, vx, vy;
+                switch (theme)
+                {
+                    case 1: // Snow flurries
+                        col = new Color(0.96f, 0.99f, 1f, 0.72f);
+                        sx = sy = 0.16f + (i % 3) * 0.05f;
+                        vx = -0.35f; vy = -0.65f - (i % 4) * 0.14f;
+                        break;
+                    case 2: // Water light sparkles
+                        col = new Color(0.84f, 0.99f, 1f, 0.55f);
+                        sx = sy = 0.18f + (i % 3) * 0.04f;
+                        vx = 0.12f; vy = 0.08f;
+                        break;
+                    case 3: // Warm rising embers
+                        col = new Color(1f, 0.76f, 0.30f, 0.68f);
+                        sx = 0.13f; sy = 0.18f;
+                        vx = 0.18f; vy = 0.55f + (i % 3) * 0.16f;
+                        break;
+                    default: // Sunlit Daoist Spring peach petals & warm dust motes
+                        bool isPetal = (i % 3) != 0;
+                        col = isPetal
+                            ? new Color(1.0f, 0.76f, 0.84f, 0.82f)
+                            : new Color(1.0f, 0.94f, 0.72f, 0.55f);
+                        sx = isPetal ? 0.22f : 0.14f;
+                        sy = isPetal ? 0.14f : 0.14f;
+                        vx = 0.42f + (i % 3) * 0.12f;
+                        vy = -0.38f - (i % 4) * 0.08f;
+                        break;
+                }
+                go.transform.localScale = new Vector3(sx, sy, 1f);
+                sr.color = col;
+                _ambientMotes.Add(new AmbientMote
+                {
+                    Tf = go.transform,
+                    Sr = sr,
+                    Phase = i * 1.17f,
+                    SpeedX = vx,
+                    SpeedY = vy,
+                    SwayAmp = theme == 2 ? 0.06f : 0.32f,
+                    SwayFreq = 1.4f + (i % 4) * 0.35f,
+                    RotSpeed = theme == 0 ? (45f + (i % 5) * 18f) : 15f,
+                    BaseColor = col
+                });
+            }
         }
 
         /// <summary>
@@ -544,6 +661,7 @@ namespace Qqtang.UnityClient
                 CachedShieldSprite(i);
                 CachedBurstSprite(i);
             }
+            for (int i = 0; i < 4; i++) CachedBirdSprite(i);
             foreach (var actor in sim.Actors)
             {
                 Color teamColor = TeamColor(actor.TeamId);
@@ -599,8 +717,38 @@ namespace Qqtang.UnityClient
             baseGo.transform.localScale = new Vector3(bw, bh, 1f);
             var bSr = baseGo.AddComponent<SpriteRenderer>();
             bSr.sprite = sq;
-            bSr.color = new Color(0.72f, 0.70f, 0.62f, 1f);
+            bSr.color = new Color(0.92f, 0.88f, 0.78f, 1f);
             bSr.sortingOrder = -4700;
+
+            // Ornate Daoist jade-gold corner ornaments framing the playable arena
+            Sprite corner = _art.GetUiIconSprite("ui/arena_corner");
+            if (corner != null)
+            {
+                Vector3[] pos =
+                {
+                    new Vector3(-0.08f, 0.08f, 0f),
+                    new Vector3(bw + 0.08f, 0.08f, 0f),
+                    new Vector3(-0.08f, -bh - 0.08f, 0f),
+                    new Vector3(bw + 0.08f, -bh - 0.08f, 0f)
+                };
+                Vector3[] flip =
+                {
+                    new Vector3(1.15f, 1.15f, 1f),
+                    new Vector3(-1.15f, 1.15f, 1f),
+                    new Vector3(1.15f, -1.15f, 1f),
+                    new Vector3(-1.15f, -1.15f, 1f)
+                };
+                for (int i = 0; i < 4; i++)
+                {
+                    var cGo = new GameObject($"BoardCorner_{i}");
+                    cGo.transform.SetParent(_arenaRoot, false);
+                    cGo.transform.position = pos[i];
+                    cGo.transform.localScale = flip[i];
+                    var cSr = cGo.AddComponent<SpriteRenderer>();
+                    cSr.sprite = corner;
+                    cSr.sortingOrder = 9050;
+                }
+            }
         }
 
         private GameObject SpawnMapVisualObject(MapVisualObject obj, out int coveredW, out int coveredH)
@@ -609,7 +757,14 @@ namespace Qqtang.UnityClient
                 ? (((obj.AnchorRow + obj.AnchorCol) & 1) == 0 ? new Color(0.80f, 0.78f, 0.70f) : new Color(0.74f, 0.72f, 0.64f))
                 : (obj.IsBreakable ? new Color(0.78f, 0.56f, 0.30f) : new Color(0.38f, 0.48f, 0.46f));
 
-            Sprite sprite = _art.GetMapElementSprite(obj.ElementId, fallback);
+            Sprite sprite = null;
+            if (obj.Layer == 2 && obj.FootprintWidth <= 1 && obj.FootprintHeight <= 1 &&
+                (obj.ElementId == 3001 || obj.ElementId == 3002 || obj.ElementId == 3003 || obj.ElementId == 3053))
+            {
+                sprite = _art.GetGroundSlabSubSprite("ground_slab_china", obj.AnchorRow, obj.AnchorCol, 4);
+            }
+            if (sprite == null)
+                sprite = _art.GetMapElementSprite(obj.ElementId, fallback);
 
             float worldW = obj.FootprintWidth * CellPixels;
             float worldH = obj.FootprintHeight * CellPixels;
@@ -672,6 +827,26 @@ namespace Qqtang.UnityClient
                 // Exact 2.5D Y-sort by footprint bottom edge (row + footH) * 40
                 int sortY = (obj.AnchorRow + footH) * 40;
                 sr.sortingOrder = sortY * 10 + (obj.Layer == 0 ? 7 : 2);
+
+                // Soft grounded directional cast drop-shadow beneath every Layer-1 obstacle/building/drum/crate/bush
+                // (reuses single shared shadow sprite -> zero extra materials, 100% Steam & WebGL/MiniGame safe!)
+                if (obj.Layer == 1 && worldH >= 38f)
+                {
+                    var shGo = new GameObject("CastShadow");
+                    shGo.transform.SetParent(go.transform, false);
+                    float footCenterX = (obj.AnchorCol + footW * 0.5f) * TileSize;
+                    float footBottomY = -(obj.AnchorRow + footH) * TileSize;
+                    // Place slightly south-east of base footprint to match warm top-left sunlight
+                    shGo.transform.position = new Vector3(footCenterX + 0.08f, footBottomY + 0.16f, 0f);
+                    shGo.transform.localScale = new Vector3(
+                        (footW * 1.12f) / Mathf.Max(0.0001f, sx),
+                        (Mathf.Min(footH, 1.4f) * 0.62f) / Mathf.Max(0.0001f, sy),
+                        1f);
+                    var shSr = shGo.AddComponent<SpriteRenderer>();
+                    shSr.sprite = _art.GetSoftShadowSprite();
+                    shSr.color = new Color(0.18f, 0.12f, 0.06f, 0.34f);
+                    shSr.sortingOrder = -2300;
+                }
             }
 
             return go;
@@ -761,26 +936,39 @@ namespace Qqtang.UnityClient
                 arrowSr.color = new Color(1f, 0.92f, 0.45f, 0.95f);
             }
 
-            // Crisp floating nameplate with dark drop-shadow copy
+            // Crisp HD floating nameplate using dynamic OS CJK font + dark drop-shadow copy
+            Font crispFont = UI.UiFactory.DefaultFont;
             var npShadowGo = new GameObject("NameplateShadow");
             npShadowGo.transform.SetParent(root.transform, false);
-            npShadowGo.transform.localPosition = new Vector3(0.02f, 1.10f, 0f);
-            npShadowGo.transform.localScale = Vector3.one * 0.048f;
+            npShadowGo.transform.localPosition = new Vector3(0.025f, 1.14f, 0f);
+            npShadowGo.transform.localScale = Vector3.one * 0.026f;
             var tmShadow = npShadowGo.AddComponent<TextMesh>();
-            tmShadow.text = actor.IsLocal ? $"P{actor.PlayerId}" : $"P{actor.PlayerId}";
-            tmShadow.fontSize = 48;
+            if (crispFont != null)
+            {
+                tmShadow.font = crispFont;
+                var smr0 = npShadowGo.GetComponent<MeshRenderer>();
+                if (smr0 != null) smr0.sharedMaterial = crispFont.material;
+            }
+            tmShadow.text = $"P{actor.PlayerId}";
+            tmShadow.fontSize = 80;
             tmShadow.fontStyle = FontStyle.Bold;
             tmShadow.anchor = TextAnchor.MiddleCenter;
             tmShadow.alignment = TextAlignment.Center;
-            tmShadow.color = new Color(0.05f, 0.08f, 0.08f, 0.85f);
+            tmShadow.color = new Color(0.06f, 0.08f, 0.08f, 0.90f);
 
             var npGo = new GameObject("Nameplate");
             npGo.transform.SetParent(root.transform, false);
-            npGo.transform.localPosition = new Vector3(0f, 1.12f, 0f);
-            npGo.transform.localScale = Vector3.one * 0.048f;
+            npGo.transform.localPosition = new Vector3(0f, 1.16f, 0f);
+            npGo.transform.localScale = Vector3.one * 0.026f;
             var tm = npGo.AddComponent<TextMesh>();
-            tm.text = actor.IsLocal ? $"P{actor.PlayerId}" : $"P{actor.PlayerId}";
-            tm.fontSize = 48;
+            if (crispFont != null)
+            {
+                tm.font = crispFont;
+                var mr0 = npGo.GetComponent<MeshRenderer>();
+                if (mr0 != null) mr0.sharedMaterial = crispFont.material;
+            }
+            tm.text = $"P{actor.PlayerId}";
+            tm.fontSize = 80;
             tm.fontStyle = FontStyle.Bold;
             tm.anchor = TextAnchor.MiddleCenter;
             tm.alignment = TextAlignment.Center;
@@ -862,7 +1050,7 @@ namespace Qqtang.UnityClient
 
             // Auto-fit entire arena cleanly across 16:9 PC, 20:9 mobile, and narrow windows with HUD breathing room
             float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : (16f / 9f);
-            float neededH = (_height + 2.35f) * 0.5f;
+            float neededH = (_height + 2.80f) * 0.5f;
             float neededW = (_width + 1.40f) * 0.5f / Mathf.Max(0.5f, aspect);
             float baseSize = Mathf.Max(neededH, neededW);
             _camera.orthographicSize = baseSize / Mathf.Clamp(CameraZoom, 0.72f, 1.38f);
@@ -908,8 +1096,8 @@ namespace Qqtang.UnityClient
                 if (retiring && _retiringRenderers[i] != null)
                 {
                     float remain = retireAt > sim.ElapsedMs ? (retireAt - sim.ElapsedMs) / (float)Rule1BattleSimulation.MapDestructionMs : 0f;
-                    Color fade = _retiringRenderers[i].color;
-                    fade.a = Mathf.Clamp01(remain);
+                    // Brief bright warm hit-flash during the first 120ms of destruction before fading out
+                    Color fade = remain > 0.76f ? new Color(1f, 0.96f, 0.78f, 1f) : new Color(1f, 1f, 1f, Mathf.Clamp01(remain * 1.3f));
                     _retiringRenderers[i].color = fade;
                 }
 
@@ -1078,7 +1266,8 @@ namespace Qqtang.UnityClient
                 else if (actor.Moving)
                 {
                     int frameCount = CachedRunFrameCount(vis.RoleId, actor.Facing);
-                    float fps = frameCount >= 12 ? (12f + actor.SpeedRate * 1.1f) : (8f + actor.SpeedRate * 0.7f);
+                    float fps = frameCount >= 12 ? (12f + actor.SpeedRate * 1.1f)
+                        : (frameCount >= 8 ? (11.5f + actor.SpeedRate * 0.95f) : (8f + actor.SpeedRate * 0.7f));
                     vis.WalkCycleTime += Time.deltaTime * fps;
                     if (frameCount > 0)
                     {
@@ -1213,10 +1402,18 @@ namespace Qqtang.UnityClient
                 bv.Root.transform.position = CellCenterWorld(b.Cell.Row, b.Cell.Col);
 
                 float remainSec = b.ExplodeAtMs > sim.ElapsedMs ? (b.ExplodeAtMs - sim.ElapsedMs) / 1000f : 0f;
+                if (!_bombSpawnTimes.TryGetValue(b.BombId, out float bornAt))
+                {
+                    bornAt = Time.time;
+                    _bombSpawnTimes[b.BombId] = bornAt;
+                }
+                float popT = Mathf.Clamp01((Time.time - bornAt) / 0.16f);
+                float popW = Mathf.Lerp(1.28f, 1.0f, popT);
+                float popH = Mathf.Lerp(0.74f, 1.0f, popT);
                 float freq = remainSec < 0.75f ? 16f : 8.5f;
                 float amp = remainSec < 0.75f ? 0.13f : 0.08f;
                 float pulse = 1.0f + amp * Mathf.Sin(Time.time * freq + b.BombId);
-                bv.Body.transform.localScale = new Vector3(0.96f * pulse, 0.96f / pulse, 1f);
+                bv.Body.transform.localScale = new Vector3(0.96f * pulse * popW, 0.96f / pulse * popH, 1f);
                 CosmeticsByPlayer.TryGetValue(b.OwnerId, out BattleCosmetics bombLook);
                 bv.Body.sprite = CachedBubbleSprite(bombLook.Bubble, bubbleFrame + (int)(b.BombId % 3));
 
@@ -1321,6 +1518,7 @@ namespace Qqtang.UnityClient
                 pv.Body.sortingOrder = pOrder;
             }
             for (int i = pIdx; i < _pooledPickups.Count; i++) _pooledPickups[i].Root.SetActive(false);
+            SyncAirDrop(sim, alpha);
 
             // 6. Sync Boss / Exploration Creature entities
             foreach (var boss in sim.Bosses)
@@ -1346,7 +1544,7 @@ namespace Qqtang.UnityClient
             }
 
             // 7. Sync placed Field Objects (41=Trap, 42=Banana, 43=Glue — real Daoist sprites + warning ring)
-            EnsureFieldObjPool(sim.FieldObjects.Count);
+            EnsureFieldObjPool(_pooledFieldObjects, sim.FieldObjects.Count);
             for (int i = 0; i < _pooledFieldObjects.Count; i++)
             {
                 bool active = i < sim.FieldObjects.Count;
@@ -1427,6 +1625,64 @@ namespace Qqtang.UnityClient
             StepTransientEffects(Time.deltaTime);
 
             ApplyCameraTransform();
+        }
+
+        /// <summary>
+        /// Air drop: a crane crosses from right to left and lets each item go above its column; the item reaches its cell in
+        /// the very step from which it can be picked up. Until then a faint ring on the floor, under everything else, shows
+        /// where. Without its art only the crane is missing.
+        /// </summary>
+        private void SyncAirDrop(Rule1BattleSimulation sim, float alpha)
+        {
+            uint sentAt = sim.PickupBirdSentAtMs;
+            float flown = (int)(sim.ElapsedMs - sentAt) + alpha * Rule1BattleSimulation.MovementProjectionStepMs;
+            float fadeIn = Mathf.Clamp01(flown / 300f); // on a wide screen the bird sets off inside the picture
+
+            sim.PickupBirdAt(flown, out float birdX, out float birdY);
+            float leftEdge = _boardCenter.x - _camera.orthographicSize * _camera.aspect;
+            Sprite bird = sentAt != 0 && flown >= 0f && birdX * PxToWorld > leftEdge - BirdSize * 0.5f ? CachedBirdSprite((int)(flown / 110f)) : null;
+            if (_bird == null && bird != null)
+            {
+                var go = new GameObject("AirDropBird");
+                go.transform.SetParent(_dynamicRoot, false);
+                go.transform.localScale = Vector3.one * BirdSize;
+                _bird = go.AddComponent<SpriteRenderer>();
+                _bird.sortingOrder = BirdOrder;
+            }
+            if (_bird != null) _bird.gameObject.SetActive(bird != null);
+            if (bird != null)
+            {
+                _bird.sprite = bird;
+                _bird.color = new Color(1f, 1f, 1f, fadeIn);
+                // The path is that of the bag, which hangs a third of the picture below its middle.
+                _bird.transform.position = PixelToWorld(birdX, birdY) + new Vector3(0f, BirdSize / 3f, 0f);
+            }
+
+            IReadOnlyList<FlyingPickup> items = sim.FlyingPickups;
+            EnsureFieldObjPool(_pooledFlyingPickups, items.Count);
+            for (int i = 0; i < _pooledFlyingPickups.Count; i++)
+            {
+                FieldObjVisual fv = _pooledFlyingPickups[i];
+                bool active = i < items.Count;
+                fv.Root.SetActive(active);
+                if (!active) continue;
+                FlyingPickup item = items[i];
+                fv.Root.transform.position = CellCenterWorld(item.Cell.Row, item.Cell.Col);
+                fv.Ring.color = new Color(1f, 0.2f, 0.75f, 0.4f * fadeIn); // stands out on every floor, sand and grass too; no team's colour
+                fv.Ring.sortingOrder = FloorCosmeticOrder + 3;
+
+                float drop = (int)(item.DropsAtMs - sentAt);
+                fv.Body.enabled = flown >= drop;
+                if (!fv.Body.enabled) continue;
+                float fall = (flown - drop) / (item.LandsAtMs - item.DropsAtMs);
+                sim.PickupBirdAt(drop, out float fromX, out float fromY);
+                // It ends as section 5 or 7 will draw it once it lies there.
+                bool field = item.SceneId == 42 || item.SceneId == 43;
+                fv.Body.transform.position = Vector3.Lerp(PixelToWorld(fromX, fromY), fv.Root.transform.position + new Vector3(0f, field ? 0f : 0.08f, 0f), fall);
+                fv.Body.transform.localScale = Vector3.one * Mathf.Lerp(0.5f, field ? 0.72f : 0.88f, fall);
+                fv.Body.sprite = CachedPickupSprite(item.SceneId, PickupColor(item.SceneId));
+                fv.Body.sortingOrder = BirdOrder - 1;
+            }
         }
 
         /// <summary>
@@ -1519,6 +1775,31 @@ namespace Qqtang.UnityClient
             b.Age = 0f;
             b.Duration = 0.36f;
             _activeBursts.Add(b);
+
+            // Expanding jade-gold shockwave ring on burst (reuses stamp pool, zero GC)
+            CosmeticStamp wave;
+            if (_stampPool.Count > 0)
+            {
+                wave = _stampPool.Pop();
+                wave.Go.SetActive(true);
+            }
+            else
+            {
+                var wgo = new GameObject("BurstWave");
+                wgo.transform.SetParent(_fxRoot, false);
+                wave = new CosmeticStamp { Go = wgo, Sr = wgo.AddComponent<SpriteRenderer>() };
+            }
+            wave.Sr.sprite = _art.GetSoftRingSprite();
+            wave.Age = 0f;
+            wave.Life = 0.28f;
+            wave.Scale = 0.55f;
+            wave.Grow = 3.2f;
+            wave.Tint = new Color(1f, 0.92f, 0.56f, 0.72f);
+            wave.Sr.color = wave.Tint;
+            wave.Sr.sortingOrder = 9280;
+            wave.Go.transform.position = pos;
+            wave.Go.transform.localScale = Vector3.one * wave.Scale;
+            _activeStamps.Add(wave);
         }
 
         private void SpawnRescueArcFx(Vector3 pos)
@@ -1730,6 +2011,29 @@ namespace Qqtang.UnityClient
                 p.Go.transform.localScale = Vector3.one * (p.StartScale * (1f - t * 0.7f));
                 p.Sr.color = new Color(p.BaseColor.r, p.BaseColor.g, p.BaseColor.b, 1f - t);
             }
+
+            if (_ambientMotes.Count > 0 && _width > 0 && _height > 0)
+            {
+                float bw = _width * TileSize;
+                float bh = _height * TileSize;
+                float now = Time.time;
+                for (int i = 0; i < _ambientMotes.Count; i++)
+                {
+                    var m = _ambientMotes[i];
+                    if (m.Tf == null) continue;
+                    Vector3 p = m.Tf.position;
+                    p.x += (m.SpeedX + Mathf.Sin(now * m.SwayFreq + m.Phase) * m.SwayAmp) * dt;
+                    p.y += m.SpeedY * dt;
+                    if (p.x > bw + 0.5f) p.x -= bw + 1.0f;
+                    else if (p.x < -0.5f) p.x += bw + 1.0f;
+                    if (p.y < -bh - 0.5f) p.y += bh + 1.0f;
+                    else if (p.y > 0.5f) p.y -= bh + 1.0f;
+                    m.Tf.position = p;
+                    m.Tf.Rotate(0f, 0f, m.RotSpeed * dt);
+                    float pulse = 0.65f + 0.35f * Mathf.Sin(now * 2.1f + m.Phase);
+                    m.Sr.color = new Color(m.BaseColor.r, m.BaseColor.g, m.BaseColor.b, m.BaseColor.a * pulse);
+                }
+            }
         }
 
         private void SyncBasePillar(ref BasePillarVisual pillar, int row, int col, Color color, int hp)
@@ -1855,11 +2159,11 @@ namespace Qqtang.UnityClient
             }
         }
 
-        private void EnsureFieldObjPool(int needed)
+        private void EnsureFieldObjPool(List<FieldObjVisual> pool, int needed)
         {
-            while (_pooledFieldObjects.Count < needed)
+            while (pool.Count < needed)
             {
-                var root = new GameObject($"FieldObj_{_pooledFieldObjects.Count}");
+                var root = new GameObject($"FieldObj_{pool.Count}");
                 root.transform.SetParent(_dynamicRoot, false);
 
                 var ringGo = new GameObject("Ring");
@@ -1873,7 +2177,7 @@ namespace Qqtang.UnityClient
                 bodyGo.transform.localScale = Vector3.one * 0.72f;
                 var bodySr = bodyGo.AddComponent<SpriteRenderer>();
 
-                _pooledFieldObjects.Add(new FieldObjVisual { Root = root, Body = bodySr, Ring = ringSr });
+                pool.Add(new FieldObjVisual { Root = root, Body = bodySr, Ring = ringSr });
             }
         }
 
@@ -1904,6 +2208,7 @@ namespace Qqtang.UnityClient
             _pooledFlames.Clear();
             _pooledPickups.Clear();
             _pooledFieldObjects.Clear();
+            _pooledFlyingPickups.Clear();
             _pooledProjectiles.Clear();
             _canopies.Clear();
             _activeBursts.Clear();
@@ -1914,12 +2219,15 @@ namespace Qqtang.UnityClient
             _sparkPool.Clear();
             _activeStamps.Clear();
             _stampPool.Clear();
+            _ambientMotes.Clear();
+            _bombSpawnTimes.Clear();
             _prevFlameCells.Clear();
             _currFlameCells.Clear();
             _bunOrbs.Clear();
             _adventureDoorwayPortal = null;
             _portalOuterRing = null;
             _portalInnerRing = null;
+            _bird = null;
             _localPetVisual = null;
             _localPetSr = null;
             _localPetVisualTypeId = 0;

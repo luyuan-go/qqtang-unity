@@ -26,7 +26,7 @@ MonoBehaviour:
   m_SupportsTerrainHoles: 1
   m_SupportsHDR: 1
   m_HDRColorBufferPrecision: 0
-  m_MSAA: 1
+  m_MSAA: 4
   m_RenderScale: 1
   m_UpscalingFilter: 0
   m_ScalingMode: 0
@@ -80,6 +80,7 @@ MonoBehaviour:
   m_NumIterationsEnclosingSphere: 64
   m_SoftShadowQuality: 2
   m_SoftShadowKernelRadiusPercent: 0
+  m_AdditionalLightsSoftShadowKernelRadiusPercent: 0
   m_MainLightShadowsPCSS: 0
   m_AdditionalLightShadowsPCSS: 0
   m_AdditionalLightsCookieResolution: 2048
@@ -137,6 +138,8 @@ MonoBehaviour:
   m_PrefilterSoftShadowsQualityHigh: 1
   m_PrefilterSoftShadows: 0
   m_PrefilterShadowsPCSS: 1
+  m_PrefilterSoftShadowsKernelRadius: 1
+  m_PrefilterAdditionalLightSoftShadowsKernelRadius: 1
   m_PrefilterScreenCoord: 1
   m_PrefilterScreenSpaceIrradiance: 1
   m_PrefilterNativeRenderPass: 1

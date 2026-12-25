@@ -1,5 +1,17 @@
-﻿<Solution>
-  <Project Path="Qqtang.Unity.csproj" />
-  <Project Path="Qqtang.Core.csproj" />
-  <Project Path="Qqtang.Editor.csproj" />
+<Solution>
+  <Configurations>
+    <BuildType Name="Analysis" />
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <BuildType Name="StandaloneWindows64+Analysis" />
+    <BuildType Name="StandaloneWindows64+Checked" />
+    <BuildType Name="StandaloneWindows64+Debug" />
+    <BuildType Name="StandaloneWindows64+Instrumented" />
+    <BuildType Name="StandaloneWindows64+Release" />
+    <BuildType Name="StandaloneWindows64+Tests" />
+  </Configurations>
+  <Folder Name="/Packages/" />
+  <Project Path="Assets/Scripts/Core/Qqtang.Core.gen.csproj" />
+  <Project Path="Assets/Scripts/Unity/Qqtang.Unity.gen.csproj" />
+  <Project Path="Main.EntryPoint.csproj" />
 </Solution>
