@@ -1,7 +1,7 @@
 # 中继、位置权威、对局回放反作弊与 UDP 选型调研记录
 
 > 整理日期：2026-11-27（原始只读核查与选型调研日期：2026-11-12，尚未实机压测）。  
-> 适用范围：`qqtang-unity` 配套未改动 Go 服务端（基于 `kuuhaku1314/qqtang` `4b3a245`）与原版 / 自研 Unity 客户端演进参考。
+> 适用范围：`qqtang-unity` 配套未改动 Go 服务端（基于 `kuuhaku1314/qqtang` `4b3a245`；2026-12-25 已合并到 `7579c82`，见 [HANDOFF_CLAUDE_CODE.md](HANDOFF_CLAUDE_CODE.md) 第 6 节）与原版 / 自研 Unity 客户端演进参考。
 
 ## 1. 原版客户端核心核查结论（只读调研）
 

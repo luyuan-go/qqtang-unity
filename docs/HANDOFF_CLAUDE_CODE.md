@@ -830,7 +830,7 @@ UI 重构或接入正式 Prefab / Canvas 时，**不要把协议或模拟逻辑�
 **改代码的人**做下面 1~4，然后交给 Gemini 跑同步一致性测试和在游戏里看，最后由 Claude Code 核实。规则、步骤和记录都在 [SYNC_CONSISTENCY_TEST.md](SYNC_CONSISTENCY_TEST.md)。
 
 ```powershell
-# 1. 确认服务端只改了该改的（只允许为“对局同步的新办法”改 server/；和它无关的改动，输出必须为空）
+# 1. 确认服务端只改了该改的（只允许为“对局同步的新办法”改 server/，或者用户同意后合并上游，见第 6 节；和它们无关的改动，输出必须为空）
 git diff --name-only -- server/
 
 # 2. 同步一致性测试，约 5 分钟：手感对照、多人对局、真服务器联机、规则用例、服务器自己的测试（最后必须是 RESULT: PASS）
@@ -865,3 +865,39 @@ git status -s
 - 实现原版 4 方向后按优先栈、开启 Application.runInBackground 与帧步长钳制、补 UDP 冗余窗口与动态本机 IP、对齐远端泡泡时钟（如需给 UI 暴露 Ping/RTT 等只读指标，加在 ClientStateStore / QqtangSessionClient 上即可）。
 每完成一轮改动，请运行 tools/run-sync-checks.ps1 -By Claude 和 tools/build-unity-client.ps1 -SkipArtPrepare（0 错 0 警告），再交给 Gemini 按 docs/SYNC_CONSISTENCY_TEST.md 测，测完由你核实。
 ```
+
+---
+
+## 6. 上游服务端：从哪来，怎么合并（Claude Code，2026-12-25）
+
+`server/` 是 <https://github.com/kuuhaku1314/qqtang> 的拷贝，不是 GitHub 上的 fork。两边没有共同的提交历史，所以不能 `git pull`，要按差异打补丁。没有拷进来的只有 `build-assets/`、`client/original/`、`cmd/qqt-launcher-winforms/`；我们自己改过的只有“对局同步的新办法”那 13 个文件。
+
+| 日期 | 合到上游的哪个提交 | 我们的提交 |
+|---|---|---|
+| 2026-11-24 | `4b3a245`（v1.3.4） | `e778fa8` |
+| 2026-12-25 | `7579c82`（没有版本号） | `5df015f` |
+
+### 下次怎么合
+
+先问用户同不同意（`server/` 只读）。下面的 `7579c82` 换成上表最后一行的上游提交：
+
+```powershell
+# 上游放在仓库外面，约 290 MB
+git clone --bare https://github.com/kuuhaku1314/qqtang.git "$env:TEMP\qqtang-upstream.git"
+git -C "$env:TEMP\qqtang-upstream.git" log --oneline 7579c82..main
+git -C "$env:TEMP\qqtang-upstream.git" diff --binary --full-index --output="$env:TEMP\upstream.patch" 7579c82 main -- . ':!build-assets' ':!client/original' ':!cmd/qqt-launcher-winforms'
+# 在仓库根目录执行。合不上的地方会写进 .rej 文件，照着手工改，改完把 .rej 删掉
+git apply --directory=server --reject "$env:TEMP\upstream.patch"
+```
+
+合完先在 `server/` 里跑 `go vet ./...`：上游删掉了我们还在用的东西时，Git 不会报，要靠编译查。再查一遍上游删掉的文件，`tools/`、`client/`、`docs/` 里还有没有在用。然后照第 4 节全部跑完，平时跳过的服务端测试也要跑（第 2 节的“怎么测”）。合并前先备份 `local-runtime/qqtang.sqlite*`。
+
+### 2026-12-25 这一次
+
+上游 3 个提交：修背包、装备和账号存档，精简配置，电脑人放泡泡时不再用到它看不到的信息。移动和泡泡的规则没有动，收发的消息只少了两个旧的家族命令，我们的客户端没用过。
+
+- `config.go` 有一处冲突：裁决对局的设置和上游改写的路径处理挨在一起，两边都留。
+- `judged_round.go` 用着上游删掉的 `newTCPDispatchOutcome` 和 `tcpSequenceDelivery.config`，改了两行，行为不变。
+- 上游删了 `configs/starter-loadouts.json`（本来就是空列表），`tools/start-local-server.ps1` 和 `client/CoreTests/LiveServer.cs` 去掉了引用。别的机器上以前生成的 `local-runtime/server-unity-local.json` 里还写着它，直接启动会失败，用 `start-local-server.ps1` 启动一次就会重新生成。
+- 旧账号：合并前后的服务端各用一份真实数据库的副本，两个账号登录看到的完全一样，每件道具穿上、收藏、取下之后也一样，商城服务用的几个接口返回也一样。
+- 服务端测试连同平时跳过的，1,631 项通过（合并前 1,624 项）；唯一没过的 `TestInstalledAIBubbleCosmeticsAndAllBubbleForgeEntries` 合并前也没过，原因见“怎么测”。
