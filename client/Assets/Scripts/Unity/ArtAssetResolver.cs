@@ -15,6 +15,16 @@ namespace Qqtang.UnityClient
         public int FootH;
     }
 
+    /// <summary>One stretchable interface part of ui/v3 and how it is stretched (ui/v3/slices.txt).</summary>
+    public struct UiSkin
+    {
+        public Sprite Sprite;
+        /// <summary>The picture is as high as the control (pills, plaques) or as wide (the upright rail); only the middle stretches.</summary>
+        public bool FitHeight, FitWidth;
+        /// <summary>For panels: picture pixels per interface unit, which sets how big the corners look.</summary>
+        public float PixelsPerUnit;
+    }
+
     /// <summary>
     /// Three-tier runtime texture/sprite loader (ZERO images stored in Git):
     ///   1. StreamingAssets/ArtCache/daoist/<key>.png   (Daoist-chibi replacement art, 9-slice UI skins, animations, FX)
@@ -33,6 +43,7 @@ namespace Qqtang.UnityClient
         private readonly HashSet<string> _missingAssets = new HashSet<string>();
         private readonly Dictionary<string, bool> _daoistSkinExists = new Dictionary<string, bool>();
         private readonly List<int> _creatureIds = new List<int>();
+        private readonly Dictionary<string, (Vector4 border, char fit, float pixelsPerUnit)> _uiSlices = new Dictionary<string, (Vector4, char, float)>();
 
         private Sprite _softShadowSprite;
         private Sprite _softRingSprite;
@@ -40,6 +51,7 @@ namespace Qqtang.UnityClient
         private Sprite _softPetalSprite;
         private Sprite _whiteSquareSprite;
         private readonly Dictionary<string, Sprite[]> _groundSlabs = new Dictionary<string, Sprite[]>();
+        private readonly Dictionary<int, Sprite[]> _mapElemVariants = new Dictionary<int, Sprite[]>();
 
         public ArtAssetResolver(string cacheRoot = null)
         {
@@ -47,6 +59,7 @@ namespace Qqtang.UnityClient
                 ? Path.Combine(Application.streamingAssetsPath, "ArtCache")
                 : cacheRoot;
             LoadMetadataFiles();
+            LoadUiSlices();
         }
 
         private void LoadMetadataFiles()
@@ -108,6 +121,35 @@ namespace Qqtang.UnityClient
             catch { }
         }
 
+        /// <summary>slices.txt: name,h|w|f,left,bottom,right,top,pixels per unit. Written next to the pictures by the script that cuts them.</summary>
+        private void LoadUiSlices()
+        {
+            string path = Path.Combine(_cacheRoot, "daoist", "ui", "v3", "slices.txt");
+            if (!File.Exists(path)) return;
+            var number = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (string raw in File.ReadAllLines(path))
+            {
+                string[] p = raw.Trim().Split(',');
+                if (p.Length < 7 || p[0].StartsWith("#")) continue;
+                if (float.TryParse(p[2], System.Globalization.NumberStyles.Float, number, out float l) &&
+                    float.TryParse(p[3], System.Globalization.NumberStyles.Float, number, out float b) &&
+                    float.TryParse(p[4], System.Globalization.NumberStyles.Float, number, out float r) &&
+                    float.TryParse(p[5], System.Globalization.NumberStyles.Float, number, out float t) &&
+                    float.TryParse(p[6], System.Globalization.NumberStyles.Float, number, out float ppu))
+                    _uiSlices[p[0]] = (new Vector4(l, b, r, t), p[1].Length > 0 ? p[1][0] : 'f', Mathf.Max(0.1f, ppu));
+            }
+        }
+
+        public bool TryGetUiSkin(string name, out UiSkin skin)
+        {
+            skin = default;
+            if (!_uiSlices.TryGetValue(name, out var cut)) return false;
+            Sprite sprite = GetSlicedUiSprite("ui/v3/" + name, cut.border);
+            if (sprite == null) return false;
+            skin = new UiSkin { Sprite = sprite, FitHeight = cut.fit == 'h', FitWidth = cut.fit == 'w', PixelsPerUnit = cut.pixelsPerUnit };
+            return true;
+        }
+
         public bool TryGetMapElementMeta(int elementId, out MapElementMeta meta) =>
             _mapElemMeta.TryGetValue(elementId, out meta);
 
@@ -129,15 +171,30 @@ namespace Qqtang.UnityClient
         // --- UI Skins, 9-Slice Sprites & Painted Icons ---
 
         public Sprite GetLogoSprite() => GetOptionalUiSprite("ui/logo");
-        public Sprite GetResultCrestSprite(string kind) => GetOptionalUiSprite($"ui/{kind}"); // victory | defeat | draw
         public Sprite GetUiIconSprite(string key) => GetOptionalUiSprite(key);
         public Sprite GetLoginBgSprite() => GetOptionalUiSprite("ui/login_bg_spring");
-        public Sprite GetLobbyRoomBgSprite() => GetOptionalUiSprite("ui/lobby_room_bg_spring");
         public Sprite GetBattleArenaBgSprite() => GetOptionalUiSprite("ui/battle_arena_bg_spring");
+        public Sprite GetLobbyBgSprite() => GetOptionalUiSprite("ui/v3/bg_lobby") ?? GetOptionalUiSprite("ui/lobby_room_bg_spring");
+        public Sprite GetRoomBgSprite() => GetOptionalUiSprite("ui/v3/bg_room") ?? GetOptionalUiSprite("ui/lobby_room_bg_spring");
+        public Sprite GetLobbyRoomBgSprite() => GetLobbyBgSprite();
+        public Sprite GetResultBannerSprite(string kind) => GetOptionalUiSprite($"ui/v3/result_{kind}"); // win | draw | lose
+        public Sprite GetResultCrestSprite(string kind) =>
+            GetResultBannerSprite(kind == "victory" ? "win" : (kind == "defeat" ? "lose" : kind))
+            ?? GetOptionalUiSprite($"ui/{kind}");
         public Sprite GetSpringWindowFrameSprite() => GetOptionalUiSprite("ui/window_frame_spring");
         public Sprite GetHudBarSpringSprite() => GetSlicedUiSprite("ui/hud_bar_spring", new Vector4(42f, 14f, 42f, 14f));
         public Sprite GetPrimarySpringButtonSprite() => GetSlicedUiSprite("ui/primary_btn_spring", new Vector4(26f, 18f, 26f, 18f));
         public Sprite GetSeatCardSpringSprite() => GetSlicedUiSprite("ui/seat_card_spring", new Vector4(108f, 108f, 108f, 108f));
+
+        /// <summary>A painted scene for each family of maps (town, water, snow ...).</summary>
+        public Sprite GetMapFamilySprite(string family) =>
+            string.IsNullOrEmpty(family) ? null : GetOptionalUiSprite("ui/v3/family/" + family.ToLowerInvariant());
+
+        /// <summary>The head of a hero, already cut round.</summary>
+        public Sprite GetRoleAvatarSprite(byte roleId) => GetOptionalUiSprite($"portraits/avatar_{roleId}") ?? GetOptionalUiSprite("portraits/avatar_1");
+
+        /// <summary>The whole figure for the lobby and the result screen, else the bust.</summary>
+        public Sprite GetRoleFigureSprite(byte roleId) => GetOptionalUiSprite($"portraits/figure_{roleId}") ?? GetRolePortraitSprite(roleId, Color.white);
 
         public Sprite GetSlicedUiSprite(string key, Vector4 borderPx)
         {
@@ -199,14 +256,20 @@ namespace Qqtang.UnityClient
 
         public Sprite GetCharacterSprite(byte roleId, string dirSuffix, Color teamTint)
         {
+            string directKey = $"characters/roleid_{roleId}_{dirSuffix}";
+            if (HasCachedAsset(directKey))
+                return GetPivotedSprite(directKey, teamTint, new Vector2(0.5f, 0.09375f), circleMask: true);
             int slot = Math.Abs((roleId - 1) % 4);
             string key = $"characters/role_{slot}_{dirSuffix}";
-            // Exact sole anchor from idle/v1/manifest.json: anchor=(128, 232) on 256x256 -> pivotY = 24/256 = 0.09375
+            // Exact sole anchor: y=464 on 512x512 -> pivotY = 48/512 = 0.09375
             return GetPivotedSprite(key, teamTint, new Vector2(0.5f, 0.09375f), circleMask: true);
         }
 
         public int GetCharacterRunFrameCount(byte roleId, string dirSuffix)
         {
+            string directClip = $"roleid_{roleId}_{dirSuffix}";
+            if (_motionFrameCounts.TryGetValue(directClip, out int directCount) && directCount > 0)
+                return directCount;
             int slot = Math.Abs((roleId - 1) % 4);
             string clipKey = $"role_{slot}_{dirSuffix}";
             return _motionFrameCounts.TryGetValue(clipKey, out int count) ? count : 0;
@@ -214,6 +277,14 @@ namespace Qqtang.UnityClient
 
         public Sprite GetCharacterRunSprite(byte roleId, string dirSuffix, int frameIndex, Color teamTint)
         {
+            string directClip = $"roleid_{roleId}_{dirSuffix}";
+            if (_motionFrameCounts.TryGetValue(directClip, out int directCount) && directCount > 0)
+            {
+                int idx = Math.Abs(frameIndex) % directCount;
+                string directKey = $"characters/run_id_{roleId}_{dirSuffix}_{idx}";
+                if (HasCachedAsset(directKey))
+                    return GetPivotedSprite(directKey, teamTint, new Vector2(0.5f, 0.09375f), circleMask: true);
+            }
             int slot = Math.Abs((roleId - 1) % 4);
             string clipKey = $"role_{slot}_{dirSuffix}";
             if (_motionFrameCounts.TryGetValue(clipKey, out int count) && count > 0)
@@ -228,11 +299,84 @@ namespace Qqtang.UnityClient
 
         public Sprite GetTrappedCharacterSprite(byte roleId, Color fallbackTint)
         {
+            string directKey = $"characters/trapped_id_{roleId}";
+            if (HasCachedAsset(directKey))
+                return GetPivotedSprite(directKey, fallbackTint, new Vector2(0.5f, 0.14f), circleMask: true);
             int slot = Math.Abs((roleId - 1) % 4);
             string key = $"characters/trapped_{slot}";
             if (HasCachedAsset(key))
                 return GetPivotedSprite(key, fallbackTint, new Vector2(0.5f, 0.14f), circleMask: true);
             return GetCharacterSprite(roleId, "S", fallbackTint);
+        }
+
+        // --- Zero-P2W Pure-Cosmetic Chinese Classics & Mythology Hero Skins (25 heroes, 512px HD) ---
+
+        private const string LocalMythSkinPrefKey = "qqt_local_myth_skin";
+        private string _localHeroSkinSlug;
+        private bool _localHeroSkinLoaded;
+
+        public string LocalHeroSkinSlug
+        {
+            get
+            {
+                if (!_localHeroSkinLoaded)
+                {
+                    _localHeroSkinLoaded = true;
+                    _localHeroSkinSlug = PlayerPrefs.GetString(LocalMythSkinPrefKey, string.Empty) ?? string.Empty;
+                }
+                return _localHeroSkinSlug;
+            }
+            set
+            {
+                _localHeroSkinLoaded = true;
+                _localHeroSkinSlug = value ?? string.Empty;
+                PlayerPrefs.SetString(LocalMythSkinPrefKey, _localHeroSkinSlug);
+                PlayerPrefs.Save();
+            }
+        }
+
+        public Sprite GetMythPortraitSprite(string slug, Color fallbackTint) =>
+            !string.IsNullOrEmpty(slug) && HasCachedAsset($"portraits/myth_{slug}")
+                ? GetCenteredSprite($"portraits/myth_{slug}", fallbackTint, circleMask: false)
+                : null;
+
+        public Sprite GetMythAvatarSprite(string slug) =>
+            !string.IsNullOrEmpty(slug) ? GetOptionalUiSprite($"portraits/myth_avatar_{slug}") : null;
+
+        public Sprite GetMythFigureSprite(string slug) =>
+            !string.IsNullOrEmpty(slug) ? GetOptionalUiSprite($"portraits/myth_figure_{slug}") : null;
+
+        public Sprite GetMythCharacterSprite(string slug, string dirSuffix, Color teamTint)
+        {
+            if (string.IsNullOrEmpty(slug)) return null;
+            string key = $"characters/myth_{slug}_{dirSuffix}";
+            return HasCachedAsset(key) ? GetPivotedSprite(key, teamTint, new Vector2(0.5f, 0.09375f), circleMask: true) : null;
+        }
+
+        public int GetMythRunFrameCount(string slug, string dirSuffix)
+        {
+            if (string.IsNullOrEmpty(slug)) return 0;
+            return _motionFrameCounts.TryGetValue($"myth_{slug}_{dirSuffix}", out int count) ? count : 0;
+        }
+
+        public Sprite GetMythRunSprite(string slug, string dirSuffix, int frameIndex, Color teamTint)
+        {
+            int count = GetMythRunFrameCount(slug, dirSuffix);
+            if (count > 0)
+            {
+                int idx = Math.Abs(frameIndex) % count;
+                string key = $"characters/myth_run_{slug}_{dirSuffix}_{idx}";
+                if (HasCachedAsset(key))
+                    return GetPivotedSprite(key, teamTint, new Vector2(0.5f, 0.09375f), circleMask: true);
+            }
+            return GetMythCharacterSprite(slug, dirSuffix, teamTint);
+        }
+
+        public Sprite GetMythTrappedSprite(string slug, Color fallbackTint)
+        {
+            if (string.IsNullOrEmpty(slug)) return null;
+            string key = $"characters/myth_trapped_{slug}";
+            return HasCachedAsset(key) ? GetPivotedSprite(key, fallbackTint, new Vector2(0.5f, 0.14f), circleMask: true) : null;
         }
 
         public Sprite GetTransformationSprite(ushort avatarRoleId, Color fallbackTint)
@@ -661,6 +805,39 @@ namespace Qqtang.UnityClient
                 Mathf.Max(1f, Mathf.Max(tex.width, tex.height)));
             _sprites[skey] = sp;
             return sp;
+        }
+
+        public Sprite GetMapElementVariantSprite(int elementId, int row, int col, Color fallbackColor)
+        {
+            if (elementId <= 0) return GetMapElementSprite(elementId, fallbackColor);
+            if (!_mapElemVariants.TryGetValue(elementId, out Sprite[] variants))
+            {
+                var list = new List<Sprite>(5) { GetMapElementSprite(elementId, fallbackColor) };
+                for (int v = 1; v <= 4; v++)
+                {
+                    string vkey = $"maps/elem_{elementId}_v{v}";
+                    if (HasCachedAsset(vkey))
+                        list.Add(GetCenteredSprite(vkey, fallbackColor));
+                }
+                variants = list.Count > 1 ? list.ToArray() : null;
+                _mapElemVariants[elementId] = variants;
+            }
+            if (variants == null) return GetMapElementSprite(elementId, fallbackColor);
+            // Deterministic pure-visual hash (never affects collision/gameplay) so repeated tiles look hand-placed
+            int idx;
+            if (variants.Length == 2)
+            {
+                idx = col >= 7 ? 1 : 0;
+            }
+            else
+            {
+                uint h = (uint)((row * 73856093) ^ (col * 19349663) ^ (elementId * 83492791));
+                h ^= h >> 16;
+                h *= 0x45d9f3bu;
+                h ^= h >> 16;
+                idx = (int)(h % (uint)variants.Length);
+            }
+            return variants[idx];
         }
 
         public Texture2D GetMapElementTexture(int elementId, Color fallbackColor)

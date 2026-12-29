@@ -643,8 +643,36 @@ def collect_character_motion_jobs(remake_dir: Optional[Path]) -> Tuple[Dict[str,
     if remake_dir is None or not remake_dir.is_dir():
         return jobs, counts
 
+    classic_hd_dir = remake_dir / "assets/characters/classic-qqtang-hd/exported"
     steam_hd_dir = remake_dir / "assets/characters/steam-hd-v5/exported"
     unified_dir = remake_dir / "assets/characters/unified-v3/exported"
+    if classic_hd_dir.is_dir():
+        for rid in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 18, 19, 20, 21, 22):
+            for d in ("N", "E", "S", "W"):
+                pngs = sorted(classic_hd_dir.glob(f"run_id_{rid}_{d}_*.png"))
+                if not pngs:
+                    continue
+                counts[f"roleid_{rid}_{d}"] = len(pngs)
+                for idx, png in enumerate(pngs):
+                    jobs[f"characters/run_id_{rid}_{d}_{idx}"] = png.relative_to(remake_dir).as_posix()
+                if 1 <= rid <= 4:
+                    slot = rid - 1
+                    counts[f"role_{slot}_{d}"] = len(pngs)
+                    for idx, png in enumerate(pngs):
+                        jobs[f"characters/run_{slot}_{d}_{idx}"] = png.relative_to(remake_dir).as_posix()
+        if jobs:
+            myth_hd_dir = remake_dir / "assets/characters/mythology-hd/exported"
+            if myth_hd_dir.is_dir():
+                for png in sorted(myth_hd_dir.glob("myth_run_*.png")):
+                    # myth_run_{slug}_{D}_{idx}
+                    parts = png.stem.rsplit("_", 2)
+                    if len(parts) == 3 and parts[1] in ("N", "E", "S", "W") and parts[2].isdigit():
+                        slug = parts[0][len("myth_run_"):]
+                        d, idx = parts[1], int(parts[2])
+                        ck = f"myth_{slug}_{d}"
+                        counts[ck] = max(counts.get(ck, 0), idx + 1)
+                        jobs[f"characters/{png.stem}"] = png.relative_to(remake_dir).as_posix()
+            return jobs, counts
     if steam_hd_dir.is_dir() or unified_dir.is_dir():
         for slot in range(4):
             for d in ("N", "E", "S", "W"):
@@ -657,6 +685,17 @@ def collect_character_motion_jobs(remake_dir: Optional[Path]) -> Tuple[Dict[str,
                 for idx, png in enumerate(pngs):
                     jobs[f"characters/run_{slot}_{d}_{idx}"] = png.relative_to(remake_dir).as_posix()
         if jobs:
+            myth_hd_dir = remake_dir / "assets/characters/mythology-hd/exported"
+            if myth_hd_dir.is_dir():
+                for png in sorted(myth_hd_dir.glob("myth_run_*.png")):
+                    # myth_run_{slug}_{D}_{idx}
+                    parts = png.stem.rsplit("_", 2)
+                    if len(parts) == 3 and parts[1] in ("N", "E", "S", "W") and parts[2].isdigit():
+                        slug = parts[0][len("myth_run_"):]
+                        d, idx = parts[1], int(parts[2])
+                        ck = f"myth_{slug}_{d}"
+                        counts[ck] = max(counts.get(ck, 0), idx + 1)
+                        jobs[f"characters/{png.stem}"] = png.relative_to(remake_dir).as_posix()
             return jobs, counts
 
     dir_sources: Dict[Tuple[int, str], Path] = {
@@ -873,10 +912,27 @@ def main() -> int:
                             }
 
         if args.remake_dir is not None:
+            ui_v3_export = args.remake_dir / "assets/ui-v3/exported"
+            if ui_v3_export.is_dir():
+                for src_file in sorted(ui_v3_export.rglob("*")):
+                    if not src_file.is_file():
+                        continue
+                    rel_sub = src_file.relative_to(ui_v3_export).as_posix()
+                    if src_file.suffix.lower() == ".png":
+                        jobs[rel_sub[:-4]] = f"assets/ui-v3/exported/{rel_sub}"
+                    elif src_file.name == "slices.txt":
+                        dst_txt = daoist_dir / rel_sub
+                        dst_txt.parent.mkdir(parents=True, exist_ok=True)
+                        dst_txt.write_bytes(src_file.read_bytes())
+
             jobs.update(local_map_replacements(args.remake_dir, wanted))
             for folder, prefix in (
                 ("assets/characters/unified-v3/exported", "characters"),
                 ("assets/characters/steam-hd-v5/exported", "characters"),
+                ("assets/characters/classic-qqtang-hd/exported", "characters"),
+                ("assets/characters/classic-qqtang-hd/portraits", "portraits"),
+                ("assets/characters/mythology-hd/exported", "characters"),
+                ("assets/characters/mythology-hd/portraits", "portraits"),
                 ("assets/maps/redesign-v2/exported", "maps"),
                 ("assets/maps/redesign-v2/legacy-mirror", "maps"),
                 ("assets/maps/unified-v3/exported", "maps"),
@@ -889,7 +945,7 @@ def main() -> int:
                 pdir = args.remake_dir / folder
                 if pdir.is_dir():
                     for png in pdir.glob("*.png"):
-                        if png.stem.startswith(("role_", "trapped_", "elem_", "ground_slab_", "thumb_", "scene_", "item_", "pet_")):
+                        if png.stem.startswith(("role_", "roleid_", "trapped_", "avatar_", "figure_", "myth_", "elem_", "ground_slab_", "thumb_", "scene_", "item_", "pet_")):
                             jobs[f"{prefix}/{png.stem}"] = f"{folder}/{png.name}"
 
         if not args.no_icons:

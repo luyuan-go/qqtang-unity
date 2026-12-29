@@ -296,7 +296,7 @@ namespace Qqtang.UnityClient.UI
                 foreach (var m in rec.Materials)
                 {
                     mats += $"{m.name}×{m.qty} ";
-                    for (int k = 0; k < m.qty; k++) matIds.Add(m.itemId);
+                    matIds.Add(m.itemId);
                 }
 
                 var col = UiFactory.CreateEmpty(row, "Col");
@@ -309,7 +309,7 @@ namespace Qqtang.UnityClient.UI
 
                 var capturedRec = rec;
                 var capturedMats = matIds;
-                UiFactory.CreateButton(row, "合成", () => _ctx.App.RequestCombineForge(capturedRec.ProductItemId, capturedRec.BookItemId, capturedMats),
+                UiFactory.CreateButton(row, "合成", () => _ctx.App.RequestCombineForge(capturedRec.ProductItemId, 0, capturedMats),
                     UiFactory.AccentCeladon, fontSize: 12, width: 68f, height: 30f);
             }
         }

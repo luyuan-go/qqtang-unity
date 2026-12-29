@@ -69,6 +69,15 @@ namespace Qqtang.Core.State
         public bool PurpleDiamondOnly;
     }
 
+    /// <summary>Zero-P2W pure cosmetic hero appearance from the Five Chinese Classics (Three Kingdoms / Water Margin / Journey to the West / Shanhaijing / Fengshen).</summary>
+    public sealed class MythHeroEntry
+    {
+        public string Slug;
+        public string Name;
+        public string Series;
+        public byte BaseRoleId;
+    }
+
     /// <summary>
     /// Pure-C# loader for server JSON catalogs, optional local Commodity.ini, and exact progression rank titles.
     /// Zero Unity or NuGet dependencies so it works identically in headless CoreTests and Unity builds.
@@ -173,25 +182,68 @@ namespace Qqtang.Core.State
             return ((byte)idx, minP, nextP, prog);
         }
 
+        // All 20 playable original QQTang 5.2 roles (matching server/internal/game/rolecatalog/combat.go 1:1)
         public static readonly RoleInfoEntry[] Roles =
         {
-            new RoleInfoEntry { RoleId = 1,  DaoistName = "清微童子", ClassicName = "小乖", BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 2,  DaoistName = "玄素仙姬", ClassicName = "糖果", BaseSpeed = 6, BaseBombs = 1, BasePower = 1 },
-            new RoleInfoEntry { RoleId = 3,  DaoistName = "火葫芦道长", ClassicName = "大嘴", BaseSpeed = 4, BaseBombs = 2, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 4,  DaoistName = "碧波灵女", ClassicName = "贝贝", BaseSpeed = 5, BaseBombs = 2, BasePower = 1 },
-            new RoleInfoEntry { RoleId = 5,  DaoistName = "云游小道", ClassicName = "小齐", BaseSpeed = 6, BaseBombs = 1, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 6,  DaoistName = "金丹炼士", ClassicName = "波波", BaseSpeed = 4, BaseBombs = 1, BasePower = 3 },
-            new RoleInfoEntry { RoleId = 7,  DaoistName = "剑心真人", ClassicName = "影",   BaseSpeed = 6, BaseBombs = 2, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 8,  DaoistName = "玉清仙子", ClassicName = "嘟嘟", BaseSpeed = 5, BaseBombs = 2, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 9,  DaoistName = "太极童子", ClassicName = "包子", BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 13, DaoistName = "紫霞尊者", ClassicName = "紫钻1", BaseSpeed = 6, BaseBombs = 2, BasePower = 2, PurpleDiamondOnly = true },
-            new RoleInfoEntry { RoleId = 14, DaoistName = "玄雷天师", ClassicName = "紫钻2", BaseSpeed = 6, BaseBombs = 2, BasePower = 3, PurpleDiamondOnly = true },
-            new RoleInfoEntry { RoleId = 18, DaoistName = "青莲道童", ClassicName = "小美", BaseSpeed = 5, BaseBombs = 2, BasePower = 1 },
-            new RoleInfoEntry { RoleId = 19, DaoistName = "御风散人", ClassicName = "阿酷", BaseSpeed = 6, BaseBombs = 1, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 20, DaoistName = "灵符师妹", ClassicName = "琳琳", BaseSpeed = 5, BaseBombs = 2, BasePower = 2 },
-            new RoleInfoEntry { RoleId = 21, DaoistName = "墨竹书生", ClassicName = "墨客", BaseSpeed = 5, BaseBombs = 1, BasePower = 3 },
-            new RoleInfoEntry { RoleId = 22, DaoistName = "丹青小仙", ClassicName = "糖宝", BaseSpeed = 6, BaseBombs = 2, BasePower = 1 }
+            new RoleInfoEntry { RoleId = 1,  DaoistName = "毛毛",     ClassicName = "毛毛",     BaseSpeed = 4, BaseBombs = 2, BasePower = 2 },
+            new RoleInfoEntry { RoleId = 2,  DaoistName = "阿莎",     ClassicName = "阿莎",     BaseSpeed = 4, BaseBombs = 2, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 3,  DaoistName = "包子",     ClassicName = "包子",     BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
+            new RoleInfoEntry { RoleId = 4,  DaoistName = "可乐",     ClassicName = "可乐",     BaseSpeed = 4, BaseBombs = 1, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 5,  DaoistName = "小虾米",   ClassicName = "小虾米",   BaseSpeed = 3, BaseBombs = 2, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 6,  DaoistName = "波波丽",   ClassicName = "波波丽",   BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
+            new RoleInfoEntry { RoleId = 7,  DaoistName = "火影",     ClassicName = "火影",     BaseSpeed = 3, BaseBombs = 1, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 8,  DaoistName = "小倩",     ClassicName = "小倩",     BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
+            new RoleInfoEntry { RoleId = 9,  DaoistName = "春丽",     ClassicName = "春丽",     BaseSpeed = 5, BaseBombs = 2, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 10, DaoistName = "哪吒",     ClassicName = "哪吒",     BaseSpeed = 5, BaseBombs = 3, BasePower = 4, PurpleDiamondOnly = true },
+            new RoleInfoEntry { RoleId = 11, DaoistName = "糖果公主", ClassicName = "糖果公主", BaseSpeed = 5, BaseBombs = 3, BasePower = 4, PurpleDiamondOnly = true },
+            new RoleInfoEntry { RoleId = 13, DaoistName = "玛利亚",   ClassicName = "玛利亚",   BaseSpeed = 4, BaseBombs = 2, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 14, DaoistName = "海王子",   ClassicName = "海王子",   BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
+            new RoleInfoEntry { RoleId = 15, DaoistName = "泰坦",     ClassicName = "泰坦",     BaseSpeed = 4, BaseBombs = 2, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 16, DaoistName = "小悟空",   ClassicName = "小悟空",   BaseSpeed = 4, BaseBombs = 1, BasePower = 3 },
+            new RoleInfoEntry { RoleId = 18, DaoistName = "精灵伊丹", ClassicName = "精灵伊丹", BaseSpeed = 5, BaseBombs = 1, BasePower = 1 },
+            new RoleInfoEntry { RoleId = 19, DaoistName = "魔法师泰比", ClassicName = "魔法师泰比", BaseSpeed = 4, BaseBombs = 2, BasePower = 1 },
+            new RoleInfoEntry { RoleId = 20, DaoistName = "公主克莉丝", ClassicName = "公主克莉丝", BaseSpeed = 4, BaseBombs = 2, BasePower = 1 },
+            new RoleInfoEntry { RoleId = 21, DaoistName = "战士多吉", ClassicName = "战士多吉", BaseSpeed = 3, BaseBombs = 2, BasePower = 1 },
+            new RoleInfoEntry { RoleId = 22, DaoistName = "杰王子",   ClassicName = "杰王子",   BaseSpeed = 5, BaseBombs = 2, BasePower = 3 }
         };
+
+        // 25 Zero-P2W Chinese Classics & Mythology pure-cosmetic heroes (5 per classic, backed by 512px HD sheets)
+        public static readonly MythHeroEntry[] MythHeroes =
+        {
+            new MythHeroEntry { Slug = "guanyu",      Name = "关羽",     Series = "三国",   BaseRoleId = 1 },
+            new MythHeroEntry { Slug = "zhaoyun",     Name = "赵云",     Series = "三国",   BaseRoleId = 14 },
+            new MythHeroEntry { Slug = "zhugeliang",  Name = "诸葛亮",   Series = "三国",   BaseRoleId = 19 },
+            new MythHeroEntry { Slug = "lvbu",        Name = "吕布",     Series = "三国",   BaseRoleId = 10 },
+            new MythHeroEntry { Slug = "diaochan",    Name = "貂蝉",     Series = "三国",   BaseRoleId = 2 },
+            new MythHeroEntry { Slug = "wusong",      Name = "武松",     Series = "水浒",   BaseRoleId = 5 },
+            new MythHeroEntry { Slug = "luzhishen",   Name = "鲁智深",   Series = "水浒",   BaseRoleId = 3 },
+            new MythHeroEntry { Slug = "linchong",    Name = "林冲",     Series = "水浒",   BaseRoleId = 4 },
+            new MythHeroEntry { Slug = "likui",       Name = "李逵",     Series = "水浒",   BaseRoleId = 21 },
+            new MythHeroEntry { Slug = "husanniang",  Name = "扈三娘",   Series = "水浒",   BaseRoleId = 9 },
+            new MythHeroEntry { Slug = "wukong",      Name = "孙悟空",   Series = "西游记", BaseRoleId = 16 },
+            new MythHeroEntry { Slug = "bajie",       Name = "猪八戒",   Series = "西游记", BaseRoleId = 3 },
+            new MythHeroEntry { Slug = "wujing",      Name = "沙悟净",   Series = "西游记", BaseRoleId = 5 },
+            new MythHeroEntry { Slug = "tangseng",    Name = "唐三藏",   Series = "西游记", BaseRoleId = 6 },
+            new MythHeroEntry { Slug = "tieshan",     Name = "铁扇公主", Series = "西游记", BaseRoleId = 13 },
+            new MythHeroEntry { Slug = "jiuwei",      Name = "九尾狐",   Series = "山海经", BaseRoleId = 8 },
+            new MythHeroEntry { Slug = "baize",       Name = "白泽",     Series = "山海经", BaseRoleId = 22 },
+            new MythHeroEntry { Slug = "jingwei",     Name = "精卫",     Series = "山海经", BaseRoleId = 18 },
+            new MythHeroEntry { Slug = "xingtian",    Name = "刑天",     Series = "山海经", BaseRoleId = 15 },
+            new MythHeroEntry { Slug = "yinglong",    Name = "应龙",     Series = "山海经", BaseRoleId = 10 },
+            new MythHeroEntry { Slug = "jiangziya",   Name = "姜子牙",   Series = "封神",   BaseRoleId = 19 },
+            new MythHeroEntry { Slug = "yangjian",    Name = "杨戬",     Series = "封神",   BaseRoleId = 7 },
+            new MythHeroEntry { Slug = "lotus_nezha", Name = "莲花哪吒", Series = "封神",   BaseRoleId = 10 },
+            new MythHeroEntry { Slug = "daji",        Name = "妲己",     Series = "封神",   BaseRoleId = 11 },
+            new MythHeroEntry { Slug = "leizhenzi",   Name = "雷震子",   Series = "封神",   BaseRoleId = 14 },
+        };
+
+        public static MythHeroEntry GetMythHero(string slug)
+        {
+            if (string.IsNullOrEmpty(slug)) return null;
+            foreach (var h in MythHeroes)
+                if (string.Equals(h.Slug, slug, StringComparison.OrdinalIgnoreCase)) return h;
+            return null;
+        }
 
         public static string GetRankTitle(ushort degree)
         {

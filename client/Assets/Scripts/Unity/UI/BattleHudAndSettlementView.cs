@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using Qqtang.Core.Battle;
 using Qqtang.Core.Protocol;
@@ -60,6 +61,9 @@ namespace Qqtang.UnityClient.UI
         private readonly Image _settlementCrestImage;
         private readonly Text _settlementReturnLabel;
         private readonly RectTransform _scoreboardContent;
+        private readonly RectTransform _pauseCard;
+        private readonly RectTransform _pauseReportBox;
+        private readonly HashSet<ushort> _reportedPids = new HashSet<ushort>();
 
         public bool IsPauseOpen => PauseModal.gameObject.activeSelf;
         public bool IsChatInputFocused => _miniChatInputRow.gameObject.activeSelf && _miniChatInput != null && _miniChatInput.isFocused;
@@ -180,14 +184,17 @@ namespace Qqtang.UnityClient.UI
             // --- ESC PAUSE MODAL (ornate 9-slice Daoist window_frame) ---
             PauseModal = UiFactory.CreatePanel(parent, "BattlePauseModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(PauseModal);
-            var pCard = UiFactory.CreateWindowFrame(PauseModal, "PauseCard");
-            pCard.anchorMin = pCard.anchorMax = pCard.pivot = new Vector2(0.5f, 0.5f);
-            pCard.sizeDelta = new Vector2(360f, 270f);
-            UiFactory.AddVLayout(pCard.gameObject, 12f, 30, 24);
-            UiFactory.CreateTitlePlaque(pCard, "对 局 菜 单", 18, 40f);
-            UiFactory.CreateButton(pCard, "继续对局", () => PauseModal.gameObject.SetActive(false), UiFactory.AccentCeladon, fontSize: 15, height: 42f);
-            UiFactory.CreateButton(pCard, "切换移动端触控摇杆", () => _ctx.App.ToggleTouchControlsPreview(), UiFactory.AccentMuted, fontSize: 13, height: 36f);
-            UiFactory.CreateButton(pCard, "放弃本局并返回", () =>
+            _pauseCard = UiFactory.CreateWindowFrame(PauseModal, "PauseCard");
+            _pauseCard.anchorMin = _pauseCard.anchorMax = _pauseCard.pivot = new Vector2(0.5f, 0.5f);
+            _pauseCard.sizeDelta = new Vector2(360f, 270f);
+            UiFactory.AddVLayout(_pauseCard.gameObject, 12f, 30, 24);
+            UiFactory.CreateTitlePlaque(_pauseCard, "对 局 菜 单", 18, 40f);
+            UiFactory.CreateButton(_pauseCard, "继续对局", () => PauseModal.gameObject.SetActive(false), UiFactory.AccentCeladon, fontSize: 15, height: 42f);
+            UiFactory.CreateButton(_pauseCard, "切换移动端触控摇杆", () => _ctx.App.ToggleTouchControlsPreview(), UiFactory.AccentMuted, fontSize: 13, height: 36f);
+            _pauseReportBox = UiFactory.CreateEmpty(_pauseCard, "PauseReportBox");
+            UiFactory.AddVLayout(_pauseReportBox.gameObject, 6f, 0, 0);
+            _pauseReportBox.gameObject.SetActive(false);
+            UiFactory.CreateButton(_pauseCard, "放弃本局并返回", () =>
             {
                 PauseModal.gameObject.SetActive(false);
                 _ctx.App.RequestLeaveRoom();
@@ -287,6 +294,7 @@ namespace Qqtang.UnityClient.UI
                 _lastLocalStatsHash = long.MinValue;
                 _lastHotbarHash = long.MinValue;
                 _lastPingKey = int.MinValue;
+                _reportedPids.Clear();
                 TouchControls.RefreshVisibility();
             }
         }
@@ -295,8 +303,42 @@ namespace Qqtang.UnityClient.UI
         {
             if (!HudRoot.gameObject.activeSelf) return;
             bool next = !PauseModal.gameObject.activeSelf;
+            if (next) RefreshPauseReportButtons();
             PauseModal.gameObject.SetActive(next);
             if (next) TouchControls.ResetInput();
+        }
+
+        private void RefreshPauseReportButtons()
+        {
+            UiFactory.ClearChildren(_pauseReportBox);
+            int count = 0;
+            if (_ctx.App.CanReportPlayers)
+            {
+                ushort myPid = _ctx.Store.PlayerId;
+                foreach (var m in _ctx.Store.RoomMembers)
+                {
+                    if (m.PlayerId == 0 || m.PlayerId == myPid) continue;
+                    ushort pid = m.PlayerId;
+                    bool already = _reportedPids.Contains(pid);
+                    string nick = string.IsNullOrEmpty(m.Nickname) ? $"玩家 #{pid}" : m.Nickname;
+                    Button btn = null;
+                    btn = UiFactory.CreateButton(_pauseReportBox, already ? $"已举报 {nick}" : $"举报 {nick}", () =>
+                    {
+                        if (!_reportedPids.Add(pid)) return;
+                        _ctx.App.RequestReportPlayer(pid);
+                        if (btn != null)
+                        {
+                            btn.interactable = false;
+                            var lbl = btn.GetComponentInChildren<Text>();
+                            if (lbl != null) lbl.text = $"已举报 {nick}";
+                        }
+                    }, UiFactory.AccentMuted, fontSize: 13, height: 32f);
+                    if (already) btn.interactable = false;
+                    count++;
+                }
+            }
+            _pauseReportBox.gameObject.SetActive(count > 0);
+            _pauseCard.sizeDelta = new Vector2(360f, 270f + (count > 0 ? count * 38f + 6f : 0f));
         }
 
         public void ToggleBattleChat()
@@ -717,7 +759,26 @@ namespace Qqtang.UnityClient.UI
                     if (r.Fields.Count >= 3)
                         detail = $"积分+{r.Point} | 杀:{r.Fields[0].count} 救:{r.Fields[1].count} 奖:{r.Fields[2].score}";
                     var pTxt = UiFactory.CreateText(row, detail, 12, UiFactory.AccentCeladon, TextAnchor.MiddleRight, FontStyle.Bold);
-                    UiFactory.SetLayout(pTxt.gameObject, prefW: 240f, prefH: 32f);
+                    UiFactory.SetLayout(pTxt.gameObject, prefW: 220f, prefH: 32f);
+
+                    if (_ctx.App.CanReportPlayers && r.PlayerId != myPid)
+                    {
+                        ushort pid = r.PlayerId;
+                        bool already = _reportedPids.Contains(pid);
+                        Button rptBtn = null;
+                        rptBtn = UiFactory.CreateButton(row, already ? "已举报" : "举报", () =>
+                        {
+                            if (!_reportedPids.Add(pid)) return;
+                            _ctx.App.RequestReportPlayer(pid);
+                            if (rptBtn != null)
+                            {
+                                rptBtn.interactable = false;
+                                var lbl = rptBtn.GetComponentInChildren<Text>();
+                                if (lbl != null) lbl.text = "已举报";
+                            }
+                        }, UiFactory.AccentMuted, fontSize: 12, width: 64f, height: 30f);
+                        if (already) rptBtn.interactable = false;
+                    }
                 }
             }
         }

@@ -42,10 +42,12 @@ namespace Qqtang.UnityClient.UI
         public static readonly Color AccentMuted = new Color(0.90f, 0.85f, 0.74f, 1f);
 
         public static readonly Color TextInk = new Color(0.12f, 0.26f, 0.21f, 1f);
+        public static readonly Color TextLight = TextInk;
         public static readonly Color TextSubtle = new Color(0.36f, 0.42f, 0.36f, 1f);
         public static readonly Color TextOnDark = new Color(1.00f, 0.97f, 0.88f, 1f);
         public static readonly Color BorderGold = new Color(0.80f, 0.62f, 0.26f, 0.75f);
         public static readonly Color LineSoft = new Color(0.62f, 0.50f, 0.26f, 0.26f);
+        public static readonly Color BorderSubtle = LineSoft;
 
         // Labels: one colour per kind of match, the same on every screen.
         public static readonly Color TagRed = new Color(0.88f, 0.31f, 0.24f, 1f);
@@ -250,7 +252,7 @@ namespace Qqtang.UnityClient.UI
         public static Image CreateIcon(Transform parent, string icon, float size) => CreatePicture(parent, "Icon_" + icon, Icon(icon), size, size);
 
         /// <summary>A full-screen picture that is cropped, never squeezed, whatever the shape of the screen.</summary>
-        public static void AttachBackdropImage(RectTransform parent, Sprite bgSprite, float dim = 0f)
+        public static void AttachBackdropImage(RectTransform parent, Sprite bgSprite, float scrimAlpha = 0f)
         {
             if (parent == null || bgSprite == null) return;
             if (parent.TryGetComponent(out Image rootImg)) rootImg.color = BgInkDeep;
@@ -258,7 +260,7 @@ namespace Qqtang.UnityClient.UI
             var img = CreatePicture(parent, "Backdrop", bgSprite);
             img.transform.SetAsFirstSibling();
             img.preserveAspect = false;
-            img.color = Color.Lerp(Color.white, Color.black, dim);
+            img.color = Color.Lerp(Color.white, Color.black, scrimAlpha);
             var fit = img.gameObject.AddComponent<AspectRatioFitter>();
             fit.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
             fit.aspectRatio = bgSprite.rect.width / Mathf.Max(1f, bgSprite.rect.height);
@@ -745,5 +747,204 @@ namespace Qqtang.UnityClient.UI
 
         private static bool IsNearly(Color a, Color b) =>
             Mathf.Abs(a.r - b.r) < 0.02f && Mathf.Abs(a.g - b.g) < 0.02f && Mathf.Abs(a.b - b.b) < 0.02f;
+
+        // ---------------------------------------------------------------- compatibility helpers for existing screens
+
+        public static RectTransform CreateSpringShellFrame(Transform parent, string name, Vector2 outerSize, string plaqueTitle, out RectTransform shellRoot)
+        {
+            if (Art != null && Art.TryGetUiSkin("window", out _))
+            {
+                shellRoot = CreateWindow(parent, name, plaqueTitle ?? string.Empty, out var body);
+                shellRoot.anchorMin = shellRoot.anchorMax = shellRoot.pivot = new Vector2(0.5f, 0.5f);
+                shellRoot.sizeDelta = outerSize;
+                return body;
+            }
+
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(parent, false);
+            shellRoot = go.GetComponent<RectTransform>();
+            shellRoot.anchorMin = shellRoot.anchorMax = shellRoot.pivot = new Vector2(0.5f, 0.5f);
+            shellRoot.sizeDelta = outerSize;
+
+            var img = go.GetComponent<Image>();
+            Sprite springShell = Art?.GetSpringWindowFrameSprite();
+            if (springShell != null)
+            {
+                img.sprite = springShell;
+                img.type = Image.Type.Simple;
+                img.preserveAspect = false;
+                img.color = Color.white;
+                if (!string.IsNullOrEmpty(plaqueTitle))
+                {
+                    var titleText = CreateText(shellRoot, plaqueTitle, 18, GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+                    AddTextShadow(titleText.gameObject, new Color(0.04f, 0.14f, 0.10f, 0.90f));
+                    var tRt = titleText.rectTransform;
+                    tRt.anchorMin = new Vector2(0.30f, 0.855f);
+                    tRt.anchorMax = new Vector2(0.70f, 0.950f);
+                    tRt.offsetMin = tRt.offsetMax = Vector2.zero;
+                }
+                var inner = CreateEmpty(shellRoot, "InnerContent");
+                inner.anchorMin = new Vector2(0.085f, 0.085f);
+                inner.anchorMax = new Vector2(0.915f, 0.825f);
+                inner.offsetMin = inner.offsetMax = Vector2.zero;
+                return inner;
+            }
+
+            Dress(img, "window", BgSlateCard);
+            var fallbackInner = CreateEmpty(shellRoot, "InnerContent");
+            Stretch(fallbackInner, 24f, 20f, 24f, 24f);
+            return fallbackInner;
+        }
+
+        public static RectTransform CreateSpringSeatCard(Transform parent, string name)
+        {
+            if (Art != null && Art.TryGetUiSkin("seat", out _))
+            {
+                var rt = CreateSkinned(parent, name, "seat", BgSlateLight, blocksClicks: true);
+                AttachContactShadow(rt.GetComponent<Image>(), -2.2f, 0.15f);
+                return rt;
+            }
+            Sprite seatSprite = Art?.GetSeatCardSpringSprite();
+            if (seatSprite != null)
+            {
+                var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+                go.transform.SetParent(parent, false);
+                var img = go.GetComponent<Image>();
+                img.sprite = seatSprite;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = 3.8f;
+                img.color = Color.white;
+                return go.GetComponent<RectTransform>();
+            }
+            return CreatePanel(parent, name, BgSlateLight, BorderSubtle);
+        }
+
+        public static void ApplyHudBarSkin(RectTransform bar)
+        {
+            if (bar == null || Art == null || !bar.TryGetComponent(out Image img)) return;
+            if (Art.TryGetUiSkin("capsule_dark", out _))
+            {
+                Dress(img, "capsule_dark", BgHudDark);
+                if (bar.TryGetComponent(out Outline ol)) UnityEngine.Object.Destroy(ol);
+                return;
+            }
+            Sprite hudSprite = Art.GetHudBarSpringSprite();
+            if (hudSprite == null) return;
+            img.sprite = hudSprite;
+            img.type = Image.Type.Sliced;
+            img.pixelsPerUnitMultiplier = 1.6f;
+            img.color = Color.white;
+            if (bar.TryGetComponent(out Outline outline)) UnityEngine.Object.Destroy(outline);
+        }
+
+        public static RectTransform CreateWindowFrame(Transform parent, string name)
+        {
+            if (Art != null && Art.TryGetUiSkin("window", out _))
+                return CreatePanel(parent, name, BgSlateCard);
+
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(parent, false);
+            var img = go.GetComponent<Image>();
+            Sprite frame = Art?.GetSlicedUiSprite("ui/dialog_frame_spring", new Vector4(180f, 180f, 180f, 180f))
+                        ?? Art?.GetSlicedUiSprite("ui/window_frame", new Vector4(72f, 72f, 72f, 72f));
+            if (frame != null)
+            {
+                img.sprite = frame;
+                img.type = Image.Type.Sliced;
+                img.pixelsPerUnitMultiplier = frame.texture.width > 1000 ? 4.2f : 2.6f;
+                img.color = Color.white;
+            }
+            else
+            {
+                img.color = BgSlateCard;
+                var outline = go.AddComponent<Outline>();
+                outline.effectColor = BorderGold;
+                outline.effectDistance = new Vector2(2f, -2f);
+            }
+            return go.GetComponent<RectTransform>();
+        }
+
+        public static RectTransform CreateTitlePlaque(Transform parent, string title, int fontSize = 18, float height = 40f)
+        {
+            RectTransform rt;
+            if (Art != null && Art.TryGetUiSkin("plaque", out _))
+            {
+                rt = CreateSkinned(parent, "Plaque_" + title, "plaque", AccentCeladon);
+                AttachContactShadow(rt.GetComponent<Image>(), -2.6f, 0.22f, jadeShadow: true);
+            }
+            else
+            {
+                var go = new GameObject("Plaque_" + title, typeof(RectTransform), typeof(Image));
+                go.transform.SetParent(parent, false);
+                var img = go.GetComponent<Image>();
+                Sprite plaque = Art?.GetSlicedUiSprite("ui/title_plaque", new Vector4(140f, 48f, 140f, 48f));
+                if (plaque != null)
+                {
+                    img.sprite = plaque;
+                    img.type = Image.Type.Sliced;
+                    img.pixelsPerUnitMultiplier = 3.2f;
+                    img.color = Color.white;
+                }
+                else
+                {
+                    img.color = AccentCeladon;
+                }
+                rt = go.GetComponent<RectTransform>();
+            }
+
+            var txt = CreateText(rt, title, fontSize, TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            Stretch(txt.rectTransform, 28f, 4f, 28f, 4f);
+            AddTextOutlineAndShadow(txt, new Color(0.02f, 0.15f, 0.10f, 0.88f), new Color(0.01f, 0.10f, 0.06f, 0.82f));
+            SetLayout(rt.gameObject, prefH: height);
+            return rt;
+        }
+
+        public static Button CreateTabButton(Transform parent, string label, string iconKey, Action onClick, float width = 104f, float height = 38f)
+        {
+            var btn = NewButton(parent, "Tab_" + label, "btn_cream", AccentMuted, onClick);
+            AddHLayout(btn.gameObject, 4f, 10, 4, TextAnchor.MiddleCenter);
+            Sprite icon = !string.IsNullOrEmpty(iconKey) ? (Art?.GetUiIconSprite(iconKey) ?? Icon(iconKey)) : null;
+            if (icon != null)
+            {
+                var iImg = CreatePicture(btn.transform, "Icon", icon, 20f, 20f);
+                iImg.raycastTarget = false;
+            }
+            var txt = CreateLabel(btn.transform, label, 14, TextInk, TextAnchor.MiddleCenter);
+            SetLayout(txt.gameObject, flexW: 1f, prefH: height - 8f);
+            SetLayout(btn.gameObject, width > 0f ? width : -1f, height > 0f ? height : -1f);
+            ApplyTabVisual(btn, false);
+            return btn;
+        }
+
+        public static void ApplyTabVisual(Button btn, bool active)
+        {
+            if (btn == null) return;
+            var img = btn.GetComponent<Image>();
+            if (img != null)
+            {
+                if (Art != null && Art.TryGetUiSkin(active ? "btn_jade" : "btn_cream", out _))
+                {
+                    Dress(img, active ? "btn_jade" : "btn_cream", active ? AccentCeladon : AccentMuted);
+                }
+                else
+                {
+                    Sprite sp = Art?.GetSlicedUiSprite(active ? "ui/controls/tab_active" : "ui/controls/tab_normal", new Vector4(24f, 18f, 24f, 22f));
+                    if (sp != null)
+                    {
+                        img.sprite = sp;
+                        img.type = Image.Type.Sliced;
+                        img.pixelsPerUnitMultiplier = 2.2f;
+                        img.color = Color.white;
+                    }
+                    else
+                    {
+                        img.color = active ? AccentCeladon : AccentMuted;
+                    }
+                }
+            }
+            var txt = btn.GetComponentInChildren<Text>();
+            if (txt != null)
+                txt.color = active ? TextOnDark : TextInk;
+        }
     }
 }

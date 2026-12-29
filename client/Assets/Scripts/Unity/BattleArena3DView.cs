@@ -758,13 +758,22 @@ namespace Qqtang.UnityClient
                 : (obj.IsBreakable ? new Color(0.78f, 0.56f, 0.30f) : new Color(0.38f, 0.48f, 0.46f));
 
             Sprite sprite = null;
-            if (obj.Layer == 2 && obj.FootprintWidth <= 1 && obj.FootprintHeight <= 1 &&
-                (obj.ElementId == 3001 || obj.ElementId == 3002 || obj.ElementId == 3003 || obj.ElementId == 3053))
+            if (obj.Layer == 2 && obj.FootprintWidth <= 1 && obj.FootprintHeight <= 1)
             {
-                sprite = _art.GetGroundSlabSubSprite("ground_slab_china", obj.AnchorRow, obj.AnchorCol, 4);
+                string slabKey = null;
+                if (obj.ElementId == 3001 || obj.ElementId == 3002 || obj.ElementId == 3003 || obj.ElementId == 3053)
+                    slabKey = "ground_slab_china";
+                else if (obj.ElementId == 5001 || obj.ElementId == 5019)
+                    slabKey = "ground_slab_water";
+                else if (obj.ElementId == 2001 || obj.ElementId == 2013)
+                    slabKey = "ground_slab_snow";
+                if (slabKey != null)
+                    sprite = _art.GetGroundSlabSubSprite(slabKey, obj.AnchorRow, obj.AnchorCol, 4);
             }
             if (sprite == null)
-                sprite = _art.GetMapElementSprite(obj.ElementId, fallback);
+                sprite = obj.Layer <= 1
+                    ? _art.GetMapElementVariantSprite(obj.ElementId, obj.AnchorRow, obj.AnchorCol, fallback)
+                    : _art.GetMapElementSprite(obj.ElementId, fallback);
 
             float worldW = obj.FootprintWidth * CellPixels;
             float worldH = obj.FootprintHeight * CellPixels;
@@ -1251,32 +1260,45 @@ namespace Qqtang.UnityClient
 
                 // Select crisp sprite: Trapped / Transformation / Real 4-dir Run Frame / Idle
                 Color teamColor = TeamColor(actor.TeamId);
+                string mythSkin = actor.IsLocal ? _art.LocalHeroSkinSlug : null;
+                bool useMyth = !string.IsNullOrEmpty(mythSkin);
                 if (isTrapped)
                 {
-                    vis.Body.sprite = CachedTrappedSprite(vis.RoleId, teamColor);
+                    vis.Body.sprite = (useMyth ? _art.GetMythTrappedSprite(mythSkin, teamColor) : null)
+                        ?? CachedTrappedSprite(vis.RoleId, teamColor);
                     vis.SpriteTransform.localScale = Vector3.one * 1.48f;
                 }
                 else if (actor.AvatarRoleId != 0)
                 {
                     vis.Body.sprite = CachedTransformationSprite(actor.AvatarRoleId, teamColor)
+                        ?? (useMyth ? _art.GetMythCharacterSprite(mythSkin, DirectionSuffix(actor.Facing), teamColor) : null)
                         ?? CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
                     float breathe = 1.72f + (actor.Moving ? 0.06f * Mathf.Sin(Time.time * 12f) : 0.02f * Mathf.Sin(Time.time * 3.5f));
                     vis.SpriteTransform.localScale = Vector3.one * breathe;
                 }
                 else if (actor.Moving)
                 {
-                    int frameCount = CachedRunFrameCount(vis.RoleId, actor.Facing);
+                    string dirSuffix = DirectionSuffix(actor.Facing);
+                    int frameCount = useMyth ? _art.GetMythRunFrameCount(mythSkin, dirSuffix) : CachedRunFrameCount(vis.RoleId, actor.Facing);
+                    if (useMyth && frameCount <= 0)
+                    {
+                        useMyth = false;
+                        frameCount = CachedRunFrameCount(vis.RoleId, actor.Facing);
+                    }
                     float fps = frameCount >= 12 ? (12f + actor.SpeedRate * 1.1f)
                         : (frameCount >= 8 ? (11.5f + actor.SpeedRate * 0.95f) : (8f + actor.SpeedRate * 0.7f));
                     vis.WalkCycleTime += Time.deltaTime * fps;
                     if (frameCount > 0)
                     {
-                        vis.Body.sprite = CachedRunSprite(vis.RoleId, actor.Facing, Mathf.FloorToInt(vis.WalkCycleTime), frameCount, teamColor);
+                        vis.Body.sprite = useMyth
+                            ? _art.GetMythRunSprite(mythSkin, dirSuffix, Mathf.FloorToInt(vis.WalkCycleTime), teamColor)
+                            : CachedRunSprite(vis.RoleId, actor.Facing, Mathf.FloorToInt(vis.WalkCycleTime), frameCount, teamColor);
                         vis.SpriteTransform.localScale = Vector3.one * 1.62f;
                     }
                     else
                     {
-                        vis.Body.sprite = CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
+                        vis.Body.sprite = (useMyth ? _art.GetMythCharacterSprite(mythSkin, dirSuffix, teamColor) : null)
+                            ?? CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
                         float bob = 1f + 0.04f * Mathf.Sin(Time.time * 14f);
                         vis.SpriteTransform.localScale = new Vector3(1.62f / bob, 1.62f * bob, 1f);
                     }
@@ -1284,7 +1306,8 @@ namespace Qqtang.UnityClient
                 else
                 {
                     vis.WalkCycleTime = 0f;
-                    vis.Body.sprite = CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
+                    vis.Body.sprite = (useMyth ? _art.GetMythCharacterSprite(mythSkin, DirectionSuffix(actor.Facing), teamColor) : null)
+                        ?? CachedIdleSprite(vis.RoleId, actor.Facing, teamColor);
                     float idleBreath = 1f + 0.018f * Mathf.Sin(Time.time * 3.2f + actor.PlayerId);
                     vis.SpriteTransform.localScale = new Vector3(1.62f / idleBreath, 1.62f * idleBreath, 1f);
                 }
