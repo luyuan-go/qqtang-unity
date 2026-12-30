@@ -127,6 +127,7 @@ namespace Qqtang.UnityClient.UI
             _pingText = UiFactory.CreateText(topBar, "延迟 --", 11, UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Bold);
             UiFactory.SetLayout(_pingText.gameObject, prefW: 58f, prefH: 32f);
 
+            UiFactory.CreateButton(topBar, "庆典活动", () => ActivityWorkshopModalView.Open(_ctx, inRoom: false, onOpenShopPass: () => OnTabSelected?.Invoke(MainTab.Shop)), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 12, width: 72f, height: 32f);
             UiFactory.CreateButton(topBar, "战绩", OpenProfileModal, UiFactory.AccentCeladon, fontSize: 12, width: 52f, height: 32f);
             UiFactory.CreateButton(topBar, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 12, width: 52f, height: 32f);
             UiFactory.CreateButton(topBar, "注销", () => _ctx.App.RequestLogout(), UiFactory.AccentDanger, fontSize: 12, width: 52f, height: 32f);

@@ -10,11 +10,36 @@ using UnityEngine.UI;
 namespace Qqtang.UnityClient.UI
 {
     /// <summary>
-    /// Sleek translucent Daoist Jade-Gold Battle HUD (timer, map badge, participant strip, painted pickup hotbar,
-    /// mobile touch controls), ornate 9-slice Esc Pause Menu, Hidden Treasure Room, and Match Settlement overlay.
+    /// Stage C 1:1 Commercial Battle HUD matching `preview-02-battle-gameplay-1080p.png`:
+    ///   - Top bar (`ui/v6/hud_top_bar`): 4 circular hero portrait badges + 3 team orb pips, ornate gold timer plaque (`02:45`),
+    ///     warm ivory-gold map scroll plaque (`中国城01 · 经典竞技`), and round jade Menu button (with right safe margin for mini-game capsule)
+    ///   - Bottom bar (`ui/v6/hud_bottom_bar`): 4 cream-gold stat pills (泡泡 / 威力 / 速度 / 击倒·救援),
+    ///     6 beveled ivory-gold square item slots (`1..6` with HD icons & `×N` counts), and embossed `绝技 F` + `放泡 空格` buttons
+    ///   - 1920x1080 native koi-pond courtyard backdrop (`BattleBackdropSync`), Esc Pause Menu, Hidden Treasure Room, and Settlement overlay
     /// </summary>
     public sealed class BattleHudAndSettlementView
     {
+        private struct TopPlayerBadge
+        {
+            public GameObject Root;
+            public Image Avatar;
+            public Image Frame;
+            public Image[] Pips;
+            public ushort LastPid;
+            public byte LastRoleId;
+            public byte LastTeamId;
+            public string LastSkin;
+        }
+
+        private struct BottomItemSlot
+        {
+            public Image Icon;
+            public Text CountText;
+            public CanvasGroup Group;
+            public int LastCount;
+            public bool LastAlt;
+        }
+
         private readonly UiContext _ctx;
         public readonly RectTransform HudRoot;
         public readonly BattleTouchControlsView TouchControls;
@@ -25,20 +50,27 @@ namespace Qqtang.UnityClient.UI
         private readonly Text _timerText;
         private readonly Text _pingText;
         private readonly Text _mapAndArtText;
-        private readonly Text _participantsText;
-        private readonly Text _localStatsText;
-        private readonly Text _hotbarText;
+        private readonly Text _modeObjectiveText;
+        private readonly TopPlayerBadge[] _playerBadges = new TopPlayerBadge[4];
+
+        private readonly Text _pillBubbleText;
+        private readonly Text _pillPowerText;
+        private readonly Text _pillSpeedText;
+        private readonly Text _pillScoreText;
+        private readonly BottomItemSlot[] _itemSlots = new BottomItemSlot[6];
+        private readonly Sprite _spDartIcon;
+        private readonly Sprite _spAxeIcon;
+
         private readonly Text _readyBannerText;
         private readonly Text _bossTalkBanner;
         private readonly Button _nextStageBtn;
 
-        // Zero-GC dirty-tracking state for UpdateHud (avoid per-frame string allocations & Canvas rebuilds)
+        // Zero-GC dirty-tracking state for UpdateHud
         private readonly StringBuilder _hudSb = new StringBuilder(256);
         private uint _lastTotalSec = uint.MaxValue;
         private ushort _lastMapId = ushort.MaxValue;
         private uint _lastNativeRule = uint.MaxValue;
         private bool _lastOfflineFlag;
-        private string _lastArtTag;
         private int _lastReadyPhase = int.MinValue;
         private bool _lastAdvCleared;
         private string _lastBossSpeech;
@@ -65,19 +97,21 @@ namespace Qqtang.UnityClient.UI
         private readonly RectTransform _pauseReportBox;
         private readonly HashSet<ushort> _reportedPids = new HashSet<ushort>();
 
+        // 1920x1080 -> 1280x720 root canvas exact ratio (2/3)
+        private const float S = 2f / 3f;
+
         public bool IsPauseOpen => PauseModal.gameObject.activeSelf;
         public bool IsChatInputFocused => _miniChatInputRow.gameObject.activeSelf && _miniChatInput != null && _miniChatInput.isFocused;
 
         public BattleHudAndSettlementView(Transform parent, UiContext ctx)
         {
             _ctx = ctx;
+            var art = ctx.Art;
 
-            // --- HUD ROOT (non-blocking transparent overlay with SafeArea framing) ---
             HudRoot = UiFactory.CreateEmpty(parent, "BattleHud");
             UiFactory.Stretch(HudRoot);
 
-            // Render Daoist Xuan-paper mountain margin wallpaper strictly behind the 2.5D camera board
-            Sprite arenaBg = _ctx.Art?.GetBattleArenaBgSprite();
+            Sprite arenaBg = art?.GetBattleArenaBgSprite();
             if (arenaBg != null)
             {
                 var bgSync = HudRoot.gameObject.AddComponent<BattleBackdropSync>();
@@ -88,82 +122,146 @@ namespace Qqtang.UnityClient.UI
             UiFactory.Stretch(hudSafe);
             hudSafe.gameObject.AddComponent<SafeAreaFitter>();
 
-            // Ornate Spring Festival Daoist Jade-Gold Top HUD bar
-            var topBar = UiFactory.CreatePanel(hudSafe, "TopHudBar", UiFactory.BgHudDark, UiFactory.BorderGold);
-            UiFactory.ApplyHudBarSkin(topBar);
+            // =========================================================================
+            // 1. COMMERCIAL TOP HUD BAR (matching preview-02-battle-gameplay-1080p.png)
+            // =========================================================================
+            var topBarGo = new GameObject("TopHudBar", typeof(RectTransform), typeof(Image));
+            topBarGo.transform.SetParent(hudSafe, false);
+            var topBar = topBarGo.GetComponent<RectTransform>();
             topBar.anchorMin = new Vector2(0f, 1f);
             topBar.anchorMax = new Vector2(1f, 1f);
             topBar.pivot = new Vector2(0.5f, 1f);
-            topBar.sizeDelta = new Vector2(0f, 52f);
-            UiFactory.AddHLayout(topBar.gameObject, 10f, 40, 7);
+            topBar.sizeDelta = new Vector2(0f, 74f * S);
+            var topImg = topBarGo.GetComponent<Image>();
+            topImg.sprite = art.GetUiIconSprite("ui/v6/hud_top_bar");
+            topImg.color = topImg.sprite != null ? Color.white : UiFactory.BgHudDark;
 
-            _timerText = UiFactory.CreateText(topBar, "04:00", 22, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.AddTextShadow(_timerText.gameObject, new Color(0f, 0f, 0f, 0.7f));
-            UiFactory.SetLayout(_timerText.gameObject, prefW: 78f, prefH: 34f);
+            // 4 circular hero status badges: P1 & P2 on left, P3 & P4 on right
+            _playerBadges[0] = CreateTopPlayerBadge(topBar, "PBadge_0", 90f, 4f);
+            _playerBadges[1] = CreateTopPlayerBadge(topBar, "PBadge_1", 326f, 4f);
+            _playerBadges[2] = CreateTopPlayerBadge(topBar, "PBadge_2", 1310f, 4f);
+            _playerBadges[3] = CreateTopPlayerBadge(topBar, "PBadge_3", 1506f, 4f);
 
-            _pingText = UiFactory.CreateText(topBar, "延迟 --", 12, new Color(0.72f, 0.94f, 0.80f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(_pingText.gameObject, prefW: 86f, prefH: 34f);
+            // Center ornate golden countdown plaque [558, 0, 274, 70]
+            var timerGo = new GameObject("TimerPlaque", typeof(RectTransform), typeof(Image));
+            timerGo.transform.SetParent(topBar, false);
+            Place1080(timerGo.GetComponent<RectTransform>(), 558f, 1f, 274f, 70f);
+            var timerImg = timerGo.GetComponent<Image>();
+            timerImg.sprite = art.GetUiIconSprite("ui/v6/hud_timer_plaque");
+            timerImg.color = timerImg.sprite != null ? Color.white : UiFactory.BgHudDark;
 
-            _mapAndArtText = UiFactory.CreateText(topBar, "地图 | 道风 2.5D", 13, UiFactory.TextOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.SetLayout(_mapAndArtText.gameObject, prefW: 230f, prefH: 34f);
+            _timerText = UiFactory.CreateText(timerGo.transform, "04:00", 23, new Color(1.00f, 0.96f, 0.80f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            _timerText.font = UiFactory.TitleFont;
+            UiFactory.AddTextShadow(_timerText.gameObject, new Color(0f, 0f, 0f, 0.85f));
+            UiFactory.Stretch(_timerText.rectTransform, 14f, 0f, 14f, 2f);
 
-            _participantsText = UiFactory.CreateText(topBar, "", 12, new Color(0.84f, 0.92f, 0.88f, 1f), TextAnchor.MiddleCenter);
-            UiFactory.SetLayout(_participantsText.gameObject, flexW: 1f, prefH: 34f);
+            // Warm ivory-gold map scroll plaque [865, 7, 400, 56]
+            var mapGo = new GameObject("MapPlaque", typeof(RectTransform), typeof(Image));
+            mapGo.transform.SetParent(topBar, false);
+            Place1080(mapGo.GetComponent<RectTransform>(), 865f, 9f, 400f, 56f);
+            var mapImg = mapGo.GetComponent<Image>();
+            mapImg.sprite = art.GetUiIconSprite("ui/v6/hud_map_plaque");
+            mapImg.color = mapImg.sprite != null ? Color.white : UiFactory.BgSlateCard;
 
-            UiFactory.CreateButton(topBar, "触控", () => _ctx.App.ToggleTouchControlsPreview(), UiFactory.AccentCeladon, fontSize: 12, width: 60f, height: 30f);
-            UiFactory.CreateButton(topBar, "菜单", TogglePause, UiFactory.AccentVermilion, fontSize: 12, width: 68f, height: 30f);
+            _mapAndArtText = UiFactory.CreateText(mapGo.transform, "中国城01 · 经典竞技", 15, new Color(0.10f, 0.22f, 0.16f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            _mapAndArtText.font = UiFactory.TitleFont;
+            UiFactory.Stretch(_mapAndArtText.rectTransform, 16f, 0f, 16f, 0f);
+
+            // Round jade Menu button [1693, 11, 56, 54] (leaves right 170px clear for mini-game capsule!)
+            var menuGo = new GameObject("MenuDiscBtn", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
+            menuGo.transform.SetParent(topBar, false);
+            Place1080(menuGo.GetComponent<RectTransform>(), 1693f, 10f, 56f, 54f);
+            var menuImg = menuGo.GetComponent<Image>();
+            menuImg.sprite = art.GetUiIconSprite("ui/v6/hud_menu_disc");
+            menuImg.color = menuImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
+            menuGo.GetComponent<Button>().onClick.AddListener(TogglePause);
+            var menuTxt = UiFactory.CreateText(menuGo.transform, "菜单", 11, new Color(1.00f, 0.96f, 0.84f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.AddTextShadow(menuTxt.gameObject, new Color(0f, 0f, 0f, 0.7f));
+            UiFactory.Stretch(menuTxt.rectTransform, 2f, 0f, 2f, 0f);
+
+            // Subtle ping readout & mode objective banner right below top bar
+            _pingText = UiFactory.CreateText(topBar, "", 10, new Color(0.74f, 0.94f, 0.82f, 0.92f), TextAnchor.MiddleRight, FontStyle.Bold);
+            Place1080(_pingText.rectTransform, 1756f, 18f, 140f, 38f);
+
+            _modeObjectiveText = UiFactory.CreateText(hudSafe, "", 13, new Color(1.00f, 0.94f, 0.72f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            UiFactory.AddTextShadow(_modeObjectiveText.gameObject, new Color(0f, 0f, 0f, 0.88f));
+            _modeObjectiveText.rectTransform.anchorMin = _modeObjectiveText.rectTransform.anchorMax = new Vector2(0.5f, 1f);
+            _modeObjectiveText.rectTransform.pivot = new Vector2(0.5f, 1f);
+            _modeObjectiveText.rectTransform.anchoredPosition = new Vector2(0f, -52f);
+            _modeObjectiveText.rectTransform.sizeDelta = new Vector2(640f, 22f);
+            _modeObjectiveText.gameObject.SetActive(false);
 
             // Center Ready/Go banner & Boss Speech banner
             _readyBannerText = UiFactory.CreateText(hudSafe, "", 48, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            _readyBannerText.font = UiFactory.TitleFont;
             UiFactory.AddTextShadow(_readyBannerText.gameObject, new Color(0.05f, 0.14f, 0.12f, 0.92f));
-            _readyBannerText.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
-            _readyBannerText.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            _readyBannerText.rectTransform.anchorMin = _readyBannerText.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
             _readyBannerText.rectTransform.sizeDelta = new Vector2(460f, 80f);
 
             _bossTalkBanner = UiFactory.CreateText(hudSafe, "", 16, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
             UiFactory.AddTextShadow(_bossTalkBanner.gameObject, new Color(0f, 0f, 0f, 0.85f));
-            _bossTalkBanner.rectTransform.anchorMin = new Vector2(0.5f, 1f);
-            _bossTalkBanner.rectTransform.anchorMax = new Vector2(0.5f, 1f);
-            _bossTalkBanner.rectTransform.anchoredPosition = new Vector2(0f, -64f);
-            _bossTalkBanner.rectTransform.sizeDelta = new Vector2(580f, 28f);
+            _bossTalkBanner.rectTransform.anchorMin = _bossTalkBanner.rectTransform.anchorMax = new Vector2(0.5f, 1f);
+            _bossTalkBanner.rectTransform.anchoredPosition = new Vector2(0f, -74f);
+            _bossTalkBanner.rectTransform.sizeDelta = new Vector2(620f, 28f);
             _bossTalkBanner.gameObject.SetActive(false);
 
             _nextStageBtn = UiFactory.CreateButton(hudSafe, "进入下一关 (探险传送门)", () => _ctx.App.RequestAdventureNextMap(), UiFactory.AccentVermilion, fontSize: 15, width: 220f, height: 40f);
             var nsRt = _nextStageBtn.GetComponent<RectTransform>();
             nsRt.anchorMin = nsRt.anchorMax = new Vector2(0.5f, 1f);
-            nsRt.anchoredPosition = new Vector2(0f, -104f);
+            nsRt.anchoredPosition = new Vector2(0f, -108f);
             _nextStageBtn.gameObject.SetActive(false);
 
-            // Ornate Spring Festival Daoist Jade-Gold Bottom HUD bar with painted Daoist item icons
-            var botBar = UiFactory.CreatePanel(hudSafe, "BottomHudBar", UiFactory.BgHudDark, UiFactory.BorderGold);
-            UiFactory.ApplyHudBarSkin(botBar);
+            // =========================================================================
+            // 2. COMMERCIAL BOTTOM HUD BAR (matching preview-02-battle-gameplay-1080p.png)
+            // =========================================================================
+            var botBarGo = new GameObject("BottomHudBar", typeof(RectTransform), typeof(Image));
+            botBarGo.transform.SetParent(hudSafe, false);
+            var botBar = botBarGo.GetComponent<RectTransform>();
             botBar.anchorMin = new Vector2(0f, 0f);
             botBar.anchorMax = new Vector2(1f, 0f);
             botBar.pivot = new Vector2(0.5f, 0f);
-            botBar.sizeDelta = new Vector2(0f, 56f);
-            UiFactory.AddHLayout(botBar.gameObject, 5f, 40, 7);
+            botBar.sizeDelta = new Vector2(0f, 73f * S);
+            var botImg = botBarGo.GetComponent<Image>();
+            botImg.sprite = art.GetUiIconSprite("ui/v6/hud_bottom_bar");
+            botImg.color = botImg.sprite != null ? Color.white : UiFactory.BgHudDark;
 
-            _localStatsText = UiFactory.CreateText(botBar, "泡:2 威:2 速:4", 12, UiFactory.GoldOnDark, TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.SetLayout(_localStatsText.gameObject, prefW: 205f, prefH: 36f);
+            Sprite spStatPill = art.GetUiIconSprite("ui/v6/hud_stat_pill");
+            _pillBubbleText = CreateBottomStatPill(botBar, spStatPill, art.GetUiIconSprite("ui/v6/icons/bubble") ?? art.GetUiIconSprite("ui/v3/icons/bubble"), "泡泡 1/6", 54f, 10f, 198f, 54f);
+            _pillPowerText = CreateBottomStatPill(botBar, spStatPill, art.GetUiIconSprite("ui/v6/icons/flame") ?? art.GetUiIconSprite("ui/v3/icons/flame"), "威力 2", 264f, 10f, 174f, 54f);
+            _pillSpeedText = CreateBottomStatPill(botBar, spStatPill, art.GetUiIconSprite("ui/v6/icons/speed") ?? art.GetUiIconSprite("ui/v3/icons/speed"), "速度 4", 450f, 10f, 174f, 54f);
+            _pillScoreText = CreateBottomStatPill(botBar, spStatPill, null, "击倒 0 · 救援 0", 636f, 10f, 252f, 54f);
 
-            _hotbarText = UiFactory.CreateText(botBar, "", 12, UiFactory.TextOnDark);
-            UiFactory.SetLayout(_hotbarText.gameObject, flexW: 1f, prefH: 36f);
+            // 6 beveled ivory-gold square item slots (`1..6`, start x=936, step=92)
+            Sprite spSlot = art.GetUiIconSprite("ui/v6/hud_item_slot");
+            _spDartIcon = art.GetUiIconSprite("ui/v6/icons/dart") ?? art.GetPickupSprite(44, Color.white);
+            _spAxeIcon = art.GetPickupSprite(46, Color.white) ?? _spDartIcon;
 
-            CreateIconHotbarBtn(botBar, "针1", _ctx.Art.GetPickupSprite(63, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(63));
-            CreateIconHotbarBtn(botBar, "陷2", _ctx.Art.GetPickupSprite(41, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(41));
-            CreateIconHotbarBtn(botBar, "蕉3", _ctx.Art.GetPickupSprite(42, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(42));
-            CreateIconHotbarBtn(botBar, "胶4", _ctx.Art.GetPickupSprite(43, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(43));
-            CreateIconHotbarBtn(botBar, "镖5", _ctx.Art.GetPickupSprite(44, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleProjectileItem());
-            CreateIconHotbarBtn(botBar, "遥6", _ctx.Art.GetPickupSprite(64, UiFactory.GoldOnDark), () => _ctx.App.TriggerBattleWorldItem(64));
-            UiFactory.CreateButton(botBar, "绝技(F)", () => _ctx.App.TriggerBattleModeSkill(), UiFactory.AccentVermilion, fontSize: 11, width: 62f, height: 32f);
-            UiFactory.CreateButton(botBar, "表(E)", () => _ctx.App.TriggerBattleEmotion(1), UiFactory.AccentCeladon, fontSize: 11, width: 48f, height: 32f);
+            (string key, Sprite icon, Action act)[] slotDefs =
+            {
+                ("1", art.GetUiIconSprite("ui/v6/icons/needle") ?? art.GetPickupSprite(63, Color.white), () => _ctx.App.TriggerBattleWorldItem(63)),
+                ("2", art.GetUiIconSprite("ui/v6/icons/trap")   ?? art.GetPickupSprite(41, Color.white), () => _ctx.App.TriggerBattleWorldItem(41)),
+                ("3", art.GetUiIconSprite("ui/v6/icons/banana") ?? art.GetPickupSprite(42, Color.white), () => _ctx.App.TriggerBattleWorldItem(42)),
+                ("4", art.GetUiIconSprite("ui/v6/icons/glue")   ?? art.GetPickupSprite(43, Color.white), () => _ctx.App.TriggerBattleWorldItem(43)),
+                ("5", _spDartIcon,                                                                        () => _ctx.App.TriggerBattleProjectileItem()),
+                ("6", art.GetUiIconSprite("ui/v6/icons/remote") ?? art.GetPickupSprite(64, Color.white), () => _ctx.App.TriggerBattleWorldItem(64)),
+            };
+            for (int i = 0; i < 6; i++)
+            {
+                _itemSlots[i] = CreateBottomItemSlot(botBar, spSlot, slotDefs[i].key, slotDefs[i].icon, 932f + i * 92f, 6f, 62f, 62f, slotDefs[i].act);
+            }
+
+            // Right embossed action buttons: "绝技 F" [1515, 9, 159, 55] & "放泡 空格" [1686, 9, 177, 55]
+            TouchControls = new BattleTouchControlsView(HudRoot, ctx);
+
+            CreateBottomActionBtn(botBar, "SkillBtn", art.GetUiIconSprite("ui/v6/hud_btn_skill"), UiFactory.AccentVermilion,
+                "绝技 F", 1515f, 9f, 159f, 55f, () => _ctx.App.TriggerBattleModeSkill());
+            CreateBottomActionBtn(botBar, "BombBtn", art.GetUiIconSprite("ui/v6/hud_btn_bomb"), UiFactory.AccentCeladon,
+                "表情 E", 1686f, 9f, 177f, 55f, () => _ctx.App.TriggerBattleEmotion(1));
 
             // In-battle Mini Chat (bottom-left above bottom bar)
             var miniChatBox = UiFactory.CreateEmpty(hudSafe, "BattleMiniChat");
-            miniChatBox.anchorMin = new Vector2(0f, 0f);
-            miniChatBox.anchorMax = new Vector2(0f, 0f);
-            miniChatBox.pivot = new Vector2(0f, 0f);
-            miniChatBox.anchoredPosition = new Vector2(14f, 58f);
+            miniChatBox.anchorMin = miniChatBox.anchorMax = miniChatBox.pivot = new Vector2(0f, 0f);
+            miniChatBox.anchoredPosition = new Vector2(14f, 54f);
             miniChatBox.sizeDelta = new Vector2(360f, 146f);
             UiFactory.AddVLayout(miniChatBox.gameObject, 4f, 0, 0);
 
@@ -178,10 +276,7 @@ namespace Qqtang.UnityClient.UI
             UiFactory.CreateButton(_miniChatInputRow, "发", SendMiniChat, UiFactory.AccentCeladon, fontSize: 12, width: 46f, height: 28f);
             _miniChatInputRow.gameObject.SetActive(false);
 
-            // Three-platform Mobile / Touch D-Pad + Drop-Bomb Overlay
-            TouchControls = new BattleTouchControlsView(HudRoot, ctx);
-
-            // --- ESC PAUSE MODAL (ornate 9-slice Daoist window_frame) ---
+            // --- ESC PAUSE MODAL ---
             PauseModal = UiFactory.CreatePanel(parent, "BattlePauseModal", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(PauseModal);
             _pauseCard = UiFactory.CreateWindowFrame(PauseModal, "PauseCard");
@@ -201,7 +296,7 @@ namespace Qqtang.UnityClient.UI
             }, UiFactory.AccentDanger, fontSize: 14, height: 42f);
             PauseModal.gameObject.SetActive(false);
 
-            // --- SETTLEMENT OVERLAY (Spring Festival Daoist window shell + crest) ---
+            // --- SETTLEMENT OVERLAY ---
             SettlementRoot = UiFactory.CreatePanel(parent, "SettlementOverlay", UiFactory.BgModalBackdrop);
             UiFactory.Stretch(SettlementRoot);
             var sCard = UiFactory.CreateSpringShellFrame(SettlementRoot, "SettlementCard", new Vector2(760f, 520f), "对 局 结 算", out _);
@@ -244,33 +339,152 @@ namespace Qqtang.UnityClient.UI
             SettlementRoot.gameObject.SetActive(false);
         }
 
-        private static void CreateIconHotbarBtn(Transform parent, string label, Sprite icon, Action onClick)
+        private static void Place1080(RectTransform rt, float x, float y, float w, float h)
         {
-            var go = new GameObject("Hotbar_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
-            go.transform.SetParent(parent, false);
+            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0f, 1f);
+            rt.anchoredPosition = new Vector2(x * S, -y * S);
+            rt.sizeDelta = new Vector2(w * S, h * S);
+        }
+
+        private TopPlayerBadge CreateTopPlayerBadge(Transform topBar, string name, float x1080, float y1080)
+        {
+            var root = new GameObject(name, typeof(RectTransform));
+            root.transform.SetParent(topBar, false);
+            Place1080(root.GetComponent<RectTransform>(), x1080, y1080, 178f, 66f);
+
+            // Round hero avatar (62x62 @ 1080p)
+            var avWrap = new GameObject("AvatarRing", typeof(RectTransform), typeof(Image));
+            avWrap.transform.SetParent(root.transform, false);
+            Place1080(avWrap.GetComponent<RectTransform>(), 0f, 2f, 64f, 64f);
+            var ringImg = avWrap.GetComponent<Image>();
+            ringImg.sprite = _ctx.Art.GetUiIconSprite("ui/v3/avatar_frame") ?? _ctx.Art.GetSoftRingSprite();
+            ringImg.color = new Color(0.95f, 0.78f, 0.34f, 1f);
+
+            var avGo = new GameObject("Avatar", typeof(RectTransform), typeof(Image));
+            avGo.transform.SetParent(avWrap.transform, false);
+            var avRt = avGo.GetComponent<RectTransform>();
+            UiFactory.Stretch(avRt, 4f, 4f, 4f, 4f);
+            var avImg = avGo.GetComponent<Image>();
+            avImg.preserveAspect = true;
+            avImg.raycastTarget = false;
+
+            // Pill track + 3 glossy team orb pips beside avatar
+            var pillTrack = new GameObject("PipTrack", typeof(RectTransform), typeof(Image));
+            pillTrack.transform.SetParent(root.transform, false);
+            Place1080(pillTrack.GetComponent<RectTransform>(), 68f, 18f, 96f, 30f);
+            var ptImg = pillTrack.GetComponent<Image>();
+            ptImg.sprite = _ctx.Art.GetUiIconSprite("ui/v3/capsule_dark");
+            ptImg.color = ptImg.sprite != null ? Color.white : new Color(0.03f, 0.16f, 0.12f, 0.90f);
+
+            Sprite orbSp = _ctx.Art.GetUiIconSprite("ui/v6/hud_pip_pearl") ?? _ctx.Art.GetSoftGlowSprite();
+            var pips = new Image[3];
+            for (int p = 0; p < 3; p++)
+            {
+                var pGo = new GameObject($"Pip_{p}", typeof(RectTransform), typeof(Image));
+                pGo.transform.SetParent(pillTrack.transform, false);
+                Place1080(pGo.GetComponent<RectTransform>(), 10f + p * 27f, 4f, 22f, 22f);
+                pips[p] = pGo.GetComponent<Image>();
+                pips[p].sprite = orbSp;
+                pips[p].raycastTarget = false;
+            }
+
+            return new TopPlayerBadge
+            {
+                Root = root,
+                Avatar = avImg,
+                Frame = ringImg,
+                Pips = pips,
+                LastPid = ushort.MaxValue,
+                LastRoleId = 255,
+                LastTeamId = 255,
+                LastSkin = null,
+            };
+        }
+
+        private static Text CreateBottomStatPill(Transform botBar, Sprite pillBg, Sprite icon, string defaultLabel, float x1080, float y1080, float w1080, float h1080)
+        {
+            var go = new GameObject("StatPill", typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(botBar, false);
+            Place1080(go.GetComponent<RectTransform>(), x1080, y1080, w1080, h1080);
             var img = go.GetComponent<Image>();
-            img.color = new Color(0.14f, 0.34f, 0.29f, 0.92f);
-            var outline = go.AddComponent<Outline>();
-            outline.effectColor = UiFactory.BorderGold;
-            outline.effectDistance = new Vector2(1f, -1f);
+            img.sprite = pillBg;
+            img.color = pillBg != null ? Color.white : UiFactory.BgSlateCard;
 
-            var btn = go.GetComponent<Button>();
-            btn.onClick.AddListener(() => onClick?.Invoke());
-
-            UiFactory.AddHLayout(go, 2f, 4, 2, TextAnchor.MiddleCenter);
+            float leftPad = 10f;
             if (icon != null)
             {
                 var iGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
                 iGo.transform.SetParent(go.transform, false);
+                Place1080(iGo.GetComponent<RectTransform>(), 12f, 7f, 40f, 40f);
                 var iImg = iGo.GetComponent<Image>();
                 iImg.sprite = icon;
                 iImg.preserveAspect = true;
                 iImg.raycastTarget = false;
-                UiFactory.SetLayout(iGo, prefW: 22f, prefH: 22f);
+                leftPad = 36f;
             }
-            var txt = UiFactory.CreateText(go.transform, label, 11, UiFactory.TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(txt.gameObject, prefW: 24f, prefH: 24f);
-            UiFactory.SetLayout(go, prefW: 54f, prefH: 32f);
+
+            var txt = UiFactory.CreateText(go.transform, defaultLabel, 14, new Color(0.16f, 0.11f, 0.05f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            txt.font = UiFactory.TitleFont;
+            txt.rectTransform.anchorMin = Vector2.zero;
+            txt.rectTransform.anchorMax = Vector2.one;
+            txt.rectTransform.offsetMin = new Vector2(leftPad, 4f);
+            txt.rectTransform.offsetMax = new Vector2(-8f, 2f);
+            return txt;
+        }
+
+        private static BottomItemSlot CreateBottomItemSlot(Transform botBar, Sprite slotBg, string keyNum, Sprite icon, float x1080, float y1080, float w1080, float h1080, Action onClick)
+        {
+            var go = new GameObject("ItemSlot_" + keyNum, typeof(RectTransform), typeof(Image), typeof(Button), typeof(CanvasGroup), typeof(PressFeel));
+            go.transform.SetParent(botBar, false);
+            Place1080(go.GetComponent<RectTransform>(), x1080, y1080, w1080, h1080);
+            var bg = go.GetComponent<Image>();
+            bg.sprite = slotBg;
+            bg.color = slotBg != null ? Color.white : UiFactory.BgSlateCard;
+            go.GetComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
+
+            var iGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+            iGo.transform.SetParent(go.transform, false);
+            var iRt = iGo.GetComponent<RectTransform>();
+            UiFactory.Stretch(iRt, 6f, 6f, 6f, 6f);
+            var iImg = iGo.GetComponent<Image>();
+            iImg.sprite = icon;
+            iImg.preserveAspect = true;
+            iImg.raycastTarget = false;
+
+            var kTxt = UiFactory.CreateText(go.transform, keyNum, 10, new Color(0.24f, 0.16f, 0.06f, 1f), TextAnchor.UpperLeft, FontStyle.Bold);
+            UiFactory.Stretch(kTxt.rectTransform, 4f, 2f, 2f, 3f);
+
+            var cTxt = UiFactory.CreateText(go.transform, "", 11, new Color(0.14f, 0.09f, 0.04f, 1f), TextAnchor.LowerRight, FontStyle.Bold);
+            cTxt.font = UiFactory.TitleFont;
+            UiFactory.Stretch(cTxt.rectTransform, 2f, 2f, 4f, 2f);
+
+            return new BottomItemSlot
+            {
+                Icon = iImg,
+                CountText = cTxt,
+                Group = go.GetComponent<CanvasGroup>(),
+                LastCount = int.MinValue,
+                LastAlt = false,
+            };
+        }
+
+        private static void CreateBottomActionBtn(Transform botBar, string name, Sprite bg, Color fallbackCol, string label, float x1080, float y1080, float w1080, float h1080, Action onClick)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
+            go.transform.SetParent(botBar, false);
+            Place1080(go.GetComponent<RectTransform>(), x1080, y1080, w1080, h1080);
+            var img = go.GetComponent<Image>();
+            img.sprite = bg;
+            img.color = bg != null ? Color.white : fallbackCol;
+            go.GetComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
+
+            var txt = UiFactory.CreateText(go.transform, label, 15, new Color(1.00f, 0.96f, 0.86f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            txt.font = UiFactory.TitleFont;
+            UiFactory.AddTextShadow(txt.gameObject, new Color(0f, 0f, 0f, 0.78f));
+            txt.rectTransform.anchorMin = Vector2.zero;
+            txt.rectTransform.anchorMax = Vector2.one;
+            txt.rectTransform.offsetMin = new Vector2(8f, 4f);
+            txt.rectTransform.offsetMax = new Vector2(-8f, 2f);
         }
 
         public void SetHudVisible(bool visible)
@@ -287,13 +501,13 @@ namespace Qqtang.UnityClient.UI
                 _lastTotalSec = uint.MaxValue;
                 _lastMapId = ushort.MaxValue;
                 _lastNativeRule = uint.MaxValue;
-                _lastArtTag = null;
                 _lastReadyPhase = int.MinValue;
                 _lastBossSpeech = null;
                 _lastParticipantsHash = long.MinValue;
                 _lastLocalStatsHash = long.MinValue;
                 _lastHotbarHash = long.MinValue;
                 _lastPingKey = int.MinValue;
+                for (int i = 0; i < 6; i++) _itemSlots[i].LastCount = int.MinValue;
                 _reportedPids.Clear();
                 TouchControls.RefreshVisibility();
             }
@@ -419,7 +633,7 @@ namespace Qqtang.UnityClient.UI
                 _timerText.text = _hudSb.ToString();
             }
 
-            // 2. Live Network RTT / Peer Clock Lead telemetry (dirty-checked -> ZERO per-frame allocation)
+            // 2. Live Network RTT / Peer Clock Lead telemetry
             int rttMs = sim.IsOfflineSoloMode ? -2 : (_ctx.Session != null ? _ctx.Session.LastHelloRttMs : -1);
             int leadRounded = int.MinValue;
             if (!sim.IsOfflineSoloMode)
@@ -440,24 +654,16 @@ namespace Qqtang.UnityClient.UI
                 _lastPingKey = pingKey;
                 if (sim.IsOfflineSoloMode)
                 {
-                    _pingText.text = "单机演武";
-                    _pingText.color = new Color(0.62f, 0.94f, 0.80f, 1f);
+                    _pingText.text = string.Empty;
                 }
                 else if (rttMs < 0)
                 {
-                    _pingText.text = leadRounded != int.MinValue ? $"同步 {leadRounded:+#;-#;0}ms" : "延迟 --";
-                    _pingText.color = new Color(0.84f, 0.92f, 0.88f, 1f);
+                    _pingText.text = leadRounded != int.MinValue ? $"{leadRounded:+#;-#;0}ms" : string.Empty;
                 }
                 else
                 {
                     _hudSb.Clear();
                     _hudSb.Append(rttMs).Append("ms");
-                    if (leadRounded != int.MinValue)
-                    {
-                        _hudSb.Append(' ');
-                        if (leadRounded >= 0) _hudSb.Append('+');
-                        _hudSb.Append(leadRounded);
-                    }
                     _pingText.text = _hudSb.ToString();
                     _pingText.color = rttMs <= 60
                         ? new Color(0.48f, 0.96f, 0.68f, 1f)
@@ -465,20 +671,17 @@ namespace Qqtang.UnityClient.UI
                 }
             }
 
-            // 3. Map & Art badge (dirty-checked)
-            string artTag = _ctx.Art.GetResolvedSource("characters/role_0_S");
-            if (mapId != _lastMapId || sim.NativeRule != _lastNativeRule || sim.IsOfflineSoloMode != _lastOfflineFlag || artTag != _lastArtTag)
+            // 3. Map Scroll Plaque (`中国城01 · 经典竞技`)
+            if (mapId != _lastMapId || sim.NativeRule != _lastNativeRule || sim.IsOfflineSoloMode != _lastOfflineFlag)
             {
                 _lastMapId = mapId;
                 _lastNativeRule = sim.NativeRule;
                 _lastOfflineFlag = sim.IsOfflineSoloMode;
-                _lastArtTag = artTag;
-                string artLabel = artTag == "daoist" ? "道风 2.5D" : (artTag == "original" ? "原版兜底" : "程序渲染");
-                string modePrefix = sim.IsOfflineSoloMode ? "[演武] " : $"[{RuleDisplayName(sim.NativeRule)}] ";
-                _mapAndArtText.text = $"{modePrefix}{_ctx.Catalogs.GetMapName(mapId)} ({mapId}) · {artLabel}";
+                string modeName = sim.NativeRule == 1 ? "经典竞技" : $"经典{RuleDisplayName(sim.NativeRule)}";
+                _mapAndArtText.text = $"{_ctx.Catalogs.GetMapName(mapId)} · {modeName}";
             }
 
-            // 4. Ready/Go countdown banner (dirty-checked by discrete phase)
+            // 4. Ready/Go countdown banner
             int readyPhase;
             if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs)
                 readyPhase = (int)((Rule1BattleSimulation.RoundStartClockMs - sim.ElapsedMs + 999) / 1000);
@@ -506,13 +709,14 @@ namespace Qqtang.UnityClient.UI
                 }
             }
 
-            // 5. Participants + Boss + Bun + Tank Base summary (dirty-hash checked before building string)
+            // 5. Top 4 Player Avatar Badges + Mode Objective Summary
             long partHash = 17L;
             for (int i = 0; i < sim.Actors.Count; i++)
             {
                 var a = sim.Actors[i];
                 partHash = partHash * 31 + a.TeamId;
                 partHash = partHash * 31 + a.PlayerId;
+                partHash = partHash * 31 + a.RoleId;
                 partHash = partHash * 31 + (int)a.State;
             }
             string bossSpeech = string.Empty;
@@ -558,39 +762,65 @@ namespace Qqtang.UnityClient.UI
             if (partHash != _lastParticipantsHash)
             {
                 _lastParticipantsHash = partHash;
-                _hudSb.Clear();
-                for (int i = 0; i < sim.Actors.Count; i++)
+                string localMyth = _ctx.Art.LocalHeroSkinSlug ?? string.Empty;
+
+                for (int slot = 0; slot < 4; slot++)
                 {
-                    var a = sim.Actors[i];
-                    _hudSb.Append("[队").Append(a.TeamId).Append(" P").Append(a.PlayerId).Append(':')
-                          .Append(a.State == ActorLifeState.Active ? '战' : (a.State == ActorLifeState.Trapped ? '泡' : '亡'))
-                          .Append("] ");
+                    ref TopPlayerBadge badge = ref _playerBadges[slot];
+                    bool hasActor = slot < sim.Actors.Count;
+                    if (badge.Root.activeSelf != hasActor) badge.Root.SetActive(hasActor);
+                    if (!hasActor) continue;
+
+                    var a = sim.Actors[slot];
+                    string skin = a.IsLocal ? localMyth
+                        : (sim.IsOfflineSoloMode ? OfflineBotShowcaseSlug(a.PlayerId, localMyth) : string.Empty);
+
+                    if (badge.LastPid != a.PlayerId || badge.LastRoleId != a.RoleId || badge.LastTeamId != a.TeamId || badge.LastSkin != skin)
+                    {
+                        badge.LastPid = a.PlayerId;
+                        badge.LastRoleId = a.RoleId;
+                        badge.LastTeamId = a.TeamId;
+                        badge.LastSkin = skin;
+                        badge.Avatar.sprite = !string.IsNullOrEmpty(skin)
+                            ? (_ctx.Art.GetMythAvatarSprite(skin) ?? _ctx.Art.GetMythPortraitSprite(skin, Color.white) ?? _ctx.Art.GetRoleAvatarSprite(a.RoleId))
+                            : (_ctx.Art.GetRoleAvatarSprite(a.RoleId) ?? _ctx.Art.GetRolePortraitSprite(a.RoleId, Color.white));
+                    }
+
+                    Color teamCol = BadgePipColor(a.TeamId, slot);
+                    bool alive = a.State == ActorLifeState.Active;
+                    bool trapped = a.State == ActorLifeState.Trapped;
+                    badge.Avatar.color = alive ? Color.white : (trapped ? new Color(0.55f, 0.88f, 1f, 0.95f) : new Color(0.45f, 0.45f, 0.45f, 0.72f));
+                    int litPips = alive ? 3 : (trapped ? 1 : 0);
+                    for (int p = 0; p < 3; p++)
+                    {
+                        badge.Pips[p].color = p < litPips ? teamCol : new Color(0.20f, 0.28f, 0.25f, 0.45f);
+                    }
                 }
+
+                // Special mode objective readout (Boss HP / Bun / Tank / Treasure) only when active
+                _hudSb.Clear();
                 for (int i = 0; i < sim.Bosses.Count; i++)
                 {
                     var boss = sim.Bosses[i];
-                    if (boss.Alive)
-                        _hudSb.Append("| BOSS:").Append(boss.Hp).Append('/').Append(boss.MaxHp).Append(' ');
+                    if (boss.Alive) _hudSb.Append("BOSS ").Append(boss.Hp).Append('/').Append(boss.MaxHp).Append("  ");
                 }
                 if (sim.BunCarrierPlayerId > 0)
                 {
-                    _hudSb.Append("| 包子携带:P").Append(sim.BunCarrierPlayerId).Append(' ');
+                    _hudSb.Append("包子携带: P").Append(sim.BunCarrierPlayerId).Append("  ");
                 }
                 else if (sim.TeamBunScores.Count > 0)
                 {
-                    _hudSb.Append("| 包子得分:");
-                    foreach (var kv in sim.TeamBunScores)
-                        _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
+                    _hudSb.Append("抢包得分: ");
+                    foreach (var kv in sim.TeamBunScores) _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
                 }
                 if (sim.TankBaseHpByTeam.Count > 0)
                 {
-                    _hudSb.Append("| 基地HP:");
-                    foreach (var kv in sim.TankBaseHpByTeam)
-                        _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
+                    _hudSb.Append("基地HP: ");
+                    foreach (var kv in sim.TankBaseHpByTeam) _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
                 }
                 if (sim.NativeRule == 5)
                 {
-                    _hudSb.Append("| 夺宝:");
+                    _hudSb.Append("夺宝积分: ");
                     uint seenTeamMask = 0;
                     for (int i = 0; i < sim.Actors.Count; i++)
                     {
@@ -598,18 +828,16 @@ namespace Qqtang.UnityClient.UI
                         uint bit = 1u << (tid & 31);
                         if ((seenTeamMask & bit) != 0) continue;
                         seenTeamMask |= bit;
-                        _hudSb.Append('队').Append(tid).Append('=')
-                              .Append(sim.GetTeamTreasureScore(tid)).Append('/')
-                              .Append(sim.GetTeamTreasureTarget(tid)).Append(' ');
+                        _hudSb.Append('队').Append(tid).Append('=').Append(sim.GetTeamTreasureScore(tid)).Append('/').Append(sim.GetTeamTreasureTarget(tid)).Append(' ');
                     }
-                    var localPlayer = sim.LocalActor;
-                    if (localPlayer != null)
-                        _hudSb.Append("(自:").Append(localPlayer.TreasureScore).Append(") ");
                 }
-                _participantsText.text = _hudSb.ToString();
+                bool hasObj = _hudSb.Length > 0;
+                if (hasObj) _modeObjectiveText.text = _hudSb.ToString();
+                if (_modeObjectiveText.gameObject.activeSelf != hasObj)
+                    _modeObjectiveText.gameObject.SetActive(hasObj);
             }
 
-            // 6. Local stats & hotbar (dirty-hash checked -> ZERO per-frame allocation)
+            // 6. Bottom 4 Stat Pills & 6 Square Item Slots (dirty-hash checked -> ZERO per-frame allocation)
             var local = sim.LocalActor;
             if (local != null)
             {
@@ -622,11 +850,11 @@ namespace Qqtang.UnityClient.UI
                 statsHash = statsHash * 31 + local.MaxBombCapacity;
                 statsHash = statsHash * 31 + local.BombPower;
                 statsHash = statsHash * 31 + local.SpeedRate;
+                statsHash = statsHash * 31 + local.KillCount;
+                statsHash = statsHash * 31 + local.RescueCount;
                 statsHash = statsHash * 31 + local.NativeHitPoints;
                 statsHash = statsHash * 31 + local.MaxNativeHitPoints;
                 statsHash = statsHash * 31 + (invuln ? 1 : 0);
-                statsHash = statsHash * 31 + (int)local.PassiveEffects;
-                statsHash = statsHash * 31 + (int)local.MovementStatus;
                 statsHash = statsHash * 31 + (long)local.TransformationSceneId;
                 statsHash = statsHash * 31 + transRemS;
 
@@ -634,21 +862,25 @@ namespace Qqtang.UnityClient.UI
                 {
                     _lastLocalStatsHash = statsHash;
                     _hudSb.Clear();
-                    _hudSb.Append("泡:").Append(local.BombCapacity).Append('/').Append(local.MaxBombCapacity)
-                          .Append(" 威:").Append(local.BombPower)
-                          .Append(" 速:").Append(local.SpeedRate);
-                    if (local.MaxNativeHitPoints > 0)
-                        _hudSb.Append(" 命:").Append(local.NativeHitPoints).Append('/').Append(local.MaxNativeHitPoints);
-                    if (invuln) _hudSb.Append(" [护盾]");
-                    if ((local.PassiveEffects & PassiveFunctionEffectMask.Lightning) != 0) _hudSb.Append(" [雷电]");
-                    if ((local.PassiveEffects & PassiveFunctionEffectMask.SwordArc) != 0) _hudSb.Append(" [剑气]");
-                    if ((local.PassiveEffects & PassiveFunctionEffectMask.KickImpact) != 0) _hudSb.Append(" [少林踢]");
-                    if (local.MovementStatus == MovementStatusKind.ForcedSlide) _hudSb.Append(" [冰滑]");
-                    else if (local.MovementStatus == MovementStatusKind.Slow) _hudSb.Append(" [胶水减速]");
-                    else if (local.MovementStatus == MovementStatusKind.Fast) _hudSb.Append(" [极速]");
+                    _hudSb.Append("泡泡 ").Append(local.BombCapacity).Append('/').Append(local.MaxBombCapacity);
+                    _pillBubbleText.text = _hudSb.ToString();
+
+                    _hudSb.Clear();
+                    _hudSb.Append("威力 ").Append(local.BombPower);
+                    _pillPowerText.text = _hudSb.ToString();
+
+                    _hudSb.Clear();
+                    _hudSb.Append("速度 ").Append(local.SpeedRate);
+                    _pillSpeedText.text = _hudSb.ToString();
+
+                    _hudSb.Clear();
                     if (Rule1BattleSimulation.TryGetTransformation(local.TransformationSceneId, out var td))
-                        _hudSb.Append(" [").Append(td.DisplayName).Append(' ').Append(transRemS).Append("s]");
-                    _localStatsText.text = _hudSb.ToString();
+                        _hudSb.Append(td.DisplayName).Append(' ').Append(transRemS).Append('s');
+                    else if (local.MaxNativeHitPoints > 0)
+                        _hudSb.Append("生命 ").Append(local.NativeHitPoints).Append('/').Append(local.MaxNativeHitPoints).Append(" · 击倒 ").Append(local.KillCount);
+                    else
+                        _hudSb.Append("击倒 ").Append(local.KillCount).Append(" · 救援 ").Append(local.RescueCount);
+                    _pillScoreText.text = _hudSb.ToString();
                 }
 
                 int projCount = local.AxeCount > 0 ? local.AxeCount : local.DartCount;
@@ -661,28 +893,20 @@ namespace Qqtang.UnityClient.UI
                 hotbarHash = hotbarHash * 31 + projCount;
                 hotbarHash = hotbarHash * 31 + (isAxe ? 1 : 0);
                 hotbarHash = hotbarHash * 31 + local.RemoteDetonatorCount;
-                hotbarHash = hotbarHash * 31 + local.KillCount;
-                hotbarHash = hotbarHash * 31 + local.RescueCount;
-                hotbarHash = hotbarHash * 31 + local.MatchSugar;
 
                 if (hotbarHash != _lastHotbarHash)
                 {
                     _lastHotbarHash = hotbarHash;
-                    _hudSb.Clear();
-                    _hudSb.Append("针×").Append(local.NeedleCount)
-                          .Append(" 陷×").Append(local.TrapCount)
-                          .Append(" 蕉×").Append(local.BananaCount)
-                          .Append(" 胶×").Append(local.GlueCount)
-                          .Append(' ').Append(isAxe ? '斧' : '镖').Append('×').Append(projCount)
-                          .Append(" 遥×").Append(local.RemoteDetonatorCount)
-                          .Append(" | 杀:").Append(local.KillCount)
-                          .Append(" 救:").Append(local.RescueCount)
-                          .Append(" 糖:").Append(local.MatchSugar);
-                    _hotbarText.text = _hudSb.ToString();
+                    UpdateItemSlot(0, local.NeedleCount, false);
+                    UpdateItemSlot(1, local.TrapCount, false);
+                    UpdateItemSlot(2, local.BananaCount, false);
+                    UpdateItemSlot(3, local.GlueCount, false);
+                    UpdateItemSlot(4, projCount, isAxe);
+                    UpdateItemSlot(5, local.RemoteDetonatorCount, false);
                 }
             }
 
-            // 7. Refresh mini chat feed only when revision changes (avoids 120-cap stall)
+            // 7. Refresh mini chat feed only when revision changes
             var chat = _ctx.Store.RoomChat;
             int chatRev = _ctx.Store.RoomChatRevision;
             if (!sim.IsOfflineSoloMode && chatRev != _lastMiniChatRevision)
@@ -700,6 +924,48 @@ namespace Qqtang.UnityClient.UI
             bool showMiniChat = !sim.IsOfflineSoloMode && chat.Count > 0;
             if (_miniChatFeed.gameObject.activeSelf != showMiniChat)
                 _miniChatFeed.gameObject.SetActive(showMiniChat);
+        }
+
+        private void UpdateItemSlot(int idx, int count, bool isAxe)
+        {
+            ref BottomItemSlot s = ref _itemSlots[idx];
+            if (idx == 4 && s.LastAlt != isAxe)
+            {
+                s.LastAlt = isAxe;
+                s.Icon.sprite = isAxe ? _spAxeIcon : _spDartIcon;
+            }
+            if (s.LastCount == count) return;
+            s.LastCount = count;
+            if (count > 0)
+            {
+                _hudSb.Clear();
+                _hudSb.Append('×').Append(count);
+                s.CountText.text = _hudSb.ToString();
+                s.Group.alpha = 1f;
+            }
+            else
+            {
+                s.CountText.text = string.Empty;
+                s.Group.alpha = 0.58f;
+            }
+        }
+
+        private static string OfflineBotShowcaseSlug(ushort playerId, string localMythSlug)
+        {
+            if (playerId == 2) return string.Equals(localMythSlug, "wukong", StringComparison.OrdinalIgnoreCase) ? "yangjian" : "wukong";
+            if (playerId == 3) return string.Equals(localMythSlug, "guanyu", StringComparison.OrdinalIgnoreCase) ? "zhaoyun" : "guanyu";
+            return string.Empty;
+        }
+
+        private static Color BadgePipColor(byte teamId, int fallbackSlot)
+        {
+            switch (teamId > 0 ? teamId : (byte)(fallbackSlot + 1))
+            {
+                case 1: return new Color(0.18f, 0.72f, 1.00f, 1f); // blue
+                case 2: return new Color(0.96f, 0.30f, 0.26f, 1f); // red
+                case 3: return new Color(0.24f, 0.88f, 0.48f, 1f); // green
+                default: return new Color(0.96f, 0.44f, 0.78f, 1f); // pink/gold
+            }
         }
 
         public void ShowSettlement(GameOverData over, bool isOfflineSolo = false)
@@ -736,7 +1002,7 @@ namespace Qqtang.UnityClient.UI
                     string name;
                     if (isOfflineSolo)
                     {
-                        name = r.PlayerId == 1 ? "道长 (你)" : $"离线道友 AI #{r.PlayerId - 1}";
+                        name = r.PlayerId == 1 ? "道友 (你)" : $"演武对手 #{r.PlayerId - 1}";
                     }
                     else
                     {
@@ -803,8 +1069,7 @@ namespace Qqtang.UnityClient.UI
     }
 
     /// <summary>
-    /// Keeps a ScreenSpaceCamera backdrop canvas active behind the 2.5D BattleArena3DView board (z=+10)
-    /// whenever the battle HUD is visible, replacing the plain dark camera clear color with Daoist margin art.
+    /// Renders the 1920x1080 koi-pond courtyard margin art (`ui/battle_arena_bg_spring`) behind the 2.5D BattleArena3DView board.
     /// </summary>
     internal sealed class BattleBackdropSync : MonoBehaviour
     {
@@ -823,8 +1088,9 @@ namespace Qqtang.UnityClient.UI
 
             var scaler = _backdropGo.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1536f, 1024f);
-            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+            scaler.matchWidthOrHeight = 1f;
 
             var imgGo = new GameObject("BgImage", typeof(RectTransform), typeof(Image));
             imgGo.transform.SetParent(_backdropGo.transform, false);

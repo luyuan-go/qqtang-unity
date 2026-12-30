@@ -1,110 +1,123 @@
-# 《道家 QQ 堂 / 灵葫大作战 Unity 客户端》（qqtang-unity） AI 协作与必装游戏开发 Skills 入口
+# 《灵葫大作战 / QQ 堂 Unity 跨端重制版》（qqtang-unity）AI 协作总纲与全量开发规范
 
-> 本仓库同时存在详细工程规范 [CLAUDE.md](CLAUDE.md)；代码边界、编译/测试命令及 `server/` 只读约定（唯一例外是“对局同步的新办法”）以 `CLAUDE.md` 为准。
+> 本仓库同时维护工程边界规范 [CLAUDE.md](CLAUDE.md)、架构说明 [README.md](README.md) 与跨机交接进度表 [HANDOFF_PROGRESS.md](HANDOFF_PROGRESS.md)；`server/` 只读约定（唯一例外是默认关闭的“对局同步的新办法”）及 Claude Code / Gemini 代码职责边界以 `CLAUDE.md` 与本文第 1 节为准。
 
-- **技术栈**：Unity 2.5D 客户端 + 只读协议对齐 Go 服务端
-- **核心品类**：2.5D 经典泡泡竞技与道家主题换装对战
+- **技术栈**：Unity 跨端 2.5D 客户端（PC / 原生移动端 / WebGL & 小游戏）+ 原版协议 100% 兼容 Go 战斗服（`server/`）+ 独立零数值良心商业化/局外平台服务（`services/commerce/`）
+- **核心品类**：2.5D 经典泡泡竞技、45 英雄（经典 20 + 五大名著 25 纯外观）零数值公平对战与好友 6 位码秒开黑
 
-## 1. 红线与优先级（强制）
+---
 
-1. **优先级**：`本轮用户显式指令 > 本仓规范（README/CLAUDE/AGENTS） > 全局良心商业化与零拒审红线 > 外部 GameDev Skills`。
-2. **良心商业化 & 零拒审 & 反「像上班」红线**：严禁 Pay-to-Win 卖数值、概率抽卡赌数值、强制插屏广告、绕过官方支付/个人收款码/外链捐赠；严禁每日签到/定时领体力/日清一条龙打卡焦虑；坚持**有空就玩、随时能停、零数值外显纯外观/永久免广/买断 DLC**。
-3. **版本安全**：动手前先看 `git status -sb`，严禁覆盖或回退既有未提交改动；严禁未经用户明确授权执行 `git push` / `git tag`；仓库文档与脚本一律使用相对路径或 `~/.agents/...`，禁止写死本机盘符。
-4. **每次改完必跑同步一致性测试（用户 2026-12-22 定）**：不管谁改的、改了什么，改完一定由 **Gemini** 跑一遍 `tools/run-sync-checks.ps1`（约 5 分钟），结果会自动记进 [docs/SYNC_CONSISTENCY_TEST.md](docs/SYNC_CONSISTENCY_TEST.md) 最后的表。动了 `client/Assets/Scripts/Unity/`、`Core/Battle/` 或升级了 Unity 时，还要在游戏里看那份文档第 3 节的 8 条，写进报告旁边的 `screen.md`。两样都交了，再由 **Claude Code** 核实；核实之前不算改完。没通过时不要自己改代码、测试或上限去凑，把结果原样交回 Claude Code。
+## 1. 最高红线、职责隔离与优先级（强制）
 
-## 2. 本项目 5 维度优化优先调用的 GameDev Skills
+1. **优先级**：`本轮用户显式指令 > 本仓规范（AGENTS / CLAUDE / README） > 全局良心商业化与零拒审红线 > 外部 GameDev Skills`。
+2. **战斗 / 移动同步 / 技能代码冻结红线（严禁越界修改）**：
+   - **严禁 Gemini 擅自修改任何移动、碰撞、拐角滑移、穿泡、网络同步、局内技能或战斗推演代码**（包括 `client/Assets/Scripts/Core/Battle/*`、`Core/Network/*`、`Core/Protocol/*`、`BattleArena3DView.cs`、`BattleTouchControlsView.cs`、`QqtangGameApp.cs` 战斗循环及 `server/`）。
+   - Gemini **只负责 UI 视觉 1:1 升级（`client/Assets/Scripts/Unity/UI/*`）、局外庆典活动 / 6 位码创意工坊 / 一端三风格与分城分包门禁 / 45 秒非阻断新手引导 / 良心商业化展示、美术资源管线（`tools/prepare-art-cache.py`）与规范文档维护**；房间内仅允许新增局外活动/主题共享/换角图鉴等非战斗入口。
+3. **每次改完必跑/核验同步一致性测试（用户 2026-12-22 定）**：
+   - 凡触碰受测同步范围（见 `tools/run-sync-checks.ps1` 的 `$tested` 清单），改完必须由 **Gemini** 运行 `powershell -ExecutionPolicy Bypass -File tools/run-sync-checks.ps1`（约 5 分钟），结果自动记入 [docs/SYNC_CONSISTENCY_TEST.md](docs/SYNC_CONSISTENCY_TEST.md) 末尾表格；动了 `Unity/` 战斗视图、`Core/Battle/` 或升级 Unity 时须实机核查第 3 节 8 条并写入报告同目录 `screen.md`（未手测项如实写“没看”），交 **Claude Code** 核实后才算完成。若仅修改纯 UI 面板、活动弹窗、配置或文档，运行 `tools/run-sync-checks.ps1 -Status` 确认代码指纹仍对应既有 `PASS` 记录即可。
+4. **零二进制/零明文密钥入仓 & 相对路径硬约束**：
+   - 仓库仅提交源码、JSON 配置、脚本与 Markdown 文档；`.png`、`.wav`、`.map`、`.exe` 等大二进制一律留在 `.gitignore` 覆盖的本地缓存或独立美术仓/LFS 子模块，严禁污染代码历史或撑爆小游戏首包。
+   - 仓内代码、脚本、配置与文档一律使用**仓库相对路径**（或 `~/.agents/...`），严禁写死本机盘符、绝对路径或任何明文 API Key。
 
-> 所有 38 仓游戏开发 Skills 已统一安装到 **Codex (`~/.codex/skills`)、Claude Code (`~/.claude/skills`)、Antigravity (`~/.gemini/config/skills`)、Copilot (`~/.copilot/skills`) 与 `~/.agents/skills`**；全量仓库缓存位于 `~/.agents/gamedev-skills-repos/`，跨仓检索优先调用总路由 **`gamedev-skills-hub`**。
+---
 
-| 优化维度 | 本项目优先调用 Skills | 核查重点 |
+## 2. 十项全栈架构、体验、UI 1:1 与上线交付总规范
+
+### 一、仓库、Submodule 与 LFS 瘦身
+1. 主控仓与美术仓（`qqtang-daoist-remake`）、客户端（`client/`）、局外商业化/平台服务（`services/commerce/`）及独立联机战斗服（`server/`）保持清晰模块/子模块边界；已完成建仓或挂载的部分直接复用，不重复拆建。
+2. 严格拆分大二进制原画与文本源码：原画母图、生成回执（`.generation.json`）与中间切片统一归档于美术目录/LFS，运行时仅按配置导出目标分辨率资产，严防历史膨胀与小游戏首包超限。
+
+### 二、服务端解耦架构（局外平台跟进上游 + 独立多人联机战斗服）
+1. 局外平台/商业化能力若对接 `xuanming-server-mmo`，须保留 `upstream` 同步链路并将本游戏新增局外业务置于独立目录（当前已落地零耦合独立微服务 `services/commerce/`，零侵入上游文件）。
+2. **本游戏是多人实时联机竞技游戏，绝不依赖原 MMO 回合制战斗服**：使用本项目专属的独立 Go 实时联机战斗服（`server/`，支持 74 条 TCP 指令、`QQTPPP` UDP 实时同步与可选 `judged_rounds` 裁决同步），与局外服务通过轻量票据、鉴权与结算接口解耦对接。
+3. HTTP 接口层默认放行 WebGL / 小游戏 **CORS 预检**，并返回兼容 Unity `JsonUtility` 的扁平数组结构（禁用无法反序列化的动态字典键）。
+
+### 三、全主流热门平台 Unity 客户端（3 大运行时底座 + `IPlatformService`）
+登录、票据、好友邀请、支付、激励广告、云存档与上报统一收口至 `IPlatformService`，核心玩法与联机逻辑零平台耦合：
+1. **PC / 桌面端底座（Windows / macOS）**：覆盖 Steam（含 Steam Deck）、WeGame、Epic、TapTap PC、itch.io；支持键鼠 + 手柄双输入、Steamworks 预留与 16:9 / 16:10 宽屏安全区。
+2. **原生移动端底座（Android / iOS / HarmonyOS NEXT）**：覆盖 TapTap、好游快爆、B 站、4399、App Store、Google Play、主流安卓商店与鸿蒙原生；支持虚拟摇杆、`SafeAreaFitter` 刘海/折叠屏避让、ASTC 压缩与分包热更。
+3. **WebGL / WASM 小游戏与网页底座**：覆盖微信（`wx.*`）、抖音（`tt.*`）、快手、QQ、B 站、支付宝、快游戏及海外 Discord Activities、YouTube Playables、Poki、CrazyGames、Telegram Mini Apps；禁用裸 TCP，统一走 **WSS / HTTPS** 桥接，运行时美术走远端按需分包，**严格控制小游戏首包 ≤ 4 MiB**。
+4. **主机平台预留（Switch / Switch 2 / PS5 / Xbox Series X|S）**：统一手柄映射与 UGUI `EventSystem` 焦点导航，不写死纯鼠标交互。
+
+### 四、一端三风格配置驱动换皮 + 主城优先/分城按需分包下载架构
+**核心铁律**：玩法逻辑、数值、碰撞/棋盘规则、联机协议 100% 同一套，仅视觉风格不同；**绝不把 3 套风格或全部分城一次性塞进首包**（配置位于 [config/theme_build_config.json](config/theme_build_config.json)、[config/theme_catalog.json](config/theme_catalog.json)、[config/city_pack_catalog.json](config/city_pack_catalog.json)）：
+1. **三套独立原创美术风格（UI + 角色 + 地图全覆盖）**：
+   - `dao_q`（道家 Q 版春节招财国风）：朱砂/鎏金/青玉/宣纸质感 UI、国风道家 Q 版角色与仙山庭院地图（默认首包优先风格）；
+   - `coc_cartoon`（部落冲突式欧美明亮卡通奇幻风）：高饱和明亮日景、粗轮廓大头 Q 比例、暖木石砖场景与强触感立体圆角 UI（**100% 原创美术，严禁照搬任何受版权/商标保护形象**）；
+   - `native`（经典糖果王国高清单机原生风）：忠实重制经典 20 角色 + 五大名著 25 纯外观角色与高辨识糖果水泡竞技场。
+2. **2D / 2.5D 骨骼动画与 3D 贴图/本地 Tripo 务实策略**：
+   - **2D / 2.5D 角色**：优先采用 **2D 骨骼动画（Spine 2D / Unity 2D Animation `SpriteSkin`）** 实现「一套骨骼多风格换肤」，兼顾流畅度与低包体；
+   - **3D 模型**：需新建 3D 资产时优先检测调用本机已安装的 **Tripo**；三风格切换时能直接换贴图/材质球（复用原骨骼/碰撞盒）则直接换贴图，UV/结构不支持硬换的保持原样不强行穿帮。
+3. **无原画/无 UI 预览图必先重做定稿，且横屏/竖屏 UI 两套独立制作（硬前置门禁）**：
+   - 严禁无图盲拼！凡无原画或无完整 UI 预览图（或原图粗糙走样）的模块，必须先用**本机已登录 Codex（锁定 `gpt-image-2.6-sunburst` + `max`）**补齐定稿原画与**横屏版（`1920×1080` / 弹窗 `1680×944`）+ 竖屏版（`1080×1920` / 弹窗 `960×1568`）两套独立 UI 预览母图**，审定后再按母图 1:1 拆件与装配。
+4. **逻辑键解耦、物理根点对齐与远端风格热切换**：
+   - 客户端通过主题配置与 `ArtAssetResolver` 逻辑键加载资源，三套风格角色脚底根点（`pivotY = 0.09375`）与棋盘格坐标 100% 一致，不同风格玩家可同房无缝联机；
+   - 首包仅打入 `-DefaultTheme` 指定的 1 套主城核心资源（≤ 4 MiB），其余风格作为独立远端包按需下载校验并热切换，缺键自动回退默认风格（零白块/红叉），可通过 `allow_runtime_theme_switch` 一键开关。
+5. **只下载主城首包 + 未开启分城按需下载门禁（`ICityPackageGate`）**：
+   - 冷启动仅加载主城包（`city_main`）；进入未缓存分城（水乡/雪域/机关工坊/夺宝秘境等）前强制校验版本与 SHA-256，未下载则弹窗展示分城名与包体大小，确认下载校验完成后再进图，已缓存分城直接秒进。
+
+### 五、玩家体验四条硬红线与高转化良心商业化（「不肝、不氪、不像上班、随时玩」）
+1. **体验四条硬红线**：① **不像上班**（零定点领体力、零每日打卡一条龙、零滚服战力榜）；② **不氪**（商城/外观硬约束 `combat_bonus == 0`，零数值售卖、零概率抽卡赌数值）；③ **不肝**（3 分钟极速爽局随时玩随时停，久不上线不掉队）；④ **过审零风险**（无版号小游戏物理隐藏真钱充值与赠礼，激励广告默认关闭按端门控）。
+2. **按端分层良心变现（已落地 `services/commerce/` + `CommerceView.cs`）**：
+   - **PC / 主机端**：低价买断本体 +「房主买断、全队共享」内容 DLC；
+   - **小游戏 / 网页端**：零强制插屏广告，仅提供周限额自愿激励视频 + 一次性低价**「永久免广告特权卡」**；
+   - **全平台纯外观与转化三板斧**：角色皮肤、0 数值同屏陪伴灵宠（全员送免费默认宠物）、水泡/水花特效皮肤、入场战旗、结算演出、名片与房间主题；配套 **① 1 局免费试穿/试带**、**② Steam 式缺口 8.5 折礼盒自动抵扣**、**③ 好友纯外观赠礼（带退款精准回收硬闸）**、**④ 永不过期游历手记书架** 与 **⑤ 联机房间庆典背景全队共享**。
+
+### 六、原版 100% 玩法对齐 +「凭什么玩我们」独创卖点 + 45 秒零说教引导 + 双脑拟人 PVE
+1. **原版 100% 对齐优先**：已完整对齐原版 QQ 堂 74 条协议、20 位经典角色、9 大原生规则、377 张地图、7 槽局内道具、8 种变身与原版帧级移动/滑角/穿泡手感。
+2. **「凭什么玩我们」三大差异化亮点（局外活动与工坊扩展，零破坏原版战斗手感）**：
+   - **① 45 英雄（20 经典 + 三国/水浒/西游/山海/封神 25 纯外观）零数值同台 & 房间庆典视觉全队共享**；
+   - **② 6 位码创意挑战工坊（`ActivityWorkshopModalView`）**：自定义拟人 AI 性格、节奏规则与挑战地图，一键生成 **6 位校验分享码**（如 `QH...`）发群或发房间聊天秒拉好友同图挑战；
+   - **③ 3 分钟开局即高潮爽局 + 局后同图复刻挑衅**。
+3. **45 秒零说教、可跳过非阻断新手引导**：禁止灰屏锁死说教，采用顶部非阻断轻气泡引导 4 步核心循环，全程提供 **「老玩家跳过引导」** 按钮并持久化，可在「庆典活动 → 45秒新手引导」随时重温。
+4. **双脑拟人 PVE 与最强免费大模型免重启热换（配置：[config/free_llm_providers.json](config/free_llm_providers.json)）**：
+   - **本地快脑**：Utility AI + 轻状态机，具注意力惯性、走位意识与可反制破绽；
+   - **异步慢脑**：非阻塞协程仅下达 15~18 秒宏观方针与局势台词，绝不卡战斗 Tick；级联 `Groq / Cerebras / Gemini Flash / OpenRouter :free / 硅基流动 / 智谱 GLM-Flash / 本地 Ollama`，支持 `model: "auto"`、`:free` 后缀防误扣费校验、剥离 `<think>`、HTTP 429 冷却切换、mtime 免重启热换，以及**回包 TTL 与局势反转过时拦截器**（无 Key 时 0 延迟回退本地军师）。
+
+### 七、上线交付四条硬门槛
+1. **实机 & WebGL 真实出包验收**：无头构建 `Errors=0 Warnings=0`，核验小游戏首包 ≤ 4 MiB、风格热切与分城按需下载门禁无 404/无白块，所有新界面必须真包实跑截屏验收。
+2. **真实渠道 SDK 与验单闭环**：通过 `GAME_AUTH_MODE=sandbox|prod`、`GAME_PAY_MODE=sandbox|prod` 环境变量切换沙箱与微信/抖音/Steam/苹果谷歌真实鉴权、幂等回调验签、退款回滚及免广卡核验。
+3. **公网生产部署加固**：提供 TLS/WSS 反代（Nginx/Caddy）与 `docker-compose.yml` 编排、持久化定时备份恢复脚本、HTTP/WS IP+账号令牌桶限流、连接数与包体上限及防重放审计日志。
+4. **全栈自动化与联调实证**：单元测试、服务端测试与 `tools/run-sync-checks.ps1` 全绿留档。
+
+### 八、`xuanming-ui-1to1-fidelity` 横竖屏独立 1:1 UI + 每 UI 独立锚点 + `SpriteAtlas V2` 图集模式
+1. **阶段 A（母图定稿）**：无图必先用本地 Codex（`gpt-image-2.6-sunburst / max`）定稿；**横屏版（`1920×1080` / 弹窗 `1680×944`）与竖屏版（`1080×1920` / 弹窗 `960×1568`）严格分开独立制作**，透明弹窗四角 `alpha == 0`、零错字。
+2. **阶段 B（同源三件套直切）**：严禁另画空框！从定稿母图原位掏空 `shell_empty.png`（静态外框 `max_diff == 0`）、原位直切 `slices/*.png` 与 Lanczos3 预缩 Icon（清理 `alpha <= 3` 脏点），输出含**每 UI 显式锚点契约（`anchorMin / anchorMax / pivot / safeArea`）**的 `layout.landscape.json` / `layout.portrait.json` 与 `qa_composite.png` 预检。
+3. **阶段 C（`SpriteAtlas V2` 合批 + `scale = 1.000` 实机并排硬验收）**：
+   - 高频图标、按钮、页签统一按主题打入 **Unity `SpriteAtlas V2`**（`Padding >= 4px`、`Allow Rotation = Off`、`Tight Packing = Off`、禁 Mipmap、平台 ASTC/WebGL 压缩，经 `IPreprocessBuildWithReport` 自动生成，`shell_empty.png` 大底壳独立分层不挤占 2048 图集）；
+   - Unity 中按 `1920×1080` / `1080×1920` 独立 `CanvasScaler`（`scale = 1.000`）与显式锚点落位，每个界面必须输出 **实机截屏 vs 定稿预览母图并排对照**，不一致处修到完全一致为止。
+
+### 九、模型分工与本地 Codex 2D / 本地 Tripo 3D / 2D 骨骼规范（原 OpenAI API Key 已删除）
+1. **Gemini**：负责全部架构、协议、C#/Go 代码、`SpriteAtlas V2` 与横竖屏 1:1 UI 装配、分包门禁、编译与自动化测试（严守第 1 节不改移动同步与战斗代码边界）。
+2. **2D 作图（统一走本机已登录 Codex CLI，`gpt-image-2.6-sunburst` + `max`）**：
+   - 原 OpenAI API Key 已删除，不再依赖任何外部明文 Key；统一调用 `%LOCALAPPDATA%\DaoGameImageApi\Invoke-ImageApi.ps1 -ForceCodexFallback`（或仓内脚本，换新电脑只需 `codex login` 一次即可无缝出图）。
+   - **每次作图必须诚实汇报四项来源**：① 实际生成通道（`本地已登录 Codex 账号 · local_codex_cli`）；② 实际请求模型与画质（`gpt-image-2.6-sunburst / max`）；③ 实际传入参考图路径；④ 成图与 `.generation.json` 回执路径。
+   - 若本机 Codex 未登录/不可用（返回码 `2`），立即停止生图并贴出纯功能中文需求正文交手动 Codex 窗口（只作图切图，不夹带引擎/协议术语）。
+3. **3D 模型与 2D 骨骼**：3D 新资产优先调用本机已安装的 **Tripo**，支持换贴图的直接换贴图，不支持的保持原样；2D/2.5D 角色优先走 **2D 骨骼动画** 一套骨骼多风格换肤。
+
+### 十、规范随仓落盘与每完成一个功能立即 Commit + Push（换机无缝接续）
+1. 本规范同步维护于 [AGENTS.md](AGENTS.md)、[README.md](README.md) 与 [HANDOFF_PROGRESS.md](HANDOFF_PROGRESS.md)。
+2. 在用户授权自动推送的开发流中，每完成一个独立功能、UI/美术接入或文档更新并通过编译与测试核验后，立即正常 `git add`、`git commit` 与 `git push`（有子模块变动时先推子模块及确认 `git lfs status` 零残留，再推主控仓指针；严禁 `force push` / `reset --hard` / 提交明文 Key），核验远端 `origin/main` SHA 后向用户清晰汇报本次全部改动项。
+
+---
+
+## 3. 本项目 5 维度优化优先调用的 GameDev Skills 与四大品质门禁
+
+> 全部 38 仓游戏开发 Skills（来源 `https://github.com/luyuan-cpp/gamedev-agent-skills-list`）与 `xuanming-ui-1to1-fidelity`、`manage-sprite-atlas` 已统一安装至 Codex (`~/.codex/skills`)、Claude Code (`~/.claude/skills`)、Antigravity (`~/.gemini/config/skills`)、Copilot (`~/.copilot/skills`) 与 `~/.agents/skills`，总路由 **`gamedev-skills-hub`**。
+
+| 优化维度 | 强制优先调用 Skills | 核查与交付证据 |
 |---|---|---|
-| **① 代码、联机与客户端性能** | `claude-code-game-studios`、`unity-csharp-scripting`、`unity-build-pipeline`、`optimize-web`、`multiplayer-networking`、`game-arch-patterns`、`game-perf-patterns`、`gamedev-perf-profile`、`gamedev-soak-test` | GC 热路径、合批/图集、WebGL/IL2CPP 裁剪、服务端输入校验与限体、断线重连与压测/Soak |
-| **② 策划文档与数值平衡** | `gamedev-balance-check`、`level-design`、`ai-behavior-trees-utility-ai`、`game-ai`、`gamedev-launch-checklist` | 数值成长曲线、产出/消耗闭环、防退化策略、类人 PvE AI 节奏、反上班合规与上线清单 |
-| **③ UI / UX 与字体排版** | `game-ui-workflow`（全套 8 件）、`game-ui-ux`、`ui-ux-pro-max`、`create-ui`、`optimize-text-mesh-pro` | 安全区/小游戏胶囊避让、事件驱动 HUD、手柄/键鼠焦点导航、TMP 字体回退与 1:1 视觉还原 |
-| **④ 角色、骨骼动画与特效** | `sprite-gen`、`spine-animation-ai`、`unity-animation`、`sprite-editor`、`manage-sprite-atlas`、`pixelfx`、`pixelcore`、`create-vfx-effects`、`create-game-assets` | 角色骨骼/状态机过渡、SpriteAtlas V2 合批、受击闪白与命中粒子特效、像素/道家 Q 版画风统一 |
-| **⑤ 场景、手感、相机与音频** | `game-feel`、`camera-systems`、`shader-programming`、`configure-2d-pixel-perfect`、`audio-design`、`optimize-audio`、`route-audio-to-mixer-groups`、`craft-game-floors`、`input-systems`、`physics-tuning` | 帧率无关指数相机跟随、`trauma^2` 震屏与顿帧、移动端 Shader 精度、AudioMixer 总线与分贝音量滑块 |
+| **① 代码、联机、性能与安全** | `claude-code-game-studios`、`unity-csharp-scripting`、`unity-build-pipeline`、`optimize-web`、`manage-sprite-atlas`、`multiplayer-networking`、`game-arch-patterns`、`game-perf-patterns`、`gamedev-perf-profile`、`gamedev-security-audit`、`gamedev-soak-test` | 零 GC 热路径、`SpriteAtlas V2` 合批、WebGL 首包 ≤ 4 MiB、防刷限流、`run-sync-checks.ps1` 全绿 |
+| **② 策划与数值平衡** | `gamedev-balance-check`、`level-design`、`ai-behavior-trees-utility-ai`、`game-ai`、`gamedev-launch-checklist` | Python 蒙特卡洛 5,000–10,000 局仿真报告落盘 `docs/`、零 P2W 与反打卡核验 |
+| **③ UI / UX、横竖屏锚点与 1:1 还原** | `xuanming-ui-1to1-fidelity`、`manage-sprite-atlas`、`game-ui-workflow`（全套 8 件）、`game-ui-ux`、`ui-ux-pro-max`、`create-ui`、`optimize-text-mesh-pro` | 横/竖屏独立母图 → 同源三件套 `max_diff == 0` → `scale = 1.000` 实机截屏并排对照 + 胶囊安全区全绿 |
+| **④ 角色、2D 骨骼/Tripo 与特效** | `spine-animation-ai`、`sprite-gen`、`unity-animation`、`sprite-editor`、`pixelfx`、`pixelcore`、`create-vfx-effects`、`create-game-assets` | 2D 骨骼多风格换肤、核心动作 4 段节奏与受击反馈、蓝晶糖果水泡与十字水花高辨识度 |
+| **⑤ 场景、手感、相机与音频** | `dream-loop`、`craft-game-floors`、`game-feel`、`camera-systems`、`shader-programming`、`configure-2d-pixel-perfect`、`audio-design`、`optimize-audio`、`route-audio-to-mixer-groups` | `.dream-loop/target.png` 三层明度分离、零重复高清地砖、`AudioMixer` 分贝总线与 3–5% 随机音高 |
 
-## 2.5 成品标杆四大品质门禁（强制，2026-12-10 负责人定）
+### 全部 38 个必装游戏开发仓库与 96+ 核心直装清单
 
-> **当前定位**：本项目**核心代码逻辑均已实现**，现阶段唯一目标是从“60 分功能 Demo”打磨至**「90 分成品游戏标杆」**。严禁把 38 仓 Skills 仅当“顺手参考”，必须将其作为**强制质量门禁**——没有实机截屏对照、视觉评分卡或 Python 万局仿真数据，一律不得宣称品质过关。
-
-| 品质板块 | 强制绑定 Skills | 核心落地动作（告别程序美术与拍脑袋调表） | 必交过关证据 |
-|---|---|---|---|
-| **① UI 品质** | `game-ui-workflow`、`game-ui-ux`、`optimize-text-mesh-pro` | 停掉“代码硬拼面板”：先锁 1 页视觉契约（色板/3 级字号/描边/圆角）→ `gpt-image-2.6-sunburst (max)` 3 选 1 定稿 3 张基准母图（大厅/战斗 HUD/结算）→ 同源拆件、9-slice、`SpriteAtlas V2` → 客户端 `scale=1.000` 1:1 落地 | 实机/Editor 截屏与基准母图并排对照 + 安全区/胶囊避让全绿 |
-| **② 场景品质** | `dream-loop`、`craft-game-floors`、`shader-programming`、`camera-systems` | 截取现有实机画面生成同构图成品目标图（`.dream-loop/target.png`）→ 强制**三层明度/饱和度分离**（地面远景低饱和，角色/弹幕高对比+脚底投影+边缘光）→ 补环境粒子/水波 Shader + 指数平滑相机 + 色彩分级/暗角 | 优化前后实机截屏对比 + `visual-scorecard` 逐项评分记录 |
-| **③ 角色动作与手感** | `spine-animation-ai`/`sprite-gen`、`unity-animation`、`game-feel`、`create-vfx-effects`/`pixelfx`、`audio-design`、`route-audio-to-mixer-groups` | 动作补齐 **4 段节奏**（前摇 → 挤压拉伸爆发帧 → 30–60ms 命中定帧 → 收招缓冲）+ **受击三连击**（0.08s 白闪 Shader + 击退 + 命中粒子 + `trauma^2` 微震 + 弹跳跳字）+ **音效绑定**（3–5% 随机音高、`AudioMixer` 分贝总线与爆发 Ducking） | 关键动作/受击反馈实测分帧截屏或录屏 + `AudioMixer` 总线核验 |
-| **④ 策划与数值品质** | `gamedev-balance-check` + 品类 Skill（`roguelike`/`card-game`/`tower-defense`/`rpg`）+ `level-design` | 先定硬体验指标（TTK、单局时长、1/3/5 分钟爽点节奏、主流流派胜率差 ≤ 8%）→ **强制写 Python 蒙特卡洛仿真跑 5,000–10,000 局**抓出退化策略与刮痧/暴毙断点 → 严守反「像上班」与零 P2W 红线 | 可复现 Python 仿真脚本 + 通关率/流派/经济曲线报告落盘 `docs/` |
-
-**单项目 4 步推进闭环**：① 截实机 3 屏定视觉契约与 `target.png` 靶图 → ② 跑 Python 万局仿真调表并补齐动作 4 段手感与 `AudioMixer` → ③ 按靶图 1:1 换装成品 UI 与三层明暗场景 → ④ 真实编译/冒烟/截屏过关并沉淀复用。
-
-<!-- image-gen-2tier-policy:start -->
-## 2.6 AI 生图两级自动兜底规范（换任意电脑可用，强制）
-
-- **统一调用入口（跨电脑相对路径优先）**：优先调用 `%LOCALAPPDATA%\DaoGameImageApi\Invoke-ImageApi.ps1`；换新电脑若尚未初始化本机目录，直接调用随仓脚本 `./tools/Invoke-ImageApi.ps1` 或主控工作区 `scripts/Invoke-ImageApi.ps1`（支持 Windows / macOS / Linux，零明文 Key 进仓）。
-- **两级自动生图顺序（统一锁定 `gpt-image-2.6-sunburst` + `quality: "max"` 最高质量）**：
-  1. **第一顺位（OpenAI API Key）**：优先轮换已配置的 OpenAI API Key（Windows DPAPI 加密密钥库 `keys.dpapi.json` 多 Slot 或跨平台 `$env:OPENAI_API_KEY`），锁定 `gpt-image-2.6-sunburst` + `max` 生成或带参考图编辑；
-  2. **第二顺位（本机已登录 Codex 账号自动接管）**：若未配置 API Key 或全部 API Key 失效/无权限/额度耗尽，脚本自动调用本机已登录的 `codex exec`（内置 `image_generation`，按 `gpt-image-2.6-sunburst` / `max` 最高规格出图并校验 PNG 透明通道与文件头），直接落盘目标 PNG 与 `.generation.json` 回执；
-  3. **最终兜底**：仅当 API Key 与本机 `codex login` 均不可用（返回码 `2`）时停止生图，输出纯功能中文需求正文手动交接 Codex；严禁静默降档画质或用其他低档生图冒充。
-- **换电脑无缝恢复**：在新电脑只需任选其一——① 配置 `$env:OPENAI_API_KEY` / `Manage-Keys.ps1`；或 ② 执行一次 `codex login` 登录本地 Codex 账号——即可直接无缝生图。
-- **每次作图必须诚实汇报四项来源**：① 实际生成通道（`OpenAI API Key · Slot N / masked` 或 `本地已登录 Codex 账号 · local_codex_cli`，严禁混淆）；② 实际调用模型与画质；③ 实际传入参考图；④ 成图与 `.generation.json` 回执路径。
-<!-- image-gen-2tier-policy:end -->
-
-## 3. 必装游戏开发专项 Skills 清单（38 仓全量，来源于 `luyuan-cpp/gamedev-agent-skills-list`）
-
-- **来源仓库**：`https://github.com/luyuan-cpp/gamedev-agent-skills-list`
-- **换电脑一键装齐**（在主控工作区根目录运行，自动克隆全部 38 仓到 `~/.agents/gamedev-skills-repos/` 并同步 96 项核心直装 + `gamedev-skills-hub` 到 Codex / Claude Code / Antigravity / Copilot）：
-  ```powershell
-  pwsh -NoProfile -File scripts/install-gamedev-skills.ps1
-  ```
-
-### 全部 38 个必装游戏开发仓库明细
-
-| 分类 | 仓库 | 核心覆盖 |
-|---|---|---|
-| **一站式全流程 (5)** | `Donchitos/Claude-Code-Game-Studios` | 49 岗位 Agent + 78 工作流 Skill + 14 条分目录规则（Gameplay/Networking/UI/AI/Shader） |
-| | `gamedev-skills/awesome-gamedev-agent-skills` | 79 细分 Skill + 智能路由（12 引擎 + 手感/UI/音频/相机/Shader/AI/类型模板） |
-| | `htdt/godogen` | `engine-guide` + `asset-gen`（2D/3D/音频资产生成） |
-| | `nexu-io/opengame` | 跨 20+ Agent 游戏模板与 3C/动画/美术 Skill |
-| | `OpenDCAI/GameFactory-3A` | 3A 角色/场景/绑定/动作/VFX 全链路 QA 与生成 |
-| **游戏 UI 专项 (5)** | `majidmanzarpour/threejs-game-skills` | 10 个 Three.js 游戏 UI/画面/VFX/移动端适配/QA Skill |
-| | `guiguiyan930-source/game-ui-design-workflow` | 8 个中文游戏 UI 垂直工作流 Skill（PRD→规范→页生成→组件拆解→切图图集） |
-| | `zimo-xiao-zheng/godot-ui-integration` | 设计稿转 Godot UI 与运行时视觉一致性比对 |
-| | `winyunq/UnrealMotionGraphicsMCP` | UE5 UMG 界面与 HLSL 材质 MCP + Skill |
-| | `nextlevelbuilder/ui-ux-pro-max-skill` | 通用 UI/UX 配色、排版层级与设计系统补强 |
-| **场景与 3D 资产 (6)** | `arjun988/blender-skills` | 94 个 Blender 专家 Skill + `blender-director` |
-| | `EL4CTEO/blender-skills` | 28 个 CI 验证 Blender 5.3 生产级 Skill |
-| | `scenario-labs/skills` | 风格统一贴图/场景道具/音频/3D 资产与 DCC 管线 |
-| | `achimala/dream-loop` | Blender + 生图 + Critic 多轮自检 3D 场景 |
-| | `sixtysevenlf/dsh-blender-plugin` | GUI Blender 建模与事务回滚配方库 |
-| | `viettranx/3dviz-pro-max` | 交互式 Three.js / Blender 3D 场景构建 |
-| **角色/动画/特效 (7)** | `patch-gg/pixelfx` | 244 个代码驱动像素风游戏特效与编写 Skill |
-| | `aldegad/sprite-gen` | 2D 角色精灵表与动画图集（分状态行/去底/切帧） |
-| | `xikhar/pixelcore` | 分层动态光照像素风角色/动画/场景/UI |
-| | `danielwh2/sprite-stacking` | 四视图像素角色转可旋转伪 3D 堆叠精灵 |
-| | `GenielabsOpenSource/spine-animation-ai` | Spine 2D 角色骨骼自动绑定与动作生成 |
-| | `with-pebbly/aseprite-ai-artist` | 直连 Aseprite 绘制像素角色与帧动画 |
-| | `majidmanzarpour/blender-game-skills` | 概念图转可绑定 3D 游戏角色 |
-| **客户端 & 引擎直连 (9)** | `IvanMurzak/Unity-MCP` | Unity Editor 直连 MCP + CLI + PlayMode 闭环测试 |
-| | `Besty0728/Unity-Skills` | Unity 自动化 Skill 套件（权限分级/`dryRun`/失败回滚） |
-| | `Unity-Technologies/skills` | **Unity 官方** 37 个生产级 Skill（WebGL 优化/SpriteAtlas/TMP/音频/UI/QA） |
-| | `Unity-Technologies/unity-agent-plugin` | **Unity 官方** Agent 插件索引（`using-unity`） |
-| | `EpicGames/unreal-engine-skills-for-claude-code-plugin` | **Epic 官方** UE5 MCP 与工具集 Skill |
-| | `quodsoler/unreal-engine-skills` | 31 个 UE5 C++ 专项 Skill（GAS/Replication/多线程/UMG） |
-| | `thedivergentai/Game-Dev-Agentic-Skills` | 184 个 Godot 4.7+ 与 Bevy ECS 玩法蓝图 Skill |
-| | `jame581/GodotPrompter` | 70 个 Godot 4.x 架构与编码规范 Skill |
-| | `op7418/guizang-game-skill` | 中文 3D 浏览器动作游戏端到端 Skill |
-| **服务器与多人联机 (6)** | `FlameskyDexive/Legends-Of-Heroes` | ET 10（.NET 10 + Unity）双端实战与 YAML/AI Bridge Skill |
-| | `ShrugYu/game-client-to-server-reverse` | 从 Unity/UE/Cocos 客户端反推协议并生成服务端 |
-| | `HermeticOrmus/claude-code-game-development` | 跨引擎多人网络/游戏架构/性能/AI/特效插件 Skill |
-| | `colyseus/skill` | Colyseus v0.18 房间制多人后端官方 Skill |
-| | `sickn33/antigravity-awesome-skills` | 通用后端/工程超大索引（落盘 `CATALOG.md` 按需检索，**禁整仓盲装**） |
-| | `alirezarezvani/claude-skills` | 工程与后端架构技能库（落盘 `engineering/` 按需检索） |
-
-### 三端直装 96 项核心 GameDev Skills 汇总
-
-- **聚合总路由与工作室规则（4）**：`gamedev-skills-hub`（38 仓总索引）、`claude-code-game-studios`（14 规则 + 49 岗位 + 78 技能）、`gamedev-router`、`unity-mcp`
-- **跨引擎核心学科与玩法类型（19）**：`ai-behavior-trees-utility-ai`、`audio-design`、`camera-systems`、`create-game-assets`、`game-ai`、`game-feel`、`game-ui-ux`、`input-systems`、`level-design`、`physics-tuning`、`procedural-gen`、`save-systems`、`shader-programming`、`steam-publish`、`roguelike`、`card-game`、`tower-defense`、`rpg`、`create-vfx-effects`
-- **Unity 官方与高星实战（24）**：`unity-animation`、`unity-build-pipeline`、`unity-csharp-scripting`、`unity-input-system`、`unity-navmesh`、`unity-physics`、`unity-scriptableobjects`、`unity-tilemap-2d`、`optimize-web`、`manage-sprite-atlas`、`optimize-text-mesh-pro`、`optimize-audio`、`route-audio-to-mixer-groups`、`craft-game-floors`、`create-ui`、`project-auditor-fixes`、`configure-2d-pixel-perfect`、`sprite-editor`、`implement-in-app-purchases`、`instrument-game-telemetry`、`build-multiplayer-game`、`using-unity`、`unity-skills`、`unity-yaml-editing`
-- **Unreal Engine 5（14）**：`unreal-mcp`、`unreal-skill`、`ue-networking-replication`、`ue-gameplay-abilities`、`ue-actor-component-architecture`、`ue-async-threading`、`ue-ui-umg-slate`、`umg-mcp-authoring`、`umg-material-mcp`、`unreal-behavior-trees`、`unreal-cpp-gameplay`、`unreal-enhanced-input`、`unreal-niagara`、`unreal-packaging`
-- **游戏 UI / 美术 / 动画 / 特效 / Web（25）**：`game-ui-workflow`、`game-ui-product-design`、`game-ui-specification`、`game-ui-page-generator`、`game-ui-extension`、`game-ui-component-breakdown`、`game-ui-sprite-sheet-splitter`、`game-ui-asset-pipeline`、`ui-ux-pro-max`、`godot-ui-integration`、`asset-gen`、`engine-guide`、`pixelfx`、`sprite-gen`、`pixelcore`、`sprite-stacking`、`spine-animation-ai`、`blender-image-to-3d`、`dream-loop`、`blender-modeling`、`3dviz-pro-max`、`guizang-game-skill`、`threejs-game-director`、`threejs-aaa-vfx-builder`、`threejs-qa-release`
-- **多人联机与工作室质量门禁（10）**：`multiplayer-networking`、`game-arch-patterns`、`game-perf-patterns`、`game-client-to-server-reverse`、`colyseus-multiplayer`、`gamedev-balance-check`、`gamedev-perf-profile`、`gamedev-security-audit`、`gamedev-soak-test`、`gamedev-launch-checklist`
+- **一站式全流程 (5)**：`Donchitos/Claude-Code-Game-Studios`、`gamedev-skills/awesome-gamedev-agent-skills`、`htdt/godogen`、`nexu-io/opengame`、`OpenDCAI/GameFactory-3A`
+- **游戏 UI 专项 (5 + 本机必装)**：`xuanming-ui-1to1-fidelity`、`majidmanzarpour/threejs-game-skills`、`guiguiyan930-source/game-ui-design-workflow`、`zimo-xiao-zheng/godot-ui-integration`、`winyunq/UnrealMotionGraphicsMCP`、`nextlevelbuilder/ui-ux-pro-max-skill`
+- **场景与 3D 资产 (6)**：`arjun988/blender-skills`、`EL4CTEO/blender-skills`、`scenario-labs/skills`、`achimala/dream-loop`、`sixtysevenlf/dsh-blender-plugin`、`viettranx/3dviz-pro-max`
+- **角色/动画/特效 (7)**：`patch-gg/pixelfx`、`aldegad/sprite-gen`、`xikhar/pixelcore`、`danielwh2/sprite-stacking`、`GenielabsOpenSource/spine-animation-ai`、`with-pebbly/aseprite-ai-artist`、`majidmanzarpour/blender-game-skills`
+- **客户端 & 引擎直连 (9)**：`IvanMurzak/Unity-MCP`、`Besty0728/Unity-Skills`、`Unity-Technologies/skills`（含 `manage-sprite-atlas` / `optimize-web` / `optimize-text-mesh-pro`）、`Unity-Technologies/unity-agent-plugin`、`EpicGames/unreal-engine-skills-for-claude-code-plugin`、`quodsoler/unreal-engine-skills`、`thedivergentai/Game-Dev-Agentic-Skills`、`jame581/GodotPrompter`、`op7418/guizang-game-skill`
+- **服务器与多人联机 (6)**：`FlameskyDexive/Legends-Of-Heroes`、`ShrugYu/game-client-to-server-reverse`、`HermeticOrmus/claude-code-game-development`、`colyseus/skill`、`sickn33/antigravity-awesome-skills`、`alirezarezvani/claude-skills`

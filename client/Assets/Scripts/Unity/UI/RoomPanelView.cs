@@ -114,6 +114,7 @@ namespace Qqtang.UnityClient.UI
             _selectMapBtn = UiFactory.CreateButton(header, "选地图", OpenMapModal, UiFactory.AccentCeladon, fontSize: 13, width: 76f, height: 34f);
             _modeCycleBtn = UiFactory.CreateButton(header, "切模式", CycleRoomMode, UiFactory.AccentMuted, fontSize: 13, width: 76f, height: 34f);
             _bgBtn = UiFactory.CreateButton(header, "换背景", () => _ctx.App.RequestCycleChatBackground(), UiFactory.AccentMuted, fontSize: 13, width: 76f, height: 34f);
+            UiFactory.CreateButton(header, "庆典活动", () => ActivityWorkshopModalView.Open(_ctx, inRoom: true), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 13, width: 76f, height: 34f);
             UiFactory.CreateButton(header, "藏宝室", () => _ctx.App.RequestEnterTreasureRoom(), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 13, width: 72f, height: 34f);
             _settingsBtn = UiFactory.CreateButton(header, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 13, width: 64f, height: 34f);
             UiFactory.CreateButton(header, "离开房间", () => _ctx.App.RequestLeaveRoom(), UiFactory.AccentDanger, fontSize: 13, width: 86f, height: 34f);
@@ -284,10 +285,26 @@ namespace Qqtang.UnityClient.UI
         private void BuildRoleButtons()
         {
             UiFactory.ClearChildren(_rolesRow);
+            UiFactory.CreateButton(_rolesRow, "45英雄全图鉴 ▸", () =>
+            {
+                var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
+                byte curRole = me?.GameInfo != null ? me.GameInfo.RoleId : (byte)1;
+                HeroGalleryModalView.Open(_ctx, curRole, (rid, slug) =>
+                {
+                    _ctx.Art.LocalHeroSkinSlug = slug;
+                    _ctx.App.RequestChangeRole(rid);
+                    Refresh();
+                });
+            }, UiFactory.AccentCeladon, UiFactory.TextOnDark, fontSize: 13, width: 136f, height: 38f);
+
             foreach (var role in StaticCatalogs.Roles)
             {
                 byte rid = role.RoleId;
-                UiFactory.CreateButton(_rolesRow, $"{role.DaoistName}({rid})", () => _ctx.App.RequestChangeRole(rid),
+                UiFactory.CreateButton(_rolesRow, $"{role.DaoistName}({rid})", () =>
+                {
+                    _ctx.Art.LocalHeroSkinSlug = string.Empty;
+                    _ctx.App.RequestChangeRole(rid);
+                },
                     role.PurpleDiamondOnly ? new Color(0.42f, 0.24f, 0.52f, 1f) : UiFactory.AccentMuted,
                     fontSize: 12, width: 104f, height: 38f);
             }
@@ -383,14 +400,28 @@ namespace Qqtang.UnityClient.UI
                     slot.StateText.color = highlight ? UiFactory.AccentGold : UiFactory.TextSubtle;
 
                     byte rId = member.GameInfo != null ? member.GameInfo.RoleId : (byte)1;
-                    if (slot.LastPortraitRoleId != rId || slot.LastPortraitTeamId != member.TeamId)
+                    string selfMyth = isSelf ? _ctx.Art.LocalHeroSkinSlug : string.Empty;
+                    MythHeroEntry mh = !string.IsNullOrEmpty(selfMyth)
+                        ? Array.Find(StaticCatalogs.MythHeroes, m => string.Equals(m.Slug, selfMyth, StringComparison.OrdinalIgnoreCase))
+                        : null;
+                    if (mh != null)
                     {
-                        slot.LastPortraitRoleId = rId;
-                        slot.LastPortraitTeamId = member.TeamId;
-                        slot.Portrait.sprite = _ctx.Art.GetRolePortraitSprite(rId, UiFactory.TeamBadgeColor(member.TeamId));
+                        slot.LastPortraitRoleId = 254;
+                        slot.Portrait.sprite = _ctx.Art.GetMythPortraitSprite(mh.Slug, Color.white)
+                            ?? _ctx.Art.GetRolePortraitSprite(rId, UiFactory.TeamBadgeColor(member.TeamId));
+                        slot.RoleText.text = mh.Name;
+                    }
+                    else
+                    {
+                        if (slot.LastPortraitRoleId != rId || slot.LastPortraitTeamId != member.TeamId)
+                        {
+                            slot.LastPortraitRoleId = rId;
+                            slot.LastPortraitTeamId = member.TeamId;
+                            slot.Portrait.sprite = _ctx.Art.GetRolePortraitSprite(rId, UiFactory.TeamBadgeColor(member.TeamId));
+                        }
+                        slot.RoleText.text = StaticCatalogs.GetRole(rId).DaoistName;
                     }
                     slot.NameText.text = member.Nickname;
-                    slot.RoleText.text = StaticCatalogs.GetRole(rId).DaoistName;
 
                     bool showKick = isOwner && member.PlayerId != s.PlayerId;
                     slot.ActionButton.gameObject.SetActive(showKick);

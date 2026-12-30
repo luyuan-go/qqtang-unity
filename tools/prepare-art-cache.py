@@ -500,7 +500,11 @@ def parse_object_idx(idx_bytes: bytes, pkg_len: int) -> List[Tuple[str, int, int
     return entries
 
 
-def fetch_remake_bytes(rel_path: str, remake_dir: Optional[Path]) -> Optional[bytes]:
+def fetch_remake_bytes(rel_path: str, remake_dir: Optional[Path], staging_dir: Optional[Path] = None) -> Optional[bytes]:
+    if staging_dir is not None:
+        sp = staging_dir / rel_path
+        if sp.is_file():
+            return sp.read_bytes()
     if remake_dir is not None:
         p = remake_dir / rel_path
         return p.read_bytes() if p.is_file() else None
@@ -550,11 +554,16 @@ def sync_remake_file(
     remake_dir: Optional[Path],
     max_dim: Optional[int] = None,
     trim_alpha: bool = False,
+    staging_dir: Optional[Path] = None,
 ) -> Tuple[bool, bool]:
     cached = dst.is_file()
-    if cached and remake_dir is None:
+    if cached and remake_dir is None and staging_dir is None:
         return True, False
-    src_local = (remake_dir / rel_path) if remake_dir is not None else None
+    src_local = None
+    if staging_dir is not None and (staging_dir / rel_path).is_file():
+        src_local = staging_dir / rel_path
+    elif remake_dir is not None and (remake_dir / rel_path).is_file():
+        src_local = remake_dir / rel_path
     src_newer = (
         src_local is not None
         and src_local.is_file()
@@ -565,7 +574,7 @@ def sync_remake_file(
         if dims and max(dims) <= max_dim:
             return True, False
 
-    data = fetch_remake_bytes(rel_path, remake_dir)
+    data = fetch_remake_bytes(rel_path, remake_dir, staging_dir=staging_dir)
     if not data:
         return cached, False
     if max_dim is not None or trim_alpha:
@@ -830,14 +839,18 @@ def main() -> int:
     map_elem_py_defs = parse_map_elem_py(maps_out / "mapElem.py")
     print(f"[mapElem.py] parsed {len(map_elem_py_defs)} element geometry defs", flush=True)
 
+    staging_dir = repo_root / "local-runtime" / "art-staging" / "qqtang-daoist-remake"
+    if not staging_dir.is_dir():
+        staging_dir = None
+
     # 2. Collect desired Daoist PNGs (core + UI + motions + pickups + creatures + maps + item icons)
-    if args.remake_dir is not None or not args.skip_remote:
-        print(f"[remake] source = {args.remake_dir if args.remake_dir else REMAKE_RAW_BASE}", flush=True)
+    if args.remake_dir is not None or staging_dir is not None or not args.skip_remote:
+        print(f"[remake] source = {args.remake_dir if args.remake_dir else REMAKE_RAW_BASE} (staging={staging_dir})", flush=True)
         jobs = dict(CORE_DAOIST_ASSETS)
         wanted = {f.strip().lower() for f in args.families.split(",") if f.strip()}
 
         # 2a. All 18 Daoist battlefield pickups
-        bf_bytes = fetch_remake_bytes("assets/items/battlefield/art.json", args.remake_dir)
+        bf_bytes = fetch_remake_bytes("assets/items/battlefield/art.json", args.remake_dir, staging_dir)
         if bf_bytes:
             try:
                 bf_doc = json.loads(bf_bytes.decode("utf-8"))
@@ -850,7 +863,9 @@ def main() -> int:
                 pass
 
         # 2b. Starter 4 roles full 4-direction run animations
-        motion_jobs, motion_counts = collect_character_motion_jobs(args.remake_dir)
+        motion_jobs, motion_counts = collect_character_motion_jobs(staging_dir or args.remake_dir)
+        if not motion_jobs and staging_dir is not None and args.remake_dir is not None:
+            motion_jobs, motion_counts = collect_character_motion_jobs(args.remake_dir)
         jobs.update(motion_jobs)
         if motion_jobs:
             print(f"[motion] queued {len(motion_jobs)} run frames across {len(motion_counts)} clips", flush=True)
@@ -911,21 +926,23 @@ def main() -> int:
                                 "fh": fh,
                             }
 
-        if args.remake_dir is not None:
-            ui_v3_export = args.remake_dir / "assets/ui-v3/exported"
-            if ui_v3_export.is_dir():
-                for src_file in sorted(ui_v3_export.rglob("*")):
+        for scan_root in [r for r in (args.remake_dir, staging_dir) if r is not None]:
+            for v_export in ("assets/ui-v3/exported", "assets/ui-v6/exported", "assets/vfx-v6/exported"):
+                exp_dir = scan_root / v_export
+                if not exp_dir.is_dir():
+                    continue
+                for src_file in sorted(exp_dir.rglob("*")):
                     if not src_file.is_file():
                         continue
-                    rel_sub = src_file.relative_to(ui_v3_export).as_posix()
+                    rel_sub = src_file.relative_to(exp_dir).as_posix()
                     if src_file.suffix.lower() == ".png":
-                        jobs[rel_sub[:-4]] = f"assets/ui-v3/exported/{rel_sub}"
-                    elif src_file.name == "slices.txt":
+                        jobs[rel_sub[:-4]] = f"{v_export}/{rel_sub}"
+                    elif src_file.name in ("slices.txt", "layout_v6.json"):
                         dst_txt = daoist_dir / rel_sub
                         dst_txt.parent.mkdir(parents=True, exist_ok=True)
                         dst_txt.write_bytes(src_file.read_bytes())
 
-            jobs.update(local_map_replacements(args.remake_dir, wanted))
+            jobs.update(local_map_replacements(scan_root, wanted))
             for folder, prefix in (
                 ("assets/characters/unified-v3/exported", "characters"),
                 ("assets/characters/steam-hd-v5/exported", "characters"),
@@ -942,7 +959,7 @@ def main() -> int:
                 ("assets/items/missing-catalog-v1", "items"),
                 ("assets/pets/daoist-v1", "pets"),
             ):
-                pdir = args.remake_dir / folder
+                pdir = scan_root / folder
                 if pdir.is_dir():
                     for png in pdir.glob("*.png"):
                         if png.stem.startswith(("role_", "roleid_", "trapped_", "avatar_", "figure_", "myth_", "elem_", "ground_slab_", "thumb_", "scene_", "item_", "pet_")):
@@ -996,6 +1013,7 @@ def main() -> int:
                 args.remake_dir,
                 max_dim=target_max_dim(key),
                 trim_alpha=(key in TRIM_ALPHA_KEYS),
+                staging_dir=staging_dir,
             )
             return key, ok, updated
 

@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "default_theme": "dao_q",
+  "themes": [
+    {
+      "theme_id": "dao_q",
+      "display_name": "道家 Q 版国风（春节招财）",
+      "pack_name": "pack_theme_dao_q",
+      "bundled_in_first_pack": true,
+      "version": "2026.12.29",
+      "estimated_mib": 3.4,
+      "atlas_ui_common": "Atlas_UI_Common_dao_q",
+      "atlas_icons": "Atlas_Icons_dao_q",
+      "layout_landscape": "ui/v6/layout_v6.json",
+      "layout_portrait": "ui/v6/layout_v6.portrait.json",
+      "character_mode": "2d_skeletal_and_hd_frames",
+      "pivot_ground_y_norm": 0.09375
+    },
+    {
+      "theme_id": "native",
+      "display_name": "经典糖果王国原生高清风（45英雄）",
+      "pack_name": "pack_theme_native",
+      "bundled_in_first_pack": false,
+      "version": "2026.12.29",
+      "estimated_mib": 14.8,
+      "atlas_ui_common": "Atlas_UI_Common_native",
+      "atlas_icons": "Atlas_Icons_native",
+      "layout_landscape": "ui/native/layout.landscape.json",
+      "layout_portrait": "ui/native/layout.portrait.json",
+      "character_mode": "2d_skeletal_and_hd_frames",
+      "pivot_ground_y_norm": 0.09375
+    },
+    {
+      "theme_id": "coc_cartoon",
+      "display_name": "欧美明亮卡通奇幻风（原创美术）",
+      "pack_name": "pack_theme_coc_cartoon",
+      "bundled_in_first_pack": false,
+      "version": "2026.12.29",
+      "estimated_mib": 18.4,
+      "atlas_ui_common": "Atlas_UI_Common_coc_cartoon",
+      "atlas_icons": "Atlas_Icons_coc_cartoon",
+      "layout_landscape": "ui/coc_cartoon/layout.landscape.json",
+      "layout_portrait": "ui/coc_cartoon/layout.portrait.json",
+      "character_mode": "2d_skeletal_or_3d_texture_swap",
+      "pivot_ground_y_norm": 0.09375
+    }
+  ]
+}

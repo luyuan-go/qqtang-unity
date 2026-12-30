@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "hot_reload_mtime": true,
+  "macro_strategy_horizon_sec": 16,
+  "staleness_interceptor": {
+    "ttl_ms": 4500,
+    "abort_on_actor_life_state_flip": true,
+    "abort_on_objective_owner_flip": true,
+    "strip_think_blocks": true,
+    "strip_markdown_fences": true,
+    "fallback_to_local_heuristic_strategist": true
+  },
+  "providers": [
+    {
+      "id": "groq_free",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key_env": "GROQ_API_KEY",
+      "model": "auto",
+      "require_free_tier": true,
+      "cooldown_on_429_sec": 60,
+      "timeout_ms": 2800
+    },
+    {
+      "id": "cerebras_free",
+      "base_url": "https://api.cerebras.ai/v1",
+      "api_key_env": "CEREBRAS_API_KEY",
+      "model": "auto",
+      "require_free_tier": true,
+      "cooldown_on_429_sec": 60,
+      "timeout_ms": 2800
+    },
+    {
+      "id": "gemini_flash_free",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEY",
+      "model": "auto",
+      "require_free_tier": true,
+      "cooldown_on_429_sec": 60,
+      "timeout_ms": 3200
+    },
+    {
+      "id": "openrouter_free",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "model": "auto",
+      "required_model_suffix": ":free",
+      "require_free_tier": true,
+      "cooldown_on_429_sec": 90,
+      "timeout_ms": 3800
+    },
+    {
+      "id": "siliconflow_free",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "api_key_env": "SILICONFLOW_API_KEY",
+      "model": "auto",
+      "require_free_tier": true,
+      "cooldown_on_429_sec": 60,
+      "timeout_ms": 3500
+    },
+    {
+      "id": "zhipu_glm_flash_free",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key_env": "ZHIPU_API_KEY",
+      "model": "glm-4-flash",
+      "require_free_tier": true,
+      "cooldown_on_429_sec": 60,
+      "timeout_ms": 3500
+    },
+    {
+      "id": "local_ollama",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key_env": "",
+      "model": "auto",
+      "require_free_tier": true,
+      "cooldown_on_429_sec": 15,
+      "timeout_ms": 2500
+    }
+  ]
+}

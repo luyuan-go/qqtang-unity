@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "gate_policy": "main_city_first_sub_city_on_demand",
+  "cities": [
+    {
+      "city_id": "city_main",
+      "display_name": "主城 · 灵葫堂大厅与中国城演武区",
+      "families": ["china", "town"],
+      "bundled_in_first_pack": true,
+      "version": "2026.12.29",
+      "size_mib": 3.4,
+      "sha256": "9e112fbcdc6909bf1f95de553916908c53ca9775cd58f81805dec080c48f60d8"
+    },
+    {
+      "city_id": "city_water",
+      "display_name": "分城 · 江南水乡荷塘秘境",
+      "families": ["water"],
+      "bundled_in_first_pack": false,
+      "version": "2026.12.29",
+      "size_mib": 6.2,
+      "sha256": "68892a3bcf779d8e4dfe986a489b58eb77acc8cc064fd38031d943252b83e154"
+    },
+    {
+      "city_id": "city_snow",
+      "display_name": "分城 · 昆仑瑞雪冰宫道场",
+      "families": ["snow"],
+      "bundled_in_first_pack": false,
+      "version": "2026.12.29",
+      "size_mib": 5.8,
+      "sha256": "4a3cbc3ee9a85586ee28f3c00ed75d90835f1f8ed3fb59d5e91c629573f7c9be"
+    },
+    {
+      "city_id": "city_mech_box",
+      "display_name": "分城 · 鲁班机关城与推箱工坊",
+      "families": ["machine", "box", "tank"],
+      "bundled_in_first_pack": false,
+      "version": "2026.12.29",
+      "size_mib": 6.5,
+      "sha256": "e659ee93233f7da4833ba4a73c5f46c941ff9885fa1c2b21064007be275a43dd"
+    },
+    {
+      "city_id": "city_treasure_pve",
+      "display_name": "分城 · 仙窟夺宝与探险秘境",
+      "families": ["treasure", "bun", "mine", "desert", "field", "pve"],
+      "bundled_in_first_pack": false,
+      "version": "2026.12.29",
+      "size_mib": 7.1,
+      "sha256": "61ba5457413d93e27cbb4c8ed3b6170c0dadff4b022b9c9140a032bae5a9c25e"
+    }
+  ]
+}
