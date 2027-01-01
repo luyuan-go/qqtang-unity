@@ -376,7 +376,7 @@ namespace Qqtang.Core.State
             if (item != null)
             {
                 item.Status = newStatus;
-                if (newRoleId > 0) item.RoleId = newRoleId;
+                item.RoleId = newRoleId;
                 NotifyChanged();
             }
         }
@@ -431,16 +431,26 @@ namespace Qqtang.Core.State
             NotifyChanged();
         }
 
+        /// <summary>Owned and not in the cabinet: that is when the server counts a function card.</summary>
         public bool HasActiveItem(ushort itemId)
         {
             var it = Inventory.Find(i => i.ItemId == itemId);
-            return it != null && it.Quantity > 0 && it.Status == 1;
+            return it != null && it.Quantity > 0 && it.Status != 2;
         }
 
         public bool OwnsItem(ushort itemId)
         {
             var it = Inventory.Find(i => i.ItemId == itemId);
             return it != null && it.Quantity > 0;
+        }
+
+        /// <summary>The nickname of another player as far as it is known here, else the account number.</summary>
+        public string NameOf(uint uin)
+        {
+            string name = FriendDetails.TryGetValue(uin, out var friend) ? friend.Nickname
+                : OnlinePlayers.Find(p => p.Uin == uin)?.Nickname ?? KinMembers.Find(m => m.Uin == uin)?.Nickname
+                ?? (LastFindFriend != null && LastFindFriend.FriendUin == uin ? LastFindFriend.PlayerName : null);
+            return string.IsNullOrEmpty(name) ? $"道友 {uin}" : name;
         }
 
         public void PushToast(string text)
@@ -648,7 +658,7 @@ namespace Qqtang.Core.State
                         var req = AddFriendRequestNotifyData.Parse(pkt.Payload);
                         PendingFriendRequests.RemoveAll(x => x.RequesterUin == req.RequesterUin);
                         PendingFriendRequests.Add(req);
-                        PushToast($"收到来自 {req.RequesterUin} 的好友申请");
+                        PushToast($"{NameOf(req.RequesterUin)} 想加你为好友");
                         NotifyChanged();
                         return;
                     }
@@ -666,8 +676,8 @@ namespace Qqtang.Core.State
                     {
                         var ans = AnswerFriendResultData.Parse(pkt.Payload);
                         PushToast(ans.ResultId == 0
-                            ? $"好友请求已通过 ({ans.RequesterUin} <-> {ans.ResponderUin})"
-                            : $"好友请求被拒绝或失败");
+                            ? "好友申请已通过"
+                            : "没有加成好友：对方不在线，或没有同意");
                         NotifyChanged();
                         return;
                     }
@@ -689,7 +699,7 @@ namespace Qqtang.Core.State
                         var inv = KinServerOperationData.Parse(pkt.Payload);
                         PendingKinInvites.RemoveAll(x => x.KinIndex == inv.KinIndex && x.InviterUin == inv.InviterUin);
                         PendingKinInvites.Add(inv);
-                        PushToast($"收到家族 [{inv.Kin?.Name ?? inv.KinIndex.ToString()}] 邀请");
+                        PushToast($"收到家族「{inv.Kin?.Name}」的邀请");
                         NotifyChanged();
                         return;
                     }
@@ -701,7 +711,7 @@ namespace Qqtang.Core.State
                         {
                             KinIndex = res.Kin.Index;
                             KinBase = res.Kin;
-                            PushToast($"已加入家族 [{res.Kin.Name}]");
+                            PushToast($"已加入家族「{res.Kin.Name}」");
                             NotifyChanged();
                         }
                         return;
@@ -737,7 +747,7 @@ namespace Qqtang.Core.State
                         var sp = SparkNotifyData.Parse(pkt.Payload);
                         PendingSparks.RemoveAll(x => x.ProposerUin == sp.ProposerUin);
                         PendingSparks.Add(sp);
-                        PushToast($"收到来自 {sp.Nickname}({sp.ProposerUin}) 的求婚！");
+                        PushToast($"{sp.Nickname} 向你求婚了！");
                         NotifyChanged();
                         return;
                     }
@@ -745,7 +755,7 @@ namespace Qqtang.Core.State
                     case ExtendedGameCommands.AnswerSpark:
                     {
                         var ans = AnswerSparkResultData.Parse(pkt.Payload);
-                        PushToast(ans.Result == 0 ? "求婚成功，喜结良缘！" : "对方婉拒了求婚。");
+                        PushToast(ans.Result == 0 ? "求婚成功，喜结良缘！" : "对方婉拒了求婚");
                         NotifyChanged();
                         return;
                     }
@@ -756,7 +766,7 @@ namespace Qqtang.Core.State
                         if (div.Result == 0)
                         {
                             Marriage = null;
-                            PushToast("已解除伴侣关系");
+                            PushToast("已解除道侣关系");
                             NotifyChanged();
                         }
                         return;
@@ -767,7 +777,7 @@ namespace Qqtang.Core.State
                         var wc = WeddingConfirmNotifyData.Parse(pkt.Payload);
                         PendingWeddings.RemoveAll(w => w.ProposerUin == wc.ProposerUin);
                         PendingWeddings.Add(wc);
-                        PushToast($"收到来自 {wc.Nickname} 的婚礼仪式邀请！");
+                        PushToast($"{wc.Nickname} 邀请你举行婚礼！");
                         NotifyChanged();
                         return;
                     }
@@ -775,7 +785,7 @@ namespace Qqtang.Core.State
                     case ExtendedGameCommands.AnswerWedding:
                     {
                         var aw = AnswerWeddingResultData.Parse(pkt.Payload);
-                        PushToast(aw.Result == 0 ? $"婚礼仪式正式开启！{aw.Word}" : $"婚礼仪式已取消：{aw.Word}");
+                        PushToast(aw.Result == 0 ? "婚礼开始了，百年好合！" : "婚礼没有举行，改天再试吧");
                         NotifyChanged();
                         return;
                     }
@@ -784,7 +794,7 @@ namespace Qqtang.Core.State
                     {
                         var wm = ChangeWeddingModeNotifyData.Parse(pkt.Payload);
                         RoomWeddingModeId = wm.WeddingModeId;
-                        PushToast(wm.WeddingModeId == 1 ? "婚礼场景已切换：中式礼堂" : "婚礼场景已切换：西式教堂");
+                        PushToast(wm.WeddingModeId == 1 ? "婚礼礼堂换成了中式礼堂" : "婚礼礼堂换成了西式教堂");
                         NotifyChanged();
                         return;
                     }

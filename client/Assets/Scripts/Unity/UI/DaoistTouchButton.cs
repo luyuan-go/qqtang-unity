@@ -10,16 +10,21 @@ namespace Qqtang.UnityClient.UI
     public sealed class DaoistTouchButton : MonoBehaviour, IPointerDownHandler, IPointerUpHandler
     {
         public Action OnPress;
+        private Vector3 _rest;
+        private bool _pressed;
 
         public void OnPointerDown(PointerEventData eventData)
         {
-            transform.localScale = Vector3.one * 0.90f;
+            if (!_pressed) _rest = transform.localScale;
+            _pressed = true;
+            transform.localScale = _rest * 0.90f;
             OnPress?.Invoke();
         }
 
         public void OnPointerUp(PointerEventData eventData)
         {
-            transform.localScale = Vector3.one;
+            _pressed = false;
+            transform.localScale = _rest;
         }
     }
 }

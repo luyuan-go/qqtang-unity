@@ -1027,7 +1027,7 @@ namespace Qqtang.Core.Protocol
             ushort titleLen = r.ReadUInt16();
             k.Name = LegacyTextEncoding.DecodeNullTerminated(r.ReadBytes(17));
             if (declLen > 0) k.Declaration = LegacyTextEncoding.DecodeNullTerminated(r.ReadBytes(declLen));
-            if (titleLen > 0) k.Title = LegacyTextEncoding.DecodeNullTerminated(r.ReadBytes(titleLen));
+            if (titleLen > 0) k.Title = ReadTitles(r.ReadBytes(titleLen));
             k.Section = r.ReadUInt32();
             k.BaseUpdate = r.ReadUInt32();
             k.ListUpdate = r.ReadUInt32();
@@ -1038,6 +1038,32 @@ namespace Qqtang.Core.Protocol
             // 6 trailing order/last-period uint32 fields
             if (r.Remaining >= 24) r.Skip(24);
             return k;
+        }
+
+        /// <summary>
+        /// "5 12 5 掌门 10 7 副掌门 …": how many ranks, then for each its grade, the bytes of its name with the blank behind it, and the name.
+        /// Gives the names from the head down with \a between them, the way they are sent to the server.
+        /// </summary>
+        private static string ReadTitles(byte[] wire)
+        {
+            int at = 0;
+            int Number()
+            {
+                int n = 0;
+                for (; at < wire.Length && wire[at] >= '0' && wire[at] <= '9'; at++) n = n * 10 + wire[at] - '0';
+                at++;
+                return n;
+            }
+            var names = new List<string>();
+            for (int left = Number(); left > 0; left--)
+            {
+                Number();
+                int length = Number();
+                if (length <= 0 || length > wire.Length - at) break;
+                names.Add(GbkCodec.GetString(wire, at, length).TrimEnd());
+                at += length;
+            }
+            return string.Join("\a", names);
         }
 
         public static KinBaseData ParseFetchBaseResponse(byte[] payload)
@@ -1060,7 +1086,7 @@ namespace Qqtang.Core.Protocol
         public uint LastLoginTime;
         public uint Honor;
         public uint ActivePoint;
-        public bool IsOnline => Status != 0;
+        public bool IsOnline => (Status & 1) != 0; // the upper bits carry the rank
     }
 
     public sealed class FetchKinMembersResponseData

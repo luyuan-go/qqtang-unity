@@ -59,6 +59,7 @@ namespace Qqtang.UnityClient.UI
             if (_rt == null) _rt = GetComponent<RectTransform>();
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(_rt, eventData.position, eventData.pressEventCamera, out Vector2 local))
                 return;
+            local -= _rt.rect.center; // the point comes back relative to the pivot, and the pad hangs by its lower left corner
 
             const float deadZone = 14f;
             const float maxRadius = 56f;
@@ -80,7 +81,7 @@ namespace Qqtang.UnityClient.UI
         private void UpdateVisuals(Vector2 knobOffset)
         {
             if (_knob != null) _knob.anchoredPosition = knobOffset;
-            Color dim = new Color(1f, 1f, 1f, 0.70f);
+            Color dim = new Color(1f, 1f, 1f, 0.95f);
             Color lit = new Color(1f, 0.94f, 0.55f, 1f);
             if (_up != null) _up.color = CurrentDirection == BattleDirection.Up ? lit : dim;
             if (_down != null) _down.color = CurrentDirection == BattleDirection.Down ? lit : dim;

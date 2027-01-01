@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Qqtang.Core.Battle;
 using Qqtang.Core.State;
 using UnityEngine;
@@ -6,441 +8,246 @@ using UnityEngine.UI;
 
 namespace Qqtang.UnityClient.UI
 {
-    /// <summary>
-    /// Stage C 1:1 Commercial Title & Quick Hero-Select Screen matching `preview-01-title-screen-1080p.png`:
-    ///   - Full-bleed sunlit Daoist-Spring courtyard + calligraphy logo (`ui/login_bg_spring`)
-    ///   - Top-left carved jade Account & Server pill (`ui/v6/title_account_pill`), leaving top-right 190x72px clear for WeChat/Douyin capsule
-    ///   - Bottom carved gold-and-ivory showcase dock (`ui/v6/title_dock_shell`) with "45英雄全图鉴 ▸", 4 quick hero cards (毛毛 / 阿莎 / 孙悟空 / 关羽 + custom pick), and embossed Online / Solo Practice CTAs
-    /// </summary>
+    /// <summary>The title screen: the account at the top left (the top right stays free for the button of a mini-game platform), four heroes to start with, and the two ways to play.</summary>
     public sealed class LoginPanelView
     {
-        private struct QuickSlotSpec
+        // A mode with a kind of map of its own brings its first map along; the others are played on any map.
+        private static readonly (string name, string note, string cover, OfflinePracticeMode mode, int rivals, string maps, ushort map)[] SoloModes =
         {
-            public byte RoleId;
-            public string MythSlug;
-            public string Name;
-            public string Subtitle;
+            ("单挑", "一对一过招", "match", OfflinePracticeMode.Classic, 1, null, 0),
+            ("混战", "一个对三个", "town", OfflinePracticeMode.Classic, 3, null, 0),
+            ("讨伐妖王", "单人打败妖王", "pve", OfflinePracticeMode.BossRaid, 0, null, 0),
+            ("抢包山", "把包子搬回自己家", "bun", OfflinePracticeMode.BunCapture, 1, "bun", 801),
+            ("雕塑攻防", "护住自己的雕塑", "sculpture", OfflinePracticeMode.SculptureDefense, 1, "sculpture", 1201),
+            ("踢泡大战", "糖泡可以踢着走", "bomb", OfflinePracticeMode.KickBomb, 1, "bomb", 701),
+            ("机械世界", "当心传送带和机关", "machine", OfflinePracticeMode.MachineDodge, 1, "machine", 1301),
+            ("推箱大战", "箱子都能推着走", "box", OfflinePracticeMode.BoxPush, 1, "box", 1402)
+        };
+
+        private sealed class HeroCard
+        {
+            public byte Role;
+            public string Skin; // the slug of a mythology look, empty for the role itself
+            public Image Card, Picture;
+            public Text Name, Note;
+            public GameObject Check;
         }
 
         private readonly UiContext _ctx;
         public readonly RectTransform Root;
+        private readonly HeroCard[] _heroes = new HeroCard[4];
+        private byte _role = 1;
 
-        private readonly InputField _hostInput;
-        private readonly InputField _portInput;
-        private readonly InputField _uinInput;
-        private readonly InputField _pwdInput;
-        private readonly Text _accountPillText;
-        private readonly Text _statusText;
-        private readonly Button _loginBtn;
+        private readonly Text _accountText, _statusText;
+        private readonly Button _loginButton;
+        private readonly RectTransform _accountModal, _testAccounts;
+        private readonly InputField _hostInput, _portInput, _uinInput, _pwdInput;
 
-        private readonly QuickSlotSpec[] _slots = new QuickSlotSpec[4];
-        private readonly Image[] _cardBgs = new Image[4];
-        private readonly Image[] _cardPortraits = new Image[4];
-        private readonly Text[] _cardNames = new Text[4];
-        private readonly Text[] _cardSubs = new Text[4];
-        private readonly GameObject[] _cardChecks = new GameObject[4];
-        private readonly Sprite _spCardSel;
-        private readonly Sprite _spCardNorm;
-
-        private byte _selectedRoleId = 1;
-        private ushort _selectedOfflineMapId = 201;
-        private readonly Text _offlineMapLabel;
-
-        private readonly RectTransform _accountModal;
         private readonly RectTransform _soloModal;
-        private readonly InputField _offlineMapSearch;
-        private readonly RectTransform _offlineMapListContent;
-
-        // 1920x1080 -> 1280x720 root canvas exact ratio (2/3)
-        private const float S = 2f / 3f;
+        private readonly MapPickerDialog _mapPicker;
+        private readonly List<(Image card, GameObject check)> _modeCards = new List<(Image, GameObject)>();
+        private readonly CoverPicture _mapPicture;
+        private readonly Text _mapName, _mapFamily;
+        private int _mode = 1;
+        private ushort _anyMap = 201;
+        private readonly ushort[] _modeMaps = Array.ConvertAll(SoloModes, m => m.map);
 
         public LoginPanelView(Transform parent, UiContext ctx)
         {
             _ctx = ctx;
             Root = UiFactory.CreatePanel(parent, "LoginPanel", UiFactory.BgInkDeep);
             UiFactory.Stretch(Root);
-            UiFactory.AttachBackdropImage(Root, _ctx.Art.GetLoginBgSprite(), scrimAlpha: 0f);
+            UiFactory.AttachBackdropImage(Root, _ctx.Art.GetLoginBgSprite());
+            var safe = UiFactory.CreateEmpty(Root, "SafeWrap");
+            UiFactory.Stretch(safe);
+            safe.gameObject.AddComponent<SafeAreaFitter>();
 
-            var safeWrap = UiFactory.CreateEmpty(Root, "SafeWrap");
-            UiFactory.Stretch(safeWrap);
-            safeWrap.gameObject.AddComponent<SafeAreaFitter>();
+            var logo = UiFactory.CreatePicture(safe, "Logo", _ctx.Art.GetLogoSprite());
+            logo.rectTransform.anchorMin = new Vector2(0.28f, 1f);
+            logo.rectTransform.anchorMax = new Vector2(0.72f, 1f);
+            logo.rectTransform.offsetMin = new Vector2(0f, -248f);
+            logo.rectTransform.offsetMax = new Vector2(0f, -8f);
+            var motto = UiFactory.CreateSkinned(safe, "Motto", "plaque", UiFactory.AccentCeladon);
+            UiFactory.Place(motto, 0.5f, 1f, 0f, -252f, 440f, 48f);
+            UiFactory.Stretch(UiFactory.CreateTitle(motto, "经典泡泡对战 · 公平竞技", 23).rectTransform, 40f, 4f, 40f, 4f);
 
-            _spCardSel = _ctx.Art.GetUiIconSprite("ui/v6/title_card_selected");
-            _spCardNorm = _ctx.Art.GetUiIconSprite("ui/v6/title_card_normal");
-            Sprite spCheck = _ctx.Art.GetUiIconSprite("ui/v6/gallery_check_badge");
+            var account = UiFactory.CreateButton(safe, string.Empty, () => _accountModal.gameObject.SetActive(true), UiFactory.AccentCeladon, fontSize: 18, height: 46f);
+            UiFactory.Place(account, 0f, 1f, 16f, -14f, 300f, 46f);
+            _accountText = account.GetComponentInChildren<Text>();
+            _accountText.alignment = TextAnchor.MiddleLeft;
+            UiFactory.Stretch(_accountText.rectTransform, 24f, 1f, 50f, 1f);
+            UiFactory.Place(UiFactory.CreatePicture(account.transform, "Gear", UiFactory.Icon("gear")), 1f, 0.5f, -20f, 0f, 28f, 28f);
 
-            // --- TOP-LEFT: Carved Jade Account & Server Pill (keeps top-right clear for WeChat/Douyin capsule!) ---
-            var accGo = new GameObject("AccountServerPill", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            accGo.transform.SetParent(safeWrap, false);
-            var accRt = accGo.GetComponent<RectTransform>();
-            accRt.anchorMin = accRt.anchorMax = accRt.pivot = new Vector2(0f, 1f);
-            accRt.anchoredPosition = new Vector2(22f * S, -22f * S);
-            accRt.sizeDelta = new Vector2(401f * S, 58f * S);
-            var accImg = accGo.GetComponent<Image>();
-            accImg.sprite = _ctx.Art.GetUiIconSprite("ui/v6/title_account_pill");
-            accImg.color = accImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
-            accGo.GetComponent<Button>().onClick.AddListener(() => _accountModal.gameObject.SetActive(true));
+            var status = UiFactory.CreateSkinned(safe, "Status", "capsule_dark", UiFactory.BgHudDark);
+            UiFactory.Place(status, 0.5f, 0f, 0f, 334f, 560f, 38f);
+            _statusText = UiFactory.CreateLabel(status, string.Empty, 18, UiFactory.GoldOnDark, TextAnchor.MiddleCenter);
+            UiFactory.Stretch(_statusText.rectTransform, 24f, 2f, 24f, 2f);
 
-            _accountPillText = UiFactory.CreateText(accGo.transform, "道友 1000001 · 官服一区", 15, new Color(1.00f, 0.95f, 0.78f, 1f), TextAnchor.MiddleLeft, FontStyle.Bold);
-            _accountPillText.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(_accountPillText.gameObject, new Color(0f, 0f, 0f, 0.75f));
-            UiFactory.Stretch(_accountPillText.rectTransform, 18f, 0f, 36f, 0f);
+            // The dock with the heroes and the two ways to play
+            var wrap = UiFactory.CreateEmpty(safe, "DockWrap");
+            wrap.anchorMin = Vector2.zero;
+            wrap.anchorMax = new Vector2(1f, 0f);
+            wrap.pivot = new Vector2(0.5f, 0f);
+            wrap.sizeDelta = new Vector2(0f, 330f);
+            var dock = UiFactory.CreateSkinned(wrap, "Dock", "window", UiFactory.BgSlateCard, blocksClicks: true);
+            UiFactory.Stretch(dock, 0f, 6f, 0f, 0f);
+            var fit = wrap.gameObject.AddComponent<PageFit>();
+            fit.Page = dock;
+            fit.MaxWidth = 900f;
+            fit.Fit();
+            var body = UiFactory.CreateEmpty(dock, "Body");
+            UiFactory.Stretch(body, 34f, 24f, 34f, 20f);
+            UiFactory.AddVLayout(body.gameObject, 7f, 0, 0);
 
-            // --- BOTTOM-CENTER: 1:1 Same-Source Carved Gold-and-Ivory Hero Showcase Dock (1284x488 @ 1080p) ---
-            var dockGo = new GameObject("CommercialPlayDock", typeof(RectTransform), typeof(Image));
-            dockGo.transform.SetParent(safeWrap, false);
-            var dock = dockGo.GetComponent<RectTransform>();
-            dock.anchorMin = dock.anchorMax = new Vector2(0.5f, 0f);
-            dock.pivot = new Vector2(0.5f, 0f);
-            dock.sizeDelta = new Vector2(1284f * S, 488f * S);
-            dock.anchoredPosition = new Vector2(0f, 6f * S);
-            var dockImg = dockGo.GetComponent<Image>();
-            dockImg.sprite = _ctx.Art.GetUiIconSprite("ui/v6/title_dock_shell");
-            dockImg.color = dockImg.sprite != null ? Color.white : UiFactory.BgSlateCard;
+            var head = UiFactory.CreateRow(body, "Head", 42f, 10f);
+            head.GetComponent<HorizontalLayoutGroup>().padding = new RectOffset(22, 20, 0, 0); // beside the carved corners
+            UiFactory.SetLayout(UiFactory.CreateLabel(head, "出战英雄", 25, UiFactory.AccentCeladon).gameObject, prefH: 40f, flexW: 1f);
+            UiFactory.CreateButton(head, "庆典活动", () => ActivityWorkshopModalView.Open(_ctx, inRoom: false, OpenHeroGallery), UiFactory.AccentGold, fontSize: 18, width: 150f, height: 42f);
+            UiFactory.CreateButton(head, $"全部 {StaticCatalogs.Roles.Count(r => !r.RandomOnly) + StaticCatalogs.MythHeroes.Length} 位英雄", OpenHeroGallery, fontSize: 18, width: 190f, height: 42f);
 
-            // "庆典活动" emerald-gold pill button beside "45英雄全图鉴 ▸" inside dock [672, 42, 256, 56]
-            var actGo = new GameObject("OpenActivityBtn", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            actGo.transform.SetParent(dock, false);
-            PlaceDockChild(actGo.GetComponent<RectTransform>(), 672f, 42f, 256f, 56f);
-            var actImg = actGo.GetComponent<Image>();
-            actImg.sprite = _ctx.Art.GetUiIconSprite("ui/v6/title_btn_gallery");
-            actImg.color = actImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
-            actGo.GetComponent<Button>().onClick.AddListener(() => ActivityWorkshopModalView.Open(_ctx, inRoom: false));
-            var actTxt = UiFactory.CreateText(actGo.transform, "庆典活动 · 工坊 ▸", 15, new Color(1.00f, 0.94f, 0.74f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            actTxt.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(actTxt.gameObject, new Color(0f, 0f, 0f, 0.7f));
-            UiFactory.Stretch(actTxt.rectTransform, 10f, 0f, 10f, 0f);
+            var cards = UiFactory.CreateRow(body, "Heroes", 164f, 10f);
+            cards.GetComponent<HorizontalLayoutGroup>().childForceExpandHeight = true;
+            for (int i = 0; i < _heroes.Length; i++) _heroes[i] = BuildHero(cards, i);
+            SetHero(0, 1, string.Empty);
+            SetHero(1, 2, string.Empty);
+            SetHero(2, 0, "wukong");
+            SetHero(3, 0, "guanyu");
 
-            // "45英雄全图鉴 ▸" emerald-gold pill button inside dock [942, 42, 276, 56]
-            var galGo = new GameObject("OpenHeroGalleryBtn", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            galGo.transform.SetParent(dock, false);
-            PlaceDockChild(galGo.GetComponent<RectTransform>(), 942f, 42f, 276f, 56f);
-            var galImg = galGo.GetComponent<Image>();
-            galImg.sprite = _ctx.Art.GetUiIconSprite("ui/v6/title_btn_gallery");
-            galImg.color = galImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
-            galGo.GetComponent<Button>().onClick.AddListener(OpenHeroGallery);
+            var play = UiFactory.CreateRow(body, "Play", 64f, 14f);
+            _loginButton = UiFactory.CreateCta(play, "联机对战", TriggerLogin, 28);
+            UiFactory.SetLayout(_loginButton.gameObject, prefH: 64f, flexW: 1f);
+            UiFactory.SetLayout(UiFactory.CreateCta(play, "单人演武", OpenSoloModal, 28, "cta_jade").gameObject, prefH: 64f, flexW: 1f);
 
-            var galTxt = UiFactory.CreateText(galGo.transform, "45英雄全图鉴 ▸", 15, new Color(1.00f, 0.94f, 0.74f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            galTxt.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(galTxt.gameObject, new Color(0f, 0f, 0f, 0.7f));
-            UiFactory.Stretch(galTxt.rectTransform, 10f, 0f, 10f, 0f);
-
-            // 4 Quick-Select Hero Cards symmetrically framed inside dock (58 .. 1226 inside 1284px dock)
-            InitDefaultQuickSlots();
-            float[] cardXs = { 58f, 355f, 652f, 949f };
-            float[] cardWs = { 277f, 277f, 277f, 277f };
-
-            for (int i = 0; i < 4; i++)
+            // The account
+            _accountModal = UiFactory.CreateModal(Root, "Account", "登录账号", 560f, 394f, out body);
+            UiFactory.AddVLayout(body.gameObject, 9f, 4, 0);
+            _uinInput = AddField(body, "账号", "数字账号", "1000001");
+            _uinInput.contentType = InputField.ContentType.IntegerNumber;
+            _pwdInput = AddField(body, "密码", "密码", "123456", password: true);
+            _hostInput = AddField(body, "服务器", "服务器地址", "127.0.0.1");
+            _portInput = UiFactory.CreateInputField(_hostInput.transform.parent, "端口", "18000", width: 96f, height: 46f);
+            _portInput.contentType = InputField.ContentType.IntegerNumber;
+            _testAccounts = UiFactory.CreateRow(body, "TestAccounts", 42f, 10f, TextAnchor.MiddleCenter);
+            UiFactory.CreateButton(_testAccounts, "测试一号", () => UseTestAccount("1000001", 0), UiFactory.AccentMuted, fontSize: 17, width: 150f, height: 42f);
+            UiFactory.CreateButton(_testAccounts, "测试二号", () => UseTestAccount("1000002", 1), UiFactory.AccentMuted, fontSize: 17, width: 150f, height: 42f);
+            _hostInput.onValueChanged.AddListener(_ => ShowAccount());
+            _uinInput.onValueChanged.AddListener(_ => ShowAccount());
+            var row = UiFactory.CreateRow(body, "Login", 64f, 0f, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(UiFactory.CreateCta(row, "登录", () =>
             {
-                int slotIdx = i;
-                var cGo = new GameObject($"QuickHeroCard_{i}", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-                cGo.transform.SetParent(dock, false);
-                PlaceDockChild(cGo.GetComponent<RectTransform>(), cardXs[i], 104f, cardWs[i], 284f);
-                var cBg = cGo.GetComponent<Image>();
-                cBg.sprite = _spCardNorm;
-                _cardBgs[i] = cBg;
-                cGo.GetComponent<Button>().onClick.AddListener(() => SelectQuickSlot(slotIdx));
+                _accountModal.gameObject.SetActive(false);
+                TriggerLogin();
+            }, 27).gameObject, prefW: 280f, prefH: 64f);
 
-                var pGo = new GameObject("Portrait", typeof(RectTransform), typeof(Image));
-                pGo.transform.SetParent(cGo.transform, false);
-                var pRt = pGo.GetComponent<RectTransform>();
-                pRt.anchorMin = new Vector2(0f, 0.28f);
-                pRt.anchorMax = new Vector2(1f, 0.96f);
-                pRt.offsetMin = new Vector2(10f, 0f);
-                pRt.offsetMax = new Vector2(-10f, -4f);
-                var pImg = pGo.GetComponent<Image>();
-                pImg.preserveAspect = true;
-                pImg.raycastTarget = false;
-                _cardPortraits[i] = pImg;
+            // The solo practice
+            _soloModal = UiFactory.CreateModal(Root, "Solo", "单人演武", 1120f, 590f, out body, big: true);
+            UiFactory.Stretch(body, 34f, 30f, 34f, 64f);
+            UiFactory.AddHLayout(body.gameObject, 12f, 0, 0).childForceExpandHeight = true;
+            var grid = UiFactory.CreateCardGrid(body, "Modes", out RectTransform modes, 166f, 222f, 10f);
+            UiFactory.SetLayout(grid.gameObject, flexW: 1f, flexH: 1f);
+            for (int i = 0; i < SoloModes.Length; i++) _modeCards.Add(BuildMode(modes, i));
+            var side = UiFactory.CreateSkinned(body, "Map", "card", UiFactory.BgSlateLight);
+            UiFactory.SetLayout(side.gameObject, prefW: 306f, minW: 244f);
+            UiFactory.AddVLayout(side.gameObject, 8f, 16, 16, TextAnchor.UpperCenter);
+            _mapPicture = UiFactory.CreateFramedPicture(side, "Picture", null);
+            UiFactory.SetLayout(_mapPicture.transform.parent.gameObject, prefH: 234f);
+            _mapName = UiFactory.CreateLabel(side, string.Empty, 26, UiFactory.AccentCeladon, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(_mapName.gameObject, prefH: 36f);
+            _mapFamily = UiFactory.CreateTag(UiFactory.CreateRow(side, "Kind", 30f, 0f, TextAnchor.MiddleCenter), string.Empty, UiFactory.TagGreen, 17, 130f, 30f);
+            UiFactory.SetLayout(UiFactory.CreateEmpty(side, "Space").gameObject, flexH: 1f);
+            UiFactory.CreateButton(side, "换一张地图", PickSoloMap, UiFactory.AccentMuted, fontSize: 20, height: 46f);
+            UiFactory.SetLayout(UiFactory.CreateCta(side, "开始演武", StartSolo, 27).gameObject, prefH: 64f);
+            _mapPicker = new MapPickerDialog(Root, ctx);
 
-                var nTxt = UiFactory.CreateText(cGo.transform, "", 19, new Color(0.08f, 0.20f, 0.14f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-                nTxt.font = UiFactory.TitleFont;
-                nTxt.rectTransform.anchorMin = new Vector2(0f, 0.13f);
-                nTxt.rectTransform.anchorMax = new Vector2(1f, 0.29f);
-                nTxt.rectTransform.offsetMin = new Vector2(6f, 0f);
-                nTxt.rectTransform.offsetMax = new Vector2(-6f, 0f);
-                _cardNames[i] = nTxt;
-
-                var sTxt = UiFactory.CreateText(cGo.transform, "", 12, new Color(0.32f, 0.24f, 0.12f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-                sTxt.rectTransform.anchorMin = new Vector2(0f, 0.03f);
-                sTxt.rectTransform.anchorMax = new Vector2(1f, 0.14f);
-                sTxt.rectTransform.offsetMin = new Vector2(6f, 0f);
-                sTxt.rectTransform.offsetMax = new Vector2(-6f, 0f);
-                _cardSubs[i] = sTxt;
-
-                var chkGo = new GameObject("SelectedCheck", typeof(RectTransform), typeof(Image));
-                chkGo.transform.SetParent(cGo.transform, false);
-                var chkRt = chkGo.GetComponent<RectTransform>();
-                chkRt.anchorMin = chkRt.anchorMax = chkRt.pivot = new Vector2(1f, 1f);
-                chkRt.anchoredPosition = new Vector2(-8f, -8f);
-                chkRt.sizeDelta = new Vector2(30f, 30f);
-                var chkImg = chkGo.GetComponent<Image>();
-                chkImg.sprite = spCheck;
-                chkImg.color = spCheck != null ? Color.white : new Color(0.14f, 0.66f, 0.36f, 1f);
-                chkImg.raycastTarget = false;
-                _cardChecks[i] = chkGo;
-            }
-
-            // Bottom Primary CTA Buttons: Online [62, 396, 562, 72] & Solo Practice [656, 396, 564, 72]
-            _loginBtn = CreateDockCtaButton(dock, "OnlinePlayBtn", "ui/v6/title_btn_online", UiFactory.AccentVermilion,
-                "开始联机 · 进入大厅", 62f, 396f, 562f, 72f, TriggerLogin);
-
-            CreateDockCtaButton(dock, "SoloPlayBtn", "ui/v6/title_btn_solo", UiFactory.AccentCeladon,
-                "单人演武 · 8 大玩法", 656f, 396f, 564f, 72f, OpenSoloModal);
-
-            // Subtle floating status line right above dock when connecting or showing validation tips
-            _statusText = UiFactory.CreateText(safeWrap, "", 14, new Color(1.00f, 0.92f, 0.62f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.AddTextShadow(_statusText.gameObject, new Color(0f, 0f, 0f, 0.85f));
-            _statusText.rectTransform.anchorMin = _statusText.rectTransform.anchorMax = new Vector2(0.5f, 0f);
-            _statusText.rectTransform.pivot = new Vector2(0.5f, 0f);
-            _statusText.rectTransform.anchoredPosition = new Vector2(0f, 502f * S);
-            _statusText.rectTransform.sizeDelta = new Vector2(760f, 26f);
-
-            SyncActiveHeroSelection(1, _ctx.Art.LocalHeroSkinSlug);
-
-            // --- MODAL 1: Account & Server Configuration ---
-            _accountModal = UiFactory.CreatePanel(Root, "AccountServerModal", UiFactory.BgModalBackdrop);
-            UiFactory.Stretch(_accountModal);
-            var aCard = UiFactory.CreateWindowFrame(_accountModal, "Card");
-            aCard.anchorMin = aCard.anchorMax = aCard.pivot = new Vector2(0.5f, 0.5f);
-            aCard.sizeDelta = new Vector2(540f, 340f);
-            UiFactory.AddVLayout(aCard.gameObject, 12f, 32, 28);
-
-            var aTop = UiFactory.CreateEmpty(aCard, "Top");
-            UiFactory.AddHLayout(aTop.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(aTop.gameObject, prefH: 36f);
-            var aTitle = UiFactory.CreateText(aTop, "账号与联机服务器设置", 18, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(aTitle.gameObject, flexW: 1f, prefH: 34f);
-            UiFactory.CreateButton(aTop, "关闭", () => _accountModal.gameObject.SetActive(false), UiFactory.AccentMuted, width: 72f, height: 32f);
-
-            var srvRow = UiFactory.CreateEmpty(aCard, "ServerRow");
-            UiFactory.AddHLayout(srvRow.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(srvRow.gameObject, prefH: 38f);
-            var hLbl = UiFactory.CreateText(srvRow, "服务器", 14, UiFactory.TextLight, FontStyle.Bold);
-            UiFactory.SetLayout(hLbl.gameObject, prefW: 60f, prefH: 36f);
-            _hostInput = UiFactory.CreateInputField(srvRow, "127.0.0.1", "127.0.0.1");
-            var pLbl = UiFactory.CreateText(srvRow, "端口", 14, UiFactory.TextLight, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(pLbl.gameObject, prefW: 44f, prefH: 36f);
-            _portInput = UiFactory.CreateInputField(srvRow, "18000", "18000", width: 104f);
-
-            var accRow = UiFactory.CreateEmpty(aCard, "AccountRow");
-            UiFactory.AddHLayout(accRow.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(accRow.gameObject, prefH: 38f);
-            var uLbl = UiFactory.CreateText(accRow, "账号UIN", 14, UiFactory.TextLight, FontStyle.Bold);
-            UiFactory.SetLayout(uLbl.gameObject, prefW: 60f, prefH: 36f);
-            _uinInput = UiFactory.CreateInputField(accRow, "1000001", "1000001");
-            var pwLbl = UiFactory.CreateText(accRow, "密码", 14, UiFactory.TextLight, TextAnchor.MiddleRight, FontStyle.Bold);
-            UiFactory.SetLayout(pwLbl.gameObject, prefW: 44f, prefH: 36f);
-            _pwdInput = UiFactory.CreateInputField(accRow, "123456", "123456", width: 150f, password: true);
-
-            var quickRow = UiFactory.CreateEmpty(aCard, "QuickAccounts");
-            UiFactory.AddHLayout(quickRow.gameObject, 10f, 0, 0);
-            UiFactory.SetLayout(quickRow.gameObject, prefH: 34f);
-            var qLbl = UiFactory.CreateText(quickRow, "快捷测试号:", 13, UiFactory.TextSubtle);
-            UiFactory.SetLayout(qLbl.gameObject, prefW: 84f, prefH: 32f);
-            UiFactory.CreateButton(quickRow, "道友一号 (1000001)", () => { _uinInput.text = "1000001"; _pwdInput.text = "123456"; SelectQuickSlot(0); UpdateAccountPill(); }, UiFactory.AccentMuted, fontSize: 13, width: 168f, height: 32f);
-            UiFactory.CreateButton(quickRow, "道友二号 (1000002)", () => { _uinInput.text = "1000002"; _pwdInput.text = "123456"; SelectQuickSlot(1); UpdateAccountPill(); }, UiFactory.AccentMuted, fontSize: 13, width: 168f, height: 32f);
-
-            var saveRow = UiFactory.CreateEmpty(aCard, "SaveRow");
-            UiFactory.AddHLayout(saveRow.gameObject, 12f, 0, 0);
-            UiFactory.SetLayout(saveRow.gameObject, prefH: 42f);
-            var saveBtn = UiFactory.CreateButton(saveRow, "保存并返回", () => { UpdateAccountPill(); _accountModal.gameObject.SetActive(false); }, UiFactory.AccentCeladon, fontSize: 15, height: 40f);
-            UiFactory.SetLayout(saveBtn.gameObject, flexW: 1f, prefH: 40f);
-            var loginNowBtn = UiFactory.CreateButton(saveRow, "立即联机登录", () => { UpdateAccountPill(); _accountModal.gameObject.SetActive(false); TriggerLogin(); }, UiFactory.AccentVermilion, fontSize: 15, height: 40f);
-            UiFactory.SetLayout(loginNowBtn.gameObject, flexW: 1f, prefH: 40f);
-            _accountModal.gameObject.SetActive(false);
-
-            // --- MODAL 2: Solo Practice Modes & Full 380-Map Browser ---
-            _soloModal = UiFactory.CreatePanel(Root, "SoloPracticeModal", UiFactory.BgModalBackdrop);
-            UiFactory.Stretch(_soloModal);
-            var mCard = UiFactory.CreateWindowFrame(_soloModal, "Card");
-            mCard.anchorMin = mCard.anchorMax = mCard.pivot = new Vector2(0.5f, 0.5f);
-            mCard.sizeDelta = new Vector2(720f, 590f);
-            UiFactory.AddVLayout(mCard.gameObject, 8f, 30, 26);
-
-            var mTop = UiFactory.CreateEmpty(mCard, "Top");
-            UiFactory.AddHLayout(mTop.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(mTop.gameObject, prefH: 36f);
-            var mTitle = UiFactory.CreateText(mTop, "单人演武 · 玩法与地图精选", 18, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(mTitle.gameObject, flexW: 1f, prefH: 34f);
-            UiFactory.CreateButton(mTop, "关闭", () => _soloModal.gameObject.SetActive(false), UiFactory.AccentMuted, width: 72f, height: 32f);
-
-            var modeRow1 = UiFactory.CreateEmpty(mCard, "SoloModesRow1");
-            UiFactory.AddHLayout(modeRow1.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(modeRow1.gameObject, prefH: 40f);
-            AddModeButton(modeRow1, "经典 1v1", UiFactory.AccentCeladon, UiFactory.TextOnDark, () => StartSolo(OfflinePracticeMode.Classic, 1));
-            AddModeButton(modeRow1, "经典 1v3 混战", UiFactory.AccentVermilion, UiFactory.TextOnDark, () => StartSolo(OfflinePracticeMode.Classic, 3));
-            AddModeButton(modeRow1, "单人 BOSS 讨伐", UiFactory.AccentVermilion, UiFactory.TextOnDark, () => StartSolo(OfflinePracticeMode.BossRaid, 0));
-            AddModeButton(modeRow1, "抢包山", UiFactory.AccentGold, UiFactory.TextInk, () => LaunchOfflineMode(OfflinePracticeMode.BunCapture, 1, "bun", 801, "抢包子01"));
-
-            var modeRow2 = UiFactory.CreateEmpty(mCard, "SoloModesRow2");
-            UiFactory.AddHLayout(modeRow2.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(modeRow2.gameObject, prefH: 38f);
-            AddModeButton(modeRow2, "雕塑攻防", UiFactory.AccentMuted, UiFactory.TextInk, () => LaunchOfflineMode(OfflinePracticeMode.SculptureDefense, 1, "sculpture", 1201, "英雄传说01"));
-            AddModeButton(modeRow2, "踢泡大战", UiFactory.AccentCeladon, UiFactory.TextOnDark, () => LaunchOfflineMode(OfflinePracticeMode.KickBomb, 1, "bomb", 701, "踢炸弹01"));
-            AddModeButton(modeRow2, "机械世界", UiFactory.AccentMuted, UiFactory.TextInk, () => LaunchOfflineMode(OfflinePracticeMode.MachineDodge, 1, "machine", 1301, "机器01"));
-            AddModeButton(modeRow2, "推箱大战", UiFactory.AccentMuted, UiFactory.TextInk, () => LaunchOfflineMode(OfflinePracticeMode.BoxPush, 1, "box", 1402, "箱路"));
-
-            var quickMapRow = UiFactory.CreateEmpty(mCard, "QuickMaps");
-            UiFactory.AddHLayout(quickMapRow.gameObject, 6f, 0, 0);
-            UiFactory.SetLayout(quickMapRow.gameObject, prefH: 30f);
-            _offlineMapLabel = UiFactory.CreateText(quickMapRow, "当前地图: 中国城01 (201)", 14, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(_offlineMapLabel.gameObject, flexW: 1f, prefH: 28f);
-            UiFactory.CreateButton(quickMapRow, "中国城01", () => SelectOfflineMap(201, "中国城01"), UiFactory.AccentMuted, fontSize: 12, width: 72f, height: 28f);
-            UiFactory.CreateButton(quickMapRow, "水面01", () => SelectOfflineMap(1, "水面01"), UiFactory.AccentMuted, fontSize: 12, width: 64f, height: 28f);
-            UiFactory.CreateButton(quickMapRow, "雪地01", () => SelectOfflineMap(501, "雪地01"), UiFactory.AccentMuted, fontSize: 12, width: 64f, height: 28f);
-            UiFactory.CreateButton(quickMapRow, "机器01", () => SelectOfflineMap(1301, "机器01"), UiFactory.AccentMuted, fontSize: 12, width: 64f, height: 28f);
-
-            _offlineMapSearch = UiFactory.CreateInputField(mCard, "搜索全部 380 张地图（如：中国城、水面、雪地、抢包子、201）...", "");
-            _offlineMapSearch.onValueChanged.AddListener(_ => PopulateOfflineMaps());
-
-            var mScroll = UiFactory.CreateScrollView(mCard, "Maps", out _offlineMapListContent, spacing: 6f);
-            UiFactory.SetLayout(mScroll.gameObject, flexW: 1f, flexH: 1f);
-            _soloModal.gameObject.SetActive(false);
+            SetStatus(string.Empty);
+            PickHero(1, _ctx.Art.LocalHeroSkinSlug);
+            ShowAccount();
+            ShowMode(_mode);
 #if UNITY_EDITOR || UNITY_STANDALONE
-            // Dev-only 1:1 screenshot check of the 45-hero gallery: -open-gallery
+            // Dev-only 1:1 screenshot check of the hero gallery: -open-gallery
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-open-gallery") >= 0)
                 DelayedAction.After(2f, OpenHeroGallery);
 #endif
         }
 
-        private static void PlaceDockChild(RectTransform rt, float x1080, float y1080, float w1080, float h1080)
+        // ---------------------------------------------------------------- heroes
+
+        private HeroCard BuildHero(Transform row, int index)
         {
-            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0f, 1f);
-            rt.anchoredPosition = new Vector2(x1080 * S, -y1080 * S);
-            rt.sizeDelta = new Vector2(w1080 * S, h1080 * S);
+            var card = UiFactory.CreateSkinned(row, $"Hero_{index}", "card", UiFactory.BgSlateLight, blocksClicks: true);
+            UiFactory.SetLayout(card.gameObject, prefW: 0f, flexW: 1f);
+            UiFactory.MakeClickable(card, () => ChooseHero(_heroes[index].Role, _heroes[index].Skin));
+            var hero = new HeroCard { Card = card.GetComponent<Image>(), Picture = UiFactory.CreateBust(card, null) };
+            UiFactory.Stretch((RectTransform)hero.Picture.transform.parent, 9f, 50f, 9f, 9f);
+            UiFactory.CreateNamePlate(card, 54f);
+            hero.Name = UiFactory.CreateLabel(card, string.Empty, 21, align: TextAnchor.MiddleCenter);
+            UiFactory.FootLine(hero.Name, 29f, 25f);
+            hero.Note = UiFactory.CreateLabel(card, string.Empty, 15, UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Normal);
+            UiFactory.FootLine(hero.Note, 10f, 20f);
+            var check = UiFactory.CreatePicture(card, "Check", UiFactory.Skin("disc_check"));
+            UiFactory.Place(check, 1f, 1f, 4f, 4f, 36f, 36f);
+            hero.Check = check.gameObject;
+            return hero;
         }
 
-        private Button CreateDockCtaButton(Transform dock, string name, string spriteKey, Color fallbackCol, string label, float x, float y, float w, float h, Action onClick)
+        private void SetHero(int index, byte role, string skin)
         {
-            var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            go.transform.SetParent(dock, false);
-            PlaceDockChild(go.GetComponent<RectTransform>(), x, y, w, h);
-            var img = go.GetComponent<Image>();
-            img.sprite = _ctx.Art.GetUiIconSprite(spriteKey);
-            img.color = img.sprite != null ? Color.white : fallbackCol;
-            var btn = go.GetComponent<Button>();
-            btn.onClick.AddListener(() => onClick?.Invoke());
-
-            var txt = UiFactory.CreateText(go.transform, label, 22, new Color(1.00f, 0.96f, 0.86f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            txt.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(txt.gameObject, new Color(0f, 0f, 0f, 0.72f));
-            txt.rectTransform.anchorMin = Vector2.zero;
-            txt.rectTransform.anchorMax = Vector2.one;
-            txt.rectTransform.offsetMin = new Vector2(14f, 4f);
-            txt.rectTransform.offsetMax = new Vector2(-14f, 2f);
-            return btn;
+            var hero = _heroes[index];
+            var myth = StaticCatalogs.GetMythHero(skin);
+            hero.Role = myth?.BaseRoleId ?? role;
+            hero.Skin = myth?.Slug ?? string.Empty;
+            var info = StaticCatalogs.GetRole(hero.Role);
+            hero.Name.text = myth?.Name ?? info.DaoistName;
+            hero.Note.text = myth != null ? $"{myth.Series} · 纯外观" : $"速度{info.BaseSpeed} 糖泡{info.BaseBombs} 威力{info.BasePower}";
+            UiFactory.SetPicture(hero.Picture, (myth == null ? null : _ctx.Art.GetMythPortraitSprite(myth.Slug, Color.white)) ?? _ctx.Art.GetRolePortraitSprite(hero.Role, Color.white));
         }
 
-        private void InitDefaultQuickSlots()
+        /// <summary>Picks a hero. One that is not in the dock yet takes the first place there.</summary>
+        private void PickHero(byte role, string skin)
         {
-            var r1 = StaticCatalogs.GetRole(1);
-            var r2 = StaticCatalogs.GetRole(2);
-            _slots[0] = new QuickSlotSpec { RoleId = 1, MythSlug = string.Empty, Name = r1.DaoistName, Subtitle = $"经典 · 速{r1.BaseSpeed} 泡{r1.BaseBombs} 威{r1.BasePower}" };
-            _slots[1] = new QuickSlotSpec { RoleId = 2, MythSlug = string.Empty, Name = r2.DaoistName, Subtitle = $"经典 · 速{r2.BaseSpeed} 泡{r2.BaseBombs} 威{r2.BasePower}" };
-            _slots[2] = new QuickSlotSpec { RoleId = 15, MythSlug = "wukong", Name = "孙悟空", Subtitle = "西游 · 纯外观" };
-            _slots[3] = new QuickSlotSpec { RoleId = 1, MythSlug = "guanyu", Name = "关羽", Subtitle = "三国 · 纯外观" };
-        }
-
-        public void OpenHeroGallery()
-        {
-            HeroGalleryModalView.Open(_ctx, _selectedRoleId, (roleId, mythSlug) =>
+            skin = StaticCatalogs.GetMythHero(skin)?.Slug ?? string.Empty;
+            int at = Array.FindIndex(_heroes, h => h.Skin == skin && (skin.Length > 0 || h.Role == role));
+            if (at < 0) SetHero(at = 0, role, skin);
+            _role = _heroes[at].Role;
+            _ctx.Art.LocalHeroSkinSlug = skin;
+            for (int i = 0; i < _heroes.Length; i++)
             {
-                SyncActiveHeroSelection(roleId, mythSlug);
-            });
-        }
-
-        private void SelectQuickSlot(int slotIdx)
-        {
-            if (slotIdx < 0 || slotIdx >= 4) return;
-            _selectedRoleId = _slots[slotIdx].RoleId;
-            _ctx.Art.LocalHeroSkinSlug = _slots[slotIdx].MythSlug ?? string.Empty;
-            RefreshQuickCards(slotIdx);
-        }
-
-        private void SyncActiveHeroSelection(byte roleId, string mythSlug)
-        {
-            _selectedRoleId = roleId > 0 ? roleId : (byte)1;
-            string slug = mythSlug ?? string.Empty;
-
-            // Check if one of the 4 quick slots already represents this exact hero
-            int matchSlot = -1;
-            for (int i = 0; i < 4; i++)
-            {
-                if (!string.IsNullOrEmpty(slug))
-                {
-                    if (string.Equals(_slots[i].MythSlug, slug, StringComparison.OrdinalIgnoreCase)) { matchSlot = i; break; }
-                }
-                else if (string.IsNullOrEmpty(_slots[i].MythSlug) && _slots[i].RoleId == _selectedRoleId)
-                {
-                    matchSlot = i;
-                    break;
-                }
-            }
-
-            if (matchSlot < 0)
-            {
-                // Showcase the newly picked hero from the 45-hero gallery right in Slot 0!
-                if (!string.IsNullOrEmpty(slug))
-                {
-                    MythHeroEntry mh = Array.Find(StaticCatalogs.MythHeroes, m => string.Equals(m.Slug, slug, StringComparison.OrdinalIgnoreCase));
-                    if (mh != null)
-                    {
-                        _selectedRoleId = mh.BaseRoleId;
-                        _slots[0] = new QuickSlotSpec { RoleId = mh.BaseRoleId, MythSlug = mh.Slug, Name = mh.Name, Subtitle = $"{mh.Series} · 纯外观" };
-                    }
-                }
-                else
-                {
-                    var r = StaticCatalogs.GetRole(_selectedRoleId);
-                    _slots[0] = new QuickSlotSpec { RoleId = r.RoleId, MythSlug = string.Empty, Name = r.DaoistName, Subtitle = $"经典 · 速{r.BaseSpeed} 泡{r.BaseBombs} 威{r.BasePower}" };
-                }
-                matchSlot = 0;
-            }
-
-            RefreshQuickCards(matchSlot);
-        }
-
-        private void RefreshQuickCards(int activeSlot)
-        {
-            for (int i = 0; i < 4; i++)
-            {
-                bool sel = i == activeSlot;
-                var sp = _slots[i];
-                if (_cardBgs[i] != null)
-                {
-                    _cardBgs[i].sprite = sel ? (_spCardSel ?? _spCardNorm) : _spCardNorm;
-                    _cardBgs[i].color = _cardBgs[i].sprite != null ? Color.white : (sel ? new Color(0.86f, 0.99f, 0.90f, 1f) : UiFactory.BgSlateLight);
-                }
-                if (_cardPortraits[i] != null)
-                {
-                    _cardPortraits[i].sprite = !string.IsNullOrEmpty(sp.MythSlug)
-                        ? (_ctx.Art.GetMythPortraitSprite(sp.MythSlug, Color.white) ?? _ctx.Art.GetRolePortraitSprite(sp.RoleId, Color.white))
-                        : _ctx.Art.GetRolePortraitSprite(sp.RoleId, Color.white);
-                }
-                if (_cardNames[i] != null)
-                {
-                    _cardNames[i].text = sp.Name;
-                    _cardNames[i].color = sel ? new Color(0.05f, 0.28f, 0.18f, 1f) : new Color(0.14f, 0.12f, 0.08f, 1f);
-                }
-                if (_cardSubs[i] != null)
-                    _cardSubs[i].text = sp.Subtitle;
-                if (_cardChecks[i] != null)
-                    _cardChecks[i].SetActive(sel);
+                UiFactory.SetCard(_heroes[i].Card, i == at);
+                _heroes[i].Check.SetActive(i == at);
             }
         }
 
-        private static void AddModeButton(Transform parent, string label, Color bg, Color fg, Action onClick)
+        private void ChooseHero(byte role, string skin)
         {
-            var btn = UiFactory.CreateButton(parent, label, onClick, bg, fg, fontSize: 14, height: 38f);
-            UiFactory.SetLayout(btn.gameObject, flexW: 1f, prefH: 38f);
+            PickHero(role, skin);
+            _ctx.App.ChooseHero(_role);
         }
 
-        private void StartSolo(OfflinePracticeMode mode, int bots)
+        public void OpenHeroGallery() => HeroGalleryModalView.Open(_ctx, _role, ChooseHero);
+
+        // ---------------------------------------------------------------- account
+
+        private static InputField AddField(Transform body, string label, string hint, string initial, bool password = false)
         {
-            _soloModal.gameObject.SetActive(false);
-            SoloReplayMemory.Remember(_selectedRoleId, bots, mode, _selectedOfflineMapId);
-            _ctx.App.StartOfflineSoloMatch(_selectedRoleId, bots, mode, _selectedOfflineMapId);
+            var row = UiFactory.CreateRow(body, label, 46f, 10f);
+            UiFactory.SetLayout(UiFactory.CreateLabel(row, label, 20).gameObject, prefW: 66f, prefH: 40f);
+            var input = UiFactory.CreateInputField(row, hint, initial, height: 46f, password: password);
+            return input;
+        }
+
+        private bool IsLocalServer() => _hostInput.text.Trim() is "" or "127.0.0.1" or "localhost";
+
+        private void ShowAccount()
+        {
+            _testAccounts.gameObject.SetActive(IsLocalServer()); // these two exist on a test server only
+            _accountText.text = $"道友 {_uinInput.text.Trim()} · {(IsLocalServer() ? "本机" : _hostInput.text.Trim())}";
+        }
+
+        private void UseTestAccount(string uin, int hero)
+        {
+            _uinInput.text = uin;
+            _pwdInput.text = "123456";
+            PickHero(_heroes[hero].Role, _heroes[hero].Skin);
         }
 
         public void ApplySavedDefaults(string host, int port, uint uin, byte roleId)
@@ -448,102 +255,79 @@ namespace Qqtang.UnityClient.UI
             if (!string.IsNullOrEmpty(host)) _hostInput.text = host;
             if (port > 0) _portInput.text = port.ToString();
             if (uin > 0) _uinInput.text = uin.ToString();
-            if (roleId >= 1) SyncActiveHeroSelection(roleId, _ctx.Art.LocalHeroSkinSlug);
-            UpdateAccountPill();
-        }
-
-        private void UpdateAccountPill()
-        {
-            if (_accountPillText == null) return;
-            string uin = string.IsNullOrWhiteSpace(_uinInput.text) ? "1000001" : _uinInput.text.Trim();
-            string host = (_hostInput != null ? _hostInput.text : string.Empty)?.Trim() ?? string.Empty;
-            string zone = (string.IsNullOrEmpty(host) || host == "127.0.0.1" || host == "localhost") ? "官服一区" : host;
-            _accountPillText.text = $"道友 {uin} · {zone}";
-        }
-
-        private void OpenSoloModal()
-        {
-            _soloModal.gameObject.SetActive(true);
-            PopulateOfflineMaps();
-        }
-
-        private void PopulateOfflineMaps()
-        {
-            UiFactory.ClearChildren(_offlineMapListContent);
-            string q = (_offlineMapSearch.text ?? string.Empty).Trim();
-            int shown = 0;
-            foreach (var m in _ctx.Catalogs.Maps)
-            {
-                string famZh = StaticCatalogs.GetFamilyLabel(m.Family);
-                if (!string.IsNullOrEmpty(q) &&
-                    m.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    (string.IsNullOrEmpty(m.Family) || m.Family.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
-                    (string.IsNullOrEmpty(famZh) || famZh.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
-                    !m.MapId.ToString().Contains(q))
-                    continue;
-                ushort id = m.MapId;
-                string mName = m.Name;
-                var row = UiFactory.CreatePanel(_offlineMapListContent, $"OMap_{id}", UiFactory.BgSlateLight);
-                UiFactory.SetLayout(row.gameObject, prefH: 48f);
-                UiFactory.AddHLayout(row.gameObject, 10f, 10, 4);
-                Sprite thumb = _ctx.Art.GetMapThumbSprite(id);
-                if (thumb != null)
-                {
-                    var tGo = new GameObject("Thumb", typeof(RectTransform), typeof(Image));
-                    tGo.transform.SetParent(row, false);
-                    var tImg = tGo.GetComponent<Image>();
-                    tImg.sprite = thumb;
-                    tImg.preserveAspect = true;
-                    UiFactory.SetLayout(tGo, prefW: 54f, prefH: 40f);
-                }
-                string fam = !string.IsNullOrEmpty(famZh) ? $" [{famZh}]" : string.Empty;
-                var lbl = UiFactory.CreateText(row, $"#{id} {mName}{fam}", 14, id == _selectedOfflineMapId ? UiFactory.AccentGold : UiFactory.TextLight, FontStyle.Bold);
-                UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 36f);
-                UiFactory.CreateButton(row, "选用", () => SelectOfflineMap(id, mName), UiFactory.AccentCeladon, fontSize: 13, width: 68f, height: 32f);
-                UiFactory.CreateButton(row, "开战", () =>
-                {
-                    SelectOfflineMap(id, mName);
-                    StartSolo(OfflinePracticeMode.Classic, 3);
-                }, UiFactory.AccentVermilion, fontSize: 13, width: 68f, height: 32f);
-                if (++shown >= 90) break;
-            }
-        }
-
-        private void SelectOfflineMap(ushort mapId, string name)
-        {
-            _selectedOfflineMapId = mapId;
-            if (_offlineMapLabel != null)
-                _offlineMapLabel.text = $"当前地图: {name} ({mapId})";
-        }
-
-        private void LaunchOfflineMode(OfflinePracticeMode mode, int bots, string preferredFamily, ushort defaultMapId, string defaultMapName)
-        {
-            bool matchesFamily = _ctx.Catalogs.MapsById.TryGetValue(_selectedOfflineMapId, out var cur) &&
-                                 string.Equals(cur.Family, preferredFamily, StringComparison.OrdinalIgnoreCase);
-            if (!matchesFamily)
-                SelectOfflineMap(defaultMapId, defaultMapName);
-            StartSolo(mode, bots);
+            if (roleId >= 1) PickHero(roleId, _ctx.Art.LocalHeroSkinSlug);
+            ShowAccount();
         }
 
         private void TriggerLogin()
         {
             if (!int.TryParse(_portInput.text.Trim(), out int port)) port = 18000;
-            if (!uint.TryParse(_uinInput.text.Trim(), out uint uin))
+            if (!uint.TryParse(_uinInput.text.Trim(), out uint uin) || uin == 0)
             {
-                SetStatus("请在左上角「账号与服务器」中输入有效的数字账号 UIN。");
+                _accountModal.gameObject.SetActive(true);
+                SetStatus("请先填好数字账号");
                 return;
             }
-            UpdateAccountPill();
-            _ctx.App.RequestLogin(_hostInput.text.Trim(), port, uin, _pwdInput.text, _selectedRoleId);
+            _ctx.App.RequestLogin(_hostInput.text.Trim(), port, uin, _pwdInput.text, _role);
         }
 
         public void SetStatus(string msg, bool busy = false)
         {
             _statusText.text = msg ?? string.Empty;
-            _loginBtn.interactable = !busy;
+            _statusText.transform.parent.gameObject.SetActive(!string.IsNullOrEmpty(msg));
+            _loginButton.interactable = !busy;
         }
 
         public void SetVisible(bool visible) => Root.gameObject.SetActive(visible);
+
+        // ---------------------------------------------------------------- solo practice
+
+        private (Image, GameObject) BuildMode(Transform grid, int index)
+        {
+            var mode = SoloModes[index];
+            var card = UiFactory.CreateSkinned(grid, $"Mode_{index}", "card", UiFactory.BgSlateLight, blocksClicks: true);
+            UiFactory.MakeClickable(card, () => ShowMode(index));
+            var cover = UiFactory.CreateFramedPicture(card, "Cover", _ctx.Art.GetMapFamilySprite(mode.cover), trim: 0.03f);
+            UiFactory.Stretch((RectTransform)cover.transform.parent, 10f, 62f, 10f, 10f);
+            UiFactory.FootLine(UiFactory.CreateLabel(card, mode.name, 22, align: TextAnchor.MiddleCenter), 32f, 28f);
+            UiFactory.FootLine(UiFactory.CreateLabel(card, mode.note, 15, UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Normal), 11f, 21f);
+            var check = UiFactory.CreatePicture(card, "Check", UiFactory.Skin("disc_check"));
+            UiFactory.Place(check, 1f, 1f, 4f, 4f, 36f, 36f);
+            return (card.GetComponent<Image>(), check.gameObject);
+        }
+
+        private void OpenSoloModal() => _soloModal.gameObject.SetActive(true);
+
+        private ushort SoloMap => SoloModes[_mode].maps == null ? _anyMap : _modeMaps[_mode];
+
+        private void ShowMode(int index)
+        {
+            _mode = index;
+            for (int i = 0; i < _modeCards.Count; i++)
+            {
+                UiFactory.SetCard(_modeCards[i].card, i == index);
+                _modeCards[i].check.SetActive(i == index);
+            }
+            _ctx.Catalogs.MapsById.TryGetValue(SoloMap, out var map);
+            _mapPicture.Show(_ctx.Art.GetMapThumbSprite(SoloMap, big: true));
+            _mapName.text = UiFactory.MapName(_ctx.Catalogs, SoloMap);
+            _mapFamily.text = StaticCatalogs.GetFamilyLabel(map?.Family);
+        }
+
+        private void PickSoloMap() => _mapPicker.OpenSolo(SoloModes[_mode].maps, SoloMap, id =>
+        {
+            if (SoloModes[_mode].maps == null) _anyMap = id;
+            else _modeMaps[_mode] = id;
+            ShowMode(_mode);
+        });
+
+        private void StartSolo()
+        {
+            var mode = SoloModes[_mode];
+            _soloModal.gameObject.SetActive(false);
+            SoloReplayMemory.Remember(_role, mode.rivals, mode.mode, SoloMap);
+            _ctx.App.StartOfflineSoloMatch(_role, mode.rivals, mode.mode, SoloMap);
+        }
     }
 
     /// <summary>The last offline practice started from a menu, so the result screen can offer "one more round" with the same setup.</summary>

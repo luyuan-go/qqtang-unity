@@ -461,6 +461,13 @@ namespace Qqtang.Core.Tests
             var tankHp = TankBaseHpEventData.Parse(new TankBaseHpEventData { PlayerId = 1, Time = 7000, TeamId = 2, ChangeHp = -250 }.Marshal());
             Assert(tankHp.TeamId == 2 && tankHp.ChangeHp == -250, "TankBaseHp roundtrip mismatch");
 
+            // The names a family gives its ranks: how many, then grade, bytes with the blank behind, name
+            byte[] ranks = GbkCodec.GetBytes("5 12 5 帮主 10 5 军师 8 8 大 长老 6 5 护法 4 5 弟子 ");
+            var kinWire = new List<byte>(new byte[36]) { 0, (byte)ranks.Length };
+            kinWire.AddRange(new byte[17]); kinWire.AddRange(ranks); kinWire.AddRange(new byte[22]);
+            var kinReader = new BigEndianReader(kinWire.ToArray());
+            Assert(KinBaseData.ReadFrom(ref kinReader).Title == "帮主\a军师\a大 长老\a护法\a弟子", "Family rank names mismatch");
+
             // Exact 180-tier competitive & 31-tier adventure progression math
             var r0 = StaticCatalogs.GetCompetitiveRankInfo(0);
             var r6 = StaticCatalogs.GetCompetitiveRankInfo(10000);

@@ -106,6 +106,8 @@ namespace Qqtang.UnityClient
         public uint ActivePetTypeId { get; set; }
         /// <summary>PlayerId → the cosmetics that player shows this match (absent = default look). Fill it before BuildArena.</summary>
         public Dictionary<ushort, BattleCosmetics> CosmeticsByPlayer { get; } = new Dictionary<ushort, BattleCosmetics>();
+        /// <summary>PlayerId → the name shown at that player's feet. Fill it before BuildArena.</summary>
+        public Dictionary<ushort, string> NamesByPlayer { get; } = new Dictionary<ushort, string>();
         public float CameraZoom { get; set; } = 1.0f;
 
         public bool ReduceShake { get; set; }
@@ -134,9 +136,9 @@ namespace Qqtang.UnityClient
             public SpriteRenderer ShieldAura;
             public SpriteRenderer EmoteBadge;
             public SpriteRenderer BunHalo;
-            public SpriteRenderer LocalArrow;
-            public TextMesh Nameplate;
-            public TextMesh NameplateShadow;
+            public Transform LocalArrow;
+            public string Name;
+            public TextMesh[] NameLines;
             public byte RoleId;
             public bool LastTrapped;
             public float PrevPosX, PrevPosY;
@@ -932,56 +934,11 @@ namespace Qqtang.UnityClient
             bunSr.sprite = _art.GetSprite("effects/bun", new Color(0.98f, 0.86f, 0.45f, 1f), circleMask: true);
             bunGo.SetActive(false);
 
-            // Local player floating golden indicator chevron
-            SpriteRenderer arrowSr = null;
-            if (actor.IsLocal)
-            {
-                var arrowGo = new GameObject("LocalArrow");
-                arrowGo.transform.SetParent(root.transform, false);
-                arrowGo.transform.localPosition = new Vector3(0f, 1.38f, 0f);
-                arrowGo.transform.localScale = Vector3.one * 0.34f;
-                arrowSr = arrowGo.AddComponent<SpriteRenderer>();
-                arrowSr.sprite = _art.GetUiIconSprite("ui/touch/down") ?? _art.GetSoftGlowSprite();
-                arrowSr.color = new Color(1f, 0.92f, 0.45f, 0.95f);
-            }
-
-            // Crisp HD floating nameplate using dynamic OS CJK font + dark drop-shadow copy
-            Font crispFont = UI.UiFactory.DefaultFont;
-            var npShadowGo = new GameObject("NameplateShadow");
-            npShadowGo.transform.SetParent(root.transform, false);
-            npShadowGo.transform.localPosition = new Vector3(0.025f, 1.14f, 0f);
-            npShadowGo.transform.localScale = Vector3.one * 0.026f;
-            var tmShadow = npShadowGo.AddComponent<TextMesh>();
-            if (crispFont != null)
-            {
-                tmShadow.font = crispFont;
-                var smr0 = npShadowGo.GetComponent<MeshRenderer>();
-                if (smr0 != null) smr0.sharedMaterial = crispFont.material;
-            }
-            tmShadow.text = $"P{actor.PlayerId}";
-            tmShadow.fontSize = 80;
-            tmShadow.fontStyle = FontStyle.Bold;
-            tmShadow.anchor = TextAnchor.MiddleCenter;
-            tmShadow.alignment = TextAlignment.Center;
-            tmShadow.color = new Color(0.06f, 0.08f, 0.08f, 0.90f);
-
-            var npGo = new GameObject("Nameplate");
-            npGo.transform.SetParent(root.transform, false);
-            npGo.transform.localPosition = new Vector3(0f, 1.16f, 0f);
-            npGo.transform.localScale = Vector3.one * 0.026f;
-            var tm = npGo.AddComponent<TextMesh>();
-            if (crispFont != null)
-            {
-                tm.font = crispFont;
-                var mr0 = npGo.GetComponent<MeshRenderer>();
-                if (mr0 != null) mr0.sharedMaterial = crispFont.material;
-            }
-            tm.text = $"P{actor.PlayerId}";
-            tm.fontSize = 80;
-            tm.fontStyle = FontStyle.Bold;
-            tm.anchor = TextAnchor.MiddleCenter;
-            tm.alignment = TextAlignment.Center;
-            tm.color = actor.IsLocal ? new Color(1f, 0.95f, 0.55f) : Color.Lerp(teamColor, Color.white, 0.45f);
+            // The name at the feet, where neither the upper bar nor a badge over the head covers it, and a pointer over the own hero
+            Color gold = new Color(1f, 0.90f, 0.42f);
+            string name = NamesByPlayer.TryGetValue(actor.PlayerId, out string given) ? given : $"P{actor.PlayerId}";
+            var nameLines = CreateOutlinedText(root.transform, "Name", name, actor.IsLocal ? gold : Color.Lerp(teamColor, Color.white, 0.62f), -0.44f, 0.30f);
+            Transform arrow = actor.IsLocal ? CreateOutlinedText(root.transform, "LocalArrow", "▼", gold, 1.12f, 0.36f)[0].transform.parent : null;
 
             return new ActorVisual
             {
@@ -994,14 +951,45 @@ namespace Qqtang.UnityClient
                 ShieldAura = shieldSr,
                 EmoteBadge = emoteSr,
                 BunHalo = bunSr,
-                LocalArrow = arrowSr,
-                Nameplate = tm,
-                NameplateShadow = tmShadow,
+                LocalArrow = arrow,
+                Name = name,
+                NameLines = nameLines,
                 RoleId = actor.RoleId,
                 Look = CosmeticsByPlayer.TryGetValue(actor.PlayerId, out BattleCosmetics look) ? look : default,
                 TrailX = actor.PosX,
                 TrailY = actor.PosY
             };
+        }
+
+        /// <summary>Text on the board: four dark copies around the coloured one make its outline. Returns all five, the coloured one last.</summary>
+        private static TextMesh[] CreateOutlinedText(Transform parent, string name, string text, Color color, float y, float height)
+        {
+            const float edge = 0.024f;
+            const int fontSize = 48;
+            var font = UI.UiFactory.TitleFont;
+            var holder = new GameObject(name).transform;
+            holder.SetParent(parent, false);
+            holder.localPosition = new Vector3(0f, y, 0f);
+            var lines = new TextMesh[5];
+            for (int i = 0; i < lines.Length; i++)
+            {
+                bool front = i == lines.Length - 1;
+                var go = new GameObject("Line");
+                go.transform.SetParent(holder, false);
+                go.transform.localPosition = front ? Vector3.zero : new Vector3(i % 2 == 0 ? -edge : edge, i < 2 ? -edge : edge, 0f);
+                go.transform.localScale = Vector3.one * (height * 10f / fontSize); // a text mesh is a tenth of its font size high
+                var line = lines[i] = go.AddComponent<TextMesh>();
+                line.richText = false;
+                line.font = font;
+                line.fontSize = fontSize;
+                line.anchor = TextAnchor.MiddleCenter;
+                line.color = front ? color : new Color(0.10f, 0.07f, 0.04f, 0.92f);
+                line.text = text;
+                var renderer = go.GetComponent<MeshRenderer>();
+                renderer.sharedMaterial = font.material;
+                renderer.sortingOrder = front ? 9550 : 9549;
+            }
+            return lines;
         }
 
         private BossVisual CreateBossVisual(BattleBossEntity boss)
@@ -1057,14 +1045,16 @@ namespace Qqtang.UnityClient
             if (_camera == null || _width <= 0 || _height <= 0) return;
             _camera.orthographic = true;
 
-            // Auto-fit entire arena cleanly across 16:9 PC, 20:9 mobile, and narrow windows with HUD breathing room
+            // The whole board between the two bars of the HUD, whatever the shape of the screen. Of 720 units in height the
+            // upper bar takes 50 and the lower one 58; above the board there is room for the heads of the first row.
+            const float above = 78f / 720f, below = 64f / 720f;
             float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : (16f / 9f);
-            float neededH = (_height + 2.80f) * 0.5f;
+            float neededH = _height * 0.5f / (1f - above - below);
             float neededW = (_width + 1.40f) * 0.5f / Mathf.Max(0.5f, aspect);
             float baseSize = Mathf.Max(neededH, neededW);
             _camera.orthographicSize = baseSize / Mathf.Clamp(CameraZoom, 0.72f, 1.38f);
 
-            Vector3 pos = new Vector3(_boardCenter.x, _boardCenter.y, -10f);
+            Vector3 pos = new Vector3(_boardCenter.x, _boardCenter.y + _camera.orthographicSize * (above - below), -10f);
             if (_shakeTrauma > 0f && !ReduceShake)
             {
                 float udt = Time.unscaledDeltaTime;
@@ -1215,8 +1205,7 @@ namespace Qqtang.UnityClient
                 vis.BunHalo.sortingOrder = actorOrder + 3;
                 if (vis.LocalArrow != null)
                 {
-                    vis.LocalArrow.sortingOrder = 9600;
-                    vis.LocalArrow.transform.localPosition = new Vector3(0f, 1.38f + 0.06f * Mathf.Sin(Time.time * 5.5f), 0f);
+                    vis.LocalArrow.localPosition = new Vector3(0f, 1.12f + 0.05f * Mathf.Sin(Time.time * 5.5f), 0f);
                 }
 
                 bool isTrapped = actor.State == ActorLifeState.Trapped;
@@ -1346,23 +1335,13 @@ namespace Qqtang.UnityClient
                     }
                 }
 
-                // Nameplate text & ordering
-                if (vis.Nameplate != null && (vis.NameplateHp != actor.NativeHitPoints || vis.NameplateMaxHp != actor.MaxNativeHitPoints))
+                // Rebuilt only when the displayed durability changes: no per-frame string allocation.
+                if (vis.NameplateHp != actor.NativeHitPoints || vis.NameplateMaxHp != actor.MaxNativeHitPoints)
                 {
-                    // Rebuilt only when the displayed durability changes: no per-frame string allocation.
                     vis.NameplateHp = actor.NativeHitPoints;
                     vis.NameplateMaxHp = actor.MaxNativeHitPoints;
-                    string hpStr = actor.MaxNativeHitPoints > 0 ? $" [{actor.NativeHitPoints}/{actor.MaxNativeHitPoints}]" : string.Empty;
-                    string tag = actor.IsLocal ? $"★P{actor.PlayerId}{hpStr}" : $"P{actor.PlayerId}{hpStr}";
-                    vis.Nameplate.text = tag;
-                    if (vis.NameplateShadow != null) vis.NameplateShadow.text = tag;
-                    var mr = vis.Nameplate.GetComponent<MeshRenderer>();
-                    if (mr != null) mr.sortingOrder = 9550;
-                    if (vis.NameplateShadow != null)
-                    {
-                        var smr = vis.NameplateShadow.GetComponent<MeshRenderer>();
-                        if (smr != null) smr.sortingOrder = 9549;
-                    }
+                    string shown = actor.MaxNativeHitPoints > 0 ? $"{vis.Name} ♥{actor.NativeHitPoints}" : vis.Name;
+                    foreach (var line in vis.NameLines) line.text = shown;
                 }
             }
 
@@ -2287,6 +2266,9 @@ namespace Qqtang.UnityClient
                 case 2: return new Color(0.24f, 0.56f, 0.98f);
                 case 3: return new Color(0.25f, 0.82f, 0.42f);
                 case 4: return new Color(0.96f, 0.78f, 0.20f);
+                case 6: return new Color(0.20f, 0.80f, 0.88f);
+                case 7: return new Color(0.98f, 0.56f, 0.74f);
+                case 8: return new Color(0.64f, 0.70f, 0.74f);
                 default: return new Color(0.75f, 0.45f, 0.95f);
             }
         }

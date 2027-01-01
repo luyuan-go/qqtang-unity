@@ -1,585 +1,326 @@
 using System;
+using System.Collections.Generic;
 using Qqtang.Core.Battle;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace Qqtang.UnityClient.UI
 {
-    /// <summary>
-    /// Out-of-battle Fair Celebrations, 6-Digit PVE/Rule Share Workshop, 1-Client-3-Styles & City-Pack Gate,
-    /// and 45-Second Non-Blocking Skippable Onboarding Hub (`Unity/UI/` only — zero touch on battle/movement/sync).
-    /// Reuses approved 1680x944 same-source `ui/v6/gallery_shell_empty` slices at `scale = 1.000` (1920x1080 CanvasScaler).
-    /// </summary>
+    /// <summary>庆典活动: what is going on, challenge codes to play the same solo round as a friend, and hints for new players that never stop the game.</summary>
     public sealed class ActivityWorkshopModalView
     {
-        private static ActivityWorkshopModalView _instance;
-
-        public static void Open(UiContext ctx, bool inRoom = false, Action onOpenShopPass = null)
-        {
-            if (_instance == null || _instance._canvasGo == null)
-                _instance = new ActivityWorkshopModalView(ctx);
-            _instance.Show(inRoom, onOpenShopPass);
-        }
-
         private const string Base32Alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        private const string PrefThemeKey = "qqt_active_theme_v6";
-        private const string PrefOnboardingDoneKey = "qqt_onboarding_v6_done";
         private const string PrefWorkshopCodeKey = "qqt_workshop_6code";
 
-        private static readonly string[] TabLabels = { "庆典活动", "6位码工坊", "三风格分包", "45秒新手引导" };
-        private static readonly string[] AiPersonalities = { "稳健博弈型（拟人走位）", "激进压迫型（连泡逼角）", "灵巧游走型（控图抢鞋）", "整活军师型（双脑互动）" };
-        private static readonly string[] PacePresets = { "3分钟极速爽局（随时停）", "经典竞技标准局（零数值）", "抢包山欢乐协同局", "推箱工坊博弈局" };
-        private static readonly (ushort mapId, string label, string cityId)[] WorkshopMaps =
+        // The places are the numbers inside a challenge code: do not reorder them. Rule 1 of old codes is the same round as rule 0.
+        private static readonly (string name, string cover, OfflinePracticeMode mode)[] Rules =
         {
-            (201,  "中国城01 (201 · 主城内置)", "city_main"),
-            (1,    "水面01 (1 · 水乡分城)",     "city_water"),
-            (501,  "雪地01 (501 · 雪域分城)",   "city_snow"),
-            (1402, "箱路 (1402 · 机关分城)",    "city_mech_box"),
+            ("混战", "town", OfflinePracticeMode.Classic), ("混战", "town", OfflinePracticeMode.Classic),
+            ("抢包山", "bun", OfflinePracticeMode.BunCapture), ("推箱大战", "box", OfflinePracticeMode.BoxPush)
         };
+        private static readonly ushort[] Maps = { 201, 1, 501, 1402 };
 
-        private static readonly (string id, string title, string sizeText, bool builtIn)[] CityPacks =
-        {
-            ("city_main",         "主城 · 灵葫堂大厅与中国城演武区", "3.4 MB (首包已内置 ≤4MB)", true),
-            ("city_water",        "分城 · 江南水乡荷塘秘境",         "6.2 MB · SHA-256 校验",    false),
-            ("city_snow",         "分城 · 昆仑瑞雪冰宫道场",         "5.8 MB · SHA-256 校验",    false),
-            ("city_mech_box",     "分城 · 鲁班机关城与推箱工坊",     "6.5 MB · SHA-256 校验",    false),
-            ("city_treasure_pve", "分城 · 仙窟夺宝与探险秘境",       "7.1 MB · SHA-256 校验",    false),
-        };
+        private static ActivityWorkshopModalView _instance;
 
-        private static readonly string[] OnboardingSteps =
+        /// <summary>pickHero opens the heroes the way the calling screen does it. openShop is null where there is no shop, before the login and in a room.</summary>
+        public static void Open(UiContext ctx, bool inRoom, Action pickHero, Action openShop = null)
         {
-            "【1/4 顺滑走位】方向键/WASD 移动，靠近路口提前按键即可自动顺滑拐入通道，零粘墙卡手。",
-            "【2/4 糖果水泡】按 空格 放下亮泽水泡，3 秒后十字水花炸开木箱与竹丛；连放多颗可触发连锁水柱！",
-            "【3/4 拾取与救援】吃旱冰鞋提速、火焰药水增威、水泡球加量；队友被困水泡时贴身触碰即可瞬间救援，被困自救按 1 用金针！",
-            "【4/4 零数值公平开黑】全部 45 位经典与名著英雄均 0 数值加成；支持 6 位分享码一键拉好友同图挑战，有空就玩、随时能停！"
-        };
+            if (_instance == null || _instance._root == null) _instance = new ActivityWorkshopModalView(ctx);
+            _instance.Show(inRoom, pickHero, openShop);
+        }
 
         private readonly UiContext _ctx;
-        private readonly GameObject _canvasGo;
-        private readonly Image[] _tabImages = new Image[4];
-        private readonly Text[] _tabTexts = new Text[4];
-        private readonly Sprite _spTabSel;
-        private readonly Sprite _spTabNorm;
-        private readonly Sprite _spCardNorm;
-        private readonly Sprite _spCardSel;
-        private readonly Sprite _spBtnConfirm;
+        private readonly RectTransform _root;
+        private readonly string[] _pageNames = { "庆典活动", "挑战码", "新手引导" };
+        private readonly List<Button> _chips = new List<Button>();
+        private readonly List<RectTransform> _pages = new List<RectTransform>();
+        private readonly List<GameObject> _shopButtons = new List<GameObject>(), _shopNotes = new List<GameObject>();
 
-        private readonly Text _leftTitle;
-        private readonly Text _leftTag;
-        private readonly Text _leftSummary;
-        private readonly Text _primaryBtnLabel;
-        private readonly Button _primaryBtn;
-        private readonly RectTransform _rightBody;
+        private readonly List<(int place, Image card, GameObject check)> _ruleCards = new List<(int, Image, GameObject)>(), _mapCards = new List<(int, Image, GameObject)>();
+        private readonly Text _codeText, _startText;
+        private readonly InputField _codeInput;
+        private int _ai, _rule, _map;
+        private bool _advisor = true; // _ai and _advisor are in the codes, but no round knows them yet
 
-        // Non-blocking 45s floating onboarding bubble (stays visible outside modal when triggered)
-        private GameObject _onboardingBannerGo;
-        private Text _onboardingBannerText;
-        private int _onboardingStepIdx;
-
-        // Workshop state
-        private int _tabIndex;
         private bool _inRoom;
-        private Action _onOpenShopPass;
-        private int _aiIdx;
-        private int _paceIdx;
-        private int _mapIdx;
-        private bool _freeLlmOn = true;
-        private string _statusNotice = string.Empty;
+        private Action _pickHero, _openShop;
+
+        private RectTransform _hintCard;
+        private Image _hintIcon;
+        private Text _hintTitle, _hintText, _nextText;
+        private int _hint;
 
         private ActivityWorkshopModalView(UiContext ctx)
         {
             _ctx = ctx;
-            var art = ctx.Art;
-            _spTabSel = art.GetUiIconSprite("ui/v6/gallery_tab_selected");
-            _spTabNorm = art.GetUiIconSprite("ui/v6/gallery_tab_normal");
-            _spCardNorm = art.GetUiIconSprite("ui/v6/gallery_card_normal");
-            _spCardSel = art.GetUiIconSprite("ui/v6/gallery_card_selected");
-            _spBtnConfirm = art.GetUiIconSprite("ui/v6/gallery_btn_confirm");
+            if (!TryDecodeShareCode(PlayerPrefs.GetString(PrefWorkshopCodeKey, string.Empty), out _ai, out _rule, out _map, out _advisor)) _advisor = true;
 
-            string savedCode = PlayerPrefs.GetString(PrefWorkshopCodeKey, string.Empty);
-            if (!TryDecodeShareCode(savedCode, out _aiIdx, out _paceIdx, out _mapIdx, out _freeLlmOn))
+            _root = UiFactory.CreateModal(UiFactory.RootCanvas.transform, "Activity", "庆典活动", 1120f, 600f, out RectTransform body, big: true);
+            UiFactory.Stretch(body, 34f, 30f, 34f, 62f);
+            UiFactory.AddVLayout(body.gameObject, 12f, 0, 0);
+            var strip = UiFactory.CreateRow(body, "Pages", 46f, 12f, TextAnchor.MiddleCenter);
+            var field = UiFactory.CreateEmpty(body, "Field");
+            UiFactory.SetLayout(field.gameObject, flexW: 1f, flexH: 1f);
+            for (int i = 0; i < _pageNames.Length; i++)
             {
-                _aiIdx = 0; _paceIdx = 0; _mapIdx = 0; _freeLlmOn = true;
+                int page = i;
+                _chips.Add(UiFactory.CreateChip(strip, _pageNames[i], () => ShowPage(page), 170f, 46f, 21));
+                var layer = UiFactory.CreateEmpty(field, _pageNames[i]);
+                UiFactory.Stretch(layer);
+                _pages.Add(layer);
             }
 
-            _canvasGo = new GameObject("ActivityWorkshopModalCanvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
-            var canvas = _canvasGo.GetComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = 62;
+            // What is going on
+            UiFactory.AddHLayout(_pages[0].gameObject, 14f, 0, 0).childForceExpandHeight = true;
+            var card = AddNews("英雄随便换", "经典英雄和名著英雄都能用，\n名著英雄只换样子，不加能力", _ctx.Art.GetLoginBgSprite(), out RectTransform picture);
+            AddFigure(picture, _ctx.Art.GetMythFigureSprite("guanyu"), -84f);
+            AddFigure(picture, _ctx.Art.GetRoleFigureSprite(2), 84f);
+            AddFigure(picture, _ctx.Art.GetMythFigureSprite("wukong"), 0f);
+            AddNewsButton(card, "去挑英雄", () => _pickHero?.Invoke());
+            card = AddNews("游历手记", "打一局就有分，攒够了就升级，\n奖励不会过期", _ctx.Art.GetLobbyBgSprite(), out picture);
+            UiFactory.Place(UiFactory.CreatePicture(picture, "Pass", UiFactory.Icon("pass")), 0.5f, 0.5f, 0f, 0f, 150f, 150f);
+            AddShopButton(card);
+            card = AddNews("房间主题", "房主换上主题以后，\n全房间的人都看得到", _ctx.Art.GetCosmeticSprite("background", 2435), out picture);
+            AddFigure(picture, _ctx.Art.GetRoleFigureSprite(4), -84f);
+            AddFigure(picture, _ctx.Art.GetRoleFigureSprite(10), 84f);
+            AddFigure(picture, _ctx.Art.GetRoleFigureSprite(3), 0f);
+            AddShopButton(card);
 
-            var scaler = _canvasGo.GetComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1920f, 1080f);
-            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            scaler.matchWidthOrHeight = 1f;
-
-            var dimGo = new GameObject("DimBackdrop", typeof(RectTransform), typeof(Image), typeof(Button));
-            dimGo.transform.SetParent(_canvasGo.transform, false);
-            UiFactory.Stretch(dimGo.GetComponent<RectTransform>());
-            dimGo.GetComponent<Image>().color = new Color(0.03f, 0.07f, 0.07f, 0.85f);
-            dimGo.GetComponent<Button>().onClick.AddListener(Close);
-
-            var safeWrap = UiFactory.CreateEmpty(_canvasGo.transform, "SafeWrap");
-            UiFactory.Stretch(safeWrap);
-            safeWrap.gameObject.AddComponent<SafeAreaFitter>();
-
-            var shellGo = new GameObject("ActivityShell", typeof(RectTransform), typeof(Image));
-            shellGo.transform.SetParent(safeWrap, false);
-            var shellRt = shellGo.GetComponent<RectTransform>();
-            shellRt.anchorMin = shellRt.anchorMax = shellRt.pivot = new Vector2(0.5f, 0.5f);
-            shellRt.sizeDelta = new Vector2(1680f, 944f);
-            shellRt.localScale = Vector3.one;
-            var shellImg = shellGo.GetComponent<Image>();
-            shellImg.sprite = art.GetUiIconSprite("ui/v6/gallery_shell_empty");
-            shellImg.color = shellImg.sprite != null ? Color.white : UiFactory.BgSlateCard;
-
-            // Header title plaque overlay covering "英雄全图鉴·45位角色" cleanly with matching emerald-jade & gold plaque
-            var headerMask = new GameObject("HeaderTitlePlaque", typeof(RectTransform), typeof(Image));
-            headerMask.transform.SetParent(shellRt, false);
-            PlaceTopLeft(headerMask.GetComponent<RectTransform>(), 555f, 92f, 570f, 68f);
-            var hmImg = headerMask.GetComponent<Image>();
-            hmImg.sprite = _spTabSel;
-            hmImg.color = hmImg.sprite != null ? Color.white : new Color(0.04f, 0.34f, 0.24f, 1f);
-            var headerTxt = UiFactory.CreateText(headerMask.transform, "庆典活动 · 创意工坊与分包", 32, new Color(1.00f, 0.94f, 0.72f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            headerTxt.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(headerTxt.gameObject, new Color(0f, 0f, 0f, 0.75f));
-            UiFactory.Stretch(headerTxt.rectTransform, 14f, 2f, 14f, 2f);
-
-            // Close button [1506, 95, 78, 78]
-            var closeGo = new GameObject("CloseBtn", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            closeGo.transform.SetParent(shellRt, false);
-            PlaceTopLeft(closeGo.GetComponent<RectTransform>(), 1506f, 95f, 78f, 78f);
-            closeGo.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.01f);
-            closeGo.GetComponent<Button>().onClick.AddListener(Close);
-
-            // 4 Main Tabs across the top tab strip (x = 148, 496, 844, 1192; width = 328)
-            for (int i = 0; i < 4; i++)
+            // Challenge codes
+            UiFactory.AddHLayout(_pages[1].gameObject, 14f, 0, 0).childForceExpandHeight = true;
+            var choices = UiFactory.CreateEmpty(_pages[1], "Choices");
+            UiFactory.SetLayout(choices.gameObject, flexW: 1f);
+            UiFactory.AddVLayout(choices.gameObject, 6f, 0, 0);
+            var row = AddChoiceRow(choices, "先选玩法");
+            foreach (int place in new[] { 0, 2, 3 })
+                _ruleCards.Add(AddChoice(row, place, _ctx.Art.GetMapFamilySprite(Rules[place].cover), Rules[place].name, () => { _rule = place; RefreshCode(); }));
+            row = AddChoiceRow(choices, "再选地图");
+            for (int i = 0; i < Maps.Length; i++)
             {
-                int idx = i;
-                var tabGo = new GameObject($"ActTab_{i}", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-                tabGo.transform.SetParent(shellRt, false);
-                PlaceTopLeft(tabGo.GetComponent<RectTransform>(), 148f + i * 348f, 185f, 326f, 63f);
-                var tImg = tabGo.GetComponent<Image>();
-                tImg.sprite = _spTabNorm;
-                _tabImages[i] = tImg;
-                tabGo.GetComponent<Button>().onClick.AddListener(() => SelectTab(idx));
-
-                var tLbl = UiFactory.CreateText(tabGo.transform, TabLabels[i], 24, UiFactory.TextInk, TextAnchor.MiddleCenter, FontStyle.Bold);
-                tLbl.font = UiFactory.TitleFont;
-                UiFactory.Stretch(tLbl.rectTransform, 10f, 2f, 10f, 2f);
-                _tabTexts[i] = tLbl;
+                int place = i;
+                _mapCards.Add(AddChoice(row, place, _ctx.Art.GetMapThumbSprite(Maps[i], big: true), UiFactory.MapName(_ctx.Catalogs, Maps[i]), () => { _map = place; RefreshCode(); }));
             }
+            var side = UiFactory.CreateSkinned(_pages[1], "Code", "card", UiFactory.BgSlateLight);
+            UiFactory.SetLayout(side.gameObject, prefW: 346f, minW: 270f);
+            UiFactory.AddVLayout(side.gameObject, 9f, 18, 16, TextAnchor.UpperCenter);
+            UiFactory.SetLayout(UiFactory.CreateLabel(side, "这局的挑战码", 19, UiFactory.TextSubtle, TextAnchor.MiddleCenter).gameObject, prefH: 28f);
+            _codeText = UiFactory.CreateLabel(side, string.Empty, 46, UiFactory.AccentVermilion, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(_codeText.gameObject, prefH: 56f);
+            UiFactory.CreateButton(side, "复制挑战码", () =>
+            {
+                GUIUtility.systemCopyBuffer = _codeText.text;
+                _ctx.App.ShowNotice("挑战码复制好了，发给朋友吧");
+            }, UiFactory.AccentMuted, fontSize: 20, height: 46f);
+            UiFactory.SetLayout(UiFactory.CreateLabel(side, "用朋友的挑战码", 19, UiFactory.TextSubtle, TextAnchor.LowerCenter).gameObject, prefH: 40f);
+            row = UiFactory.CreateRow(side, "Friend", 46f, 8f);
+            _codeInput = UiFactory.CreateInputField(row, "6 位挑战码", height: 46f);
+            _codeInput.characterLimit = 6;
+            UiFactory.CreateButton(row, "使用", UseCode, fontSize: 19, width: 96f, height: 46f);
+            UiFactory.SetLayout(UiFactory.CreateEmpty(side, "Space").gameObject, flexH: 1f);
+            var start = UiFactory.CreateCta(side, string.Empty, Start, 27);
+            UiFactory.SetLayout(start.gameObject, prefH: 64f);
+            _startText = start.GetComponentInChildren<Text>();
 
-            // Left Summary Column [156, 276, 474, 585]
-            _leftTitle = UiFactory.CreateText(shellRt, "", 30, new Color(0.05f, 0.25f, 0.18f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _leftTitle.font = UiFactory.TitleFont;
-            PlaceTopLeft(_leftTitle.rectTransform, 158f, 278f, 470f, 46f);
+            // Hints for new players
+            UiFactory.AddVLayout(_pages[2].gameObject, 12f, 0, 0);
+            row = UiFactory.CreateRow(_pages[2], "Hints", 300f, 12f);
+            UiFactory.SetLayout(row.gameObject, flexH: 1f);
+            row.GetComponent<HorizontalLayoutGroup>().childForceExpandHeight = true;
+            foreach (var (icon, title, text) in Hints())
+            {
+                card = UiFactory.CreateSkinned(row, title, "card", UiFactory.BgSlateLight);
+                UiFactory.SetLayout(card.gameObject, prefW: 0f, flexW: 1f);
+                UiFactory.AddVLayout(card.gameObject, 8f, 16, 18, TextAnchor.UpperCenter);
+                UiFactory.SetLayout(UiFactory.CreatePicture(card, "Icon", UiFactory.Icon(icon)).gameObject, prefH: 124f);
+                UiFactory.SetLayout(UiFactory.CreateLabel(card, title, 23, UiFactory.AccentCeladon, TextAnchor.MiddleCenter).gameObject, prefH: 38f);
+                var lines = UiFactory.CreateText(card, text, UiFactory.IsNarrow ? 14 : 18, align: TextAnchor.UpperCenter);
+                lines.lineSpacing = 1.15f;
+                UiFactory.SetLayout(lines.gameObject, flexH: 1f);
+            }
+            row = UiFactory.CreateRow(_pages[2], "Start", 64f, 0f, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(UiFactory.CreateCta(row, "边玩边看", () =>
+            {
+                Close();
+                if (!_inRoom) StartRound(OfflinePracticeMode.Classic, 1, Maps[0]);
+                ShowHint(0);
+            }, 27).gameObject, prefW: 300f, prefH: 64f);
 
-            var tagGo = new GameObject("LeftTagPill", typeof(RectTransform), typeof(Image));
-            tagGo.transform.SetParent(shellRt, false);
-            PlaceTopLeft(tagGo.GetComponent<RectTransform>(), 224f, 330f, 340f, 39f);
-            var tagImg = tagGo.GetComponent<Image>();
-            tagImg.sprite = art.GetUiIconSprite("ui/v6/gallery_tag_pill");
-            tagImg.color = tagImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
-            _leftTag = UiFactory.CreateText(tagGo.transform, "", 18, UiFactory.TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.Stretch(_leftTag.rectTransform, 12f, 2f, 12f, 0f);
-
-            var sumCard = new GameObject("SummaryCard", typeof(RectTransform), typeof(Image));
-            sumCard.transform.SetParent(shellRt, false);
-            PlaceTopLeft(sumCard.GetComponent<RectTransform>(), 168f, 386f, 452f, 386f);
-            sumCard.GetComponent<Image>().color = new Color(0.98f, 0.95f, 0.87f, 0.92f);
-
-            _leftSummary = UiFactory.CreateText(sumCard.transform, "", 20, new Color(0.16f, 0.13f, 0.08f, 1f), TextAnchor.UpperLeft, FontStyle.Bold);
-            _leftSummary.lineSpacing = 1.25f;
-            UiFactory.Stretch(_leftSummary.rectTransform, 22f, 18f, 22f, 20f);
-
-            var primGo = new GameObject("PrimaryBtn", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            primGo.transform.SetParent(shellRt, false);
-            PlaceTopLeft(primGo.GetComponent<RectTransform>(), 213f, 796f, 362f, 69f);
-            var pImg = primGo.GetComponent<Image>();
-            pImg.sprite = _spBtnConfirm;
-            pImg.color = pImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
-            _primaryBtn = primGo.GetComponent<Button>();
-            _primaryBtnLabel = UiFactory.CreateText(primGo.transform, "", 25, new Color(0.99f, 0.93f, 0.72f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _primaryBtnLabel.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(_primaryBtnLabel.gameObject, new Color(0f, 0f, 0f, 0.78f));
-            UiFactory.Stretch(_primaryBtnLabel.rectTransform, 22f, 4f, 22f, 2f);
-
-            // Right Interactive Content Area [702, 286, 804, 524]
-            var rightGo = new GameObject("RightContent", typeof(RectTransform));
-            rightGo.transform.SetParent(shellRt, false);
-            _rightBody = rightGo.GetComponent<RectTransform>();
-            PlaceTopLeft(_rightBody, 702f, 286f, 804f, 524f);
-            UiFactory.AddVLayout(rightGo, 14f, 8, 8);
+            ShowPage(0);
         }
 
-        private static void PlaceTopLeft(RectTransform rt, float x, float y, float w, float h)
+        private static (string icon, string title, string text)[] Hints()
         {
-            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0f, 1f);
-            rt.anchoredPosition = new Vector2(x, -y);
-            rt.sizeDelta = new Vector2(w, h);
+            bool touch = Application.isMobilePlatform;
+            return new[]
+            {
+                ("speed", "走得顺", (touch ? "拖动左边的圆盘走动。" : "方向键或 WASD 走动。") + "\n快到路口就提前" + (touch ? "拐" : "按") + "，\n人会顺着拐进去。"),
+                ("bomb", "放糖泡", (touch ? "点右边的大按钮放糖泡，" : "按空格放糖泡，") + "\n3 秒后炸出水柱。\n几个挨着放，\n会一个引爆一个。"),
+                ("needle", "捡道具，救队友", "鞋子加速度，药水加威力，\n糖泡加数量。\n队友被困，碰一下就能救；\n自己被困，" + (touch ? "点金针脱身。" : "按 1 用金针。")),
+                ("crown", "挑英雄", "经典英雄起步能力不同，\n各有长处。\n名著英雄只换样子，\n挑个顺眼的就行。")
+            };
         }
 
-        private void Show(bool inRoom, Action onOpenShopPass)
+        // ---------------------------------------------------------------- parts of the pages
+
+        private RectTransform AddNews(string title, string note, Sprite sprite, out RectTransform picture)
+        {
+            var card = UiFactory.CreateSkinned(_pages[0], title, "card", UiFactory.BgSlateLight);
+            UiFactory.SetLayout(card.gameObject, prefW: 0f, flexW: 1f);
+            UiFactory.AddVLayout(card.gameObject, 8f, 14, 14, TextAnchor.UpperCenter);
+            picture = (RectTransform)UiFactory.CreateFramedPicture(card, "Picture", sprite).transform.parent;
+            UiFactory.SetLayout(picture.gameObject, flexH: 1f);
+            UiFactory.SetLayout(UiFactory.CreateLabel(card, title, 24, UiFactory.AccentCeladon, TextAnchor.MiddleCenter).gameObject, prefH: 36f);
+            UiFactory.SetLayout(UiFactory.CreateText(card, note, 17, align: TextAnchor.MiddleCenter).gameObject, prefH: 50f);
+            return card;
+        }
+
+        private static void AddFigure(RectTransform picture, Sprite sprite, float x) =>
+            UiFactory.Place(UiFactory.CreatePicture(picture, "Figure", sprite), 0.5f, 0f, x, 8f, 148f, 170f);
+
+        private static GameObject AddNewsButton(RectTransform card, string label, Action onClick)
+        {
+            var row = UiFactory.CreateRow(card, "Go", 48f, 0f, TextAnchor.MiddleCenter);
+            UiFactory.CreateButton(row, label, onClick, fontSize: 20, width: 190f, height: 48f);
+            return row.gameObject;
+        }
+
+        private void AddShopButton(RectTransform card)
+        {
+            _shopButtons.Add(AddNewsButton(card, "去商城看看", () =>
+            {
+                Close();
+                _openShop?.Invoke();
+            }));
+            var note = UiFactory.CreateLabel(card, "进大厅以后，在商城里看", 17, UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Normal);
+            UiFactory.SetLayout(note.gameObject, prefH: 48f);
+            _shopNotes.Add(note.gameObject);
+        }
+
+        private static RectTransform AddChoiceRow(Transform column, string heading)
+        {
+            UiFactory.SetLayout(UiFactory.CreateLabel(column, heading, 20, UiFactory.AccentCeladon).gameObject, prefH: 28f);
+            var row = UiFactory.CreateRow(column, heading, 150f, 10f);
+            UiFactory.SetLayout(row.gameObject, flexH: 1f);
+            row.GetComponent<HorizontalLayoutGroup>().childForceExpandHeight = true;
+            return row;
+        }
+
+        private static (int, Image, GameObject) AddChoice(Transform row, int place, Sprite sprite, string name, Action onClick)
+        {
+            var card = UiFactory.CreateSkinned(row, name, "card", UiFactory.BgSlateLight, blocksClicks: true);
+            UiFactory.SetLayout(card.gameObject, prefW: 0f, flexW: 1f);
+            UiFactory.MakeClickable(card, onClick);
+            UiFactory.Stretch((RectTransform)UiFactory.CreateFramedPicture(card, "Picture", sprite, trim: 0.03f).transform.parent, 9f, 40f, 9f, 9f);
+            UiFactory.Place(UiFactory.CreateLabel(card, name, 19, align: TextAnchor.MiddleCenter), 0.5f, 0f, 0f, 10f, 140f, 28f);
+            var check = UiFactory.CreatePicture(card, "Check", UiFactory.Skin("disc_check"));
+            UiFactory.Place(check, 1f, 1f, 4f, 4f, 34f, 34f);
+            return (place, card.GetComponent<Image>(), check.gameObject);
+        }
+
+        // ---------------------------------------------------------------- opening and choosing
+
+        private void Show(bool inRoom, Action pickHero, Action openShop)
         {
             _inRoom = inRoom;
-            _onOpenShopPass = onOpenShopPass;
-            _statusNotice = string.Empty;
-            _canvasGo.SetActive(true);
-            SelectTab(_tabIndex);
+            _pickHero = () => { Close(); pickHero(); };
+            _openShop = openShop;
+            foreach (var button in _shopButtons) button.SetActive(openShop != null);
+            foreach (var note in _shopNotes) note.SetActive(openShop == null);
+            RefreshCode();
+            _root.SetAsLastSibling();
+            _root.gameObject.SetActive(true);
         }
 
-        public void Close()
+        private void Close() => _root.gameObject.SetActive(false);
+
+        private void ShowPage(int page)
         {
-            if (_canvasGo != null) _canvasGo.SetActive(false);
-        }
-
-        private void SelectTab(int idx)
-        {
-            _tabIndex = Mathf.Clamp(idx, 0, 3);
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < _pages.Count; i++)
             {
-                bool active = i == _tabIndex;
-                if (_tabImages[i] != null && _spTabSel != null && _spTabNorm != null)
-                    _tabImages[i].sprite = active ? _spTabSel : _spTabNorm;
-                if (_tabTexts[i] != null)
-                    _tabTexts[i].color = active ? new Color(1.00f, 0.94f, 0.72f, 1f) : new Color(0.22f, 0.14f, 0.06f, 1f);
-            }
-
-            UiFactory.ClearChildren(_rightBody);
-            _primaryBtn.onClick.RemoveAllListeners();
-
-            switch (_tabIndex)
-            {
-                case 0: BuildCelebrationsTab(); break;
-                case 1: BuildShareWorkshopTab(); break;
-                case 2: BuildThemeAndCityGateTab(); break;
-                default: BuildOnboardingTab(); break;
+                UiFactory.SetChip(_chips[i], i == page);
+                _pages[i].gameObject.SetActive(i == page);
             }
         }
 
-        private void BuildCelebrationsTab()
+        private void RefreshCode()
         {
-            _leftTitle.text = "春日招财 · 良心庆典";
-            _leftTag.text = "零数值 · 不逼打卡 · 永不过期";
-            _leftSummary.text =
-                "• 体验红线：无体力限制、无每日打卡一条龙、零数值售卖（combat_bonus = 0）。\n\n" +
-                "• 房间社交共享：房主或队友切换庆典背景，全房间成员零门槛共享春日道场氛围。\n\n" +
-                "• 45 英雄同台：20 位经典角色 + 25 位三国/水浒/西游/山海/封神纯外观角色随时切换！" +
-                (string.IsNullOrEmpty(_statusNotice) ? string.Empty : $"\n\n<color=#0E6B45>{_statusNotice}</color>");
-
-            _primaryBtnLabel.text = "打开 45 英雄全图鉴";
-            _primaryBtn.onClick.AddListener(() =>
-            {
-                Close();
-                HeroGalleryModalView.Open(_ctx, 1, (rid, slug) =>
-                {
-                    _ctx.Art.LocalHeroSkinSlug = slug;
-                    if (_inRoom) _ctx.App.RequestChangeRole(rid);
-                });
-            });
-
-            AddActionCard("【房间同乐】春日招财主题背景全队共享",
-                _inRoom ? "当前在房间内：点击立即为全房队友切换庆典聊天与席位主题背景（0战力加成）" : "进入任意联机房间后，一人切换主题背景即可全房共享春日招财视觉排面",
-                _inRoom ? "切换房间主题" : "查看说明",
-                () =>
-                {
-                    if (_inRoom)
-                    {
-                        _ctx.App.RequestCycleChatBackground();
-                        _statusNotice = "✓ 已向房间广播切换春日庆典主题背景！";
-                    }
-                    else
-                    {
-                        _statusNotice = "提示：登录进入任意联机房间后即可一键全队共享房间背景。";
-                    }
-                    SelectTab(0);
-                });
-
-            AddActionCard("【45英雄巡礼】经典 20 角色 + 五大名著 25 纯外观",
-                "毛毛、阿莎、孙悟空、关羽、九尾狐、杨戬等 45 位高清角色零数值公平出战",
-                "立即换英雄",
-                () =>
-                {
-                    Close();
-                    HeroGalleryModalView.Open(_ctx, 1, (rid, slug) =>
-                    {
-                        _ctx.Art.LocalHeroSkinSlug = slug;
-                        if (_inRoom) _ctx.App.RequestChangeRole(rid);
-                    });
-                });
-
-            AddActionCard("【永不过期】春日游历手记 & 1局免费试穿",
-                "绝不赛季清零逼肝！胜 3 分、平负 2 分自然累积；商城支持 1 局免费试穿与 8.5 折补齐包",
-                _onOpenShopPass != null ? "前往游历手记" : "了解规则",
-                () =>
-                {
-                    if (_onOpenShopPass != null)
-                    {
-                        Close();
-                        _onOpenShopPass.Invoke();
-                    }
-                    else
-                    {
-                        _statusNotice = "提示：登录进入「灵葫堂 → 商城 → 通行证」即可查看永不过期游历手记。";
-                        SelectTab(0);
-                    }
-                });
-        }
-
-        private void BuildShareWorkshopTab()
-        {
-            string code = EncodeShareCode(_aiIdx, _paceIdx, _mapIdx, _freeLlmOn);
+            string code = EncodeShareCode(_ai, _rule, _map, _advisor);
             PlayerPrefs.SetString(PrefWorkshopCodeKey, code);
             PlayerPrefs.Save();
-
-            _leftTitle.text = $"挑战分享码：{code}";
-            _leftTag.text = "双脑拟人 PVE · 6位码一键开黑";
-            _leftSummary.text =
-                $"• 拟人快脑性格：{AiPersonalities[_aiIdx]}\n" +
-                $"• 节奏与规则：{PacePresets[_paceIdx]}\n" +
-                $"• 挑战地图：{WorkshopMaps[_mapIdx].label}\n" +
-                $"• 异步免费大模型军师：{(_freeLlmOn ? "开启 (auto:free 防过时拦截)" : "仅本地 Utility 快脑")}\n\n" +
-                "复制 6 位码发给好友或房间聊天，即可一键复刻同款趣味挑战（零数值公平）！" +
-                (string.IsNullOrEmpty(_statusNotice) ? string.Empty : $"\n\n<color=#0E6B45>{_statusNotice}</color>");
-
-            _primaryBtnLabel.text = _inRoom ? "发送6位码到房间聊天" : "复制6位码并单人开战";
-            _primaryBtn.onClick.AddListener(() =>
-            {
-                GUIUtility.systemCopyBuffer = code;
-                var mapSpec = WorkshopMaps[_mapIdx];
-                if (!IsCityPackReady(mapSpec.cityId))
-                {
-                    _statusNotice = $"请先在「三风格分包」页按需加载【{mapSpec.label}】分城资源包！";
-                    SelectTab(2);
-                    return;
-                }
-                if (_inRoom)
-                {
-                    _ctx.App.RequestSendRoomChat($"【6位码挑战工坊】邀请同图挑战：{code}（{mapSpec.label} · {PacePresets[_paceIdx]}）");
-                    _statusNotice = $"✓ 已复制 {code} 并发送到房间聊天！";
-                    SelectTab(1);
-                }
-                else
-                {
-                    Close();
-                    OfflinePracticeMode mode = _paceIdx == 2 ? OfflinePracticeMode.BunCapture
-                        : (_paceIdx == 3 ? OfflinePracticeMode.BoxPush : OfflinePracticeMode.Classic);
-                    SoloReplayMemory.Remember(1, 3, mode, mapSpec.mapId);
-                    _ctx.App.StartOfflineSoloMatch(1, 3, mode, mapSpec.mapId);
-                }
-            });
-
-            AddActionCard("① 拟人快脑 AI 性格倾向", AiPersonalities[_aiIdx], "切换性格", () =>
-            {
-                _aiIdx = (_aiIdx + 1) % AiPersonalities.Length;
-                _statusNotice = string.Empty;
-                SelectTab(1);
-            });
-
-            AddActionCard("② 对局节奏与趣味规则预设", PacePresets[_paceIdx], "切换规则", () =>
-            {
-                _paceIdx = (_paceIdx + 1) % PacePresets.Length;
-                _statusNotice = string.Empty;
-                SelectTab(1);
-            });
-
-            AddActionCard("③ 挑战地图与异步免费大模型军师",
-                $"{WorkshopMaps[_mapIdx].label}  |  免费大模型军师: {(_freeLlmOn ? "auto:free 开启" : "关闭")}",
-                "切地图/军师",
-                () =>
-                {
-                    _mapIdx = (_mapIdx + 1) % WorkshopMaps.Length;
-                    if (_mapIdx == 0) _freeLlmOn = !_freeLlmOn;
-                    _statusNotice = string.Empty;
-                    SelectTab(1);
-                });
-
-            // 6-digit code import row
-            var importRow = UiFactory.CreatePanel(_rightBody, "ImportCodeRow", new Color(0.98f, 0.94f, 0.85f, 0.98f), UiFactory.BorderGold);
-            UiFactory.SetLayout(importRow.gameObject, prefH: 76f);
-            UiFactory.AddHLayout(importRow.gameObject, 12f, 18, 12, TextAnchor.MiddleLeft);
-            var codeInput = UiFactory.CreateInputField(importRow, "输入好友/主播 6 位分享码（如 QH7W3K）...", code, width: 420f, height: 48f);
-            UiFactory.CreateButton(importRow, "复制分享码", () =>
-            {
-                GUIUtility.systemCopyBuffer = code;
-                _statusNotice = $"✓ 已复制 6 位分享码 {code} 到剪贴板！";
-                SelectTab(1);
-            }, UiFactory.AccentMuted, UiFactory.TextInk, fontSize: 18, width: 150f, height: 48f);
-            UiFactory.CreateButton(importRow, "解析导入", () =>
-            {
-                if (TryDecodeShareCode(codeInput.text, out int ai, out int pace, out int map, out bool llm))
-                {
-                    _aiIdx = ai; _paceIdx = pace; _mapIdx = map; _freeLlmOn = llm;
-                    _statusNotice = $"✓ 成功导入 6 位码模板：{EncodeShareCode(_aiIdx, _paceIdx, _mapIdx, _freeLlmOn)}";
-                }
-                else
-                {
-                    _statusNotice = "分享码格式或校验位无效，请输入有效的 6 位挑战码。";
-                }
-                SelectTab(1);
-            }, UiFactory.AccentCeladon, UiFactory.TextOnDark, fontSize: 18, width: 150f, height: 48f);
+            _codeText.text = code;
+            _startText.text = _inRoom ? "发到房间" : "开始挑战";
+            Mark(_ruleCards, _rule == 1 ? 0 : _rule);
+            Mark(_mapCards, _map);
         }
 
-        private void BuildThemeAndCityGateTab()
+        private static void Mark(List<(int place, Image card, GameObject check)> cards, int picked)
         {
-            string activeTheme = PlayerPrefs.GetString(PrefThemeKey, "dao_q");
-            string themeLabel = activeTheme == "native" ? "经典糖果原生高清风" : (activeTheme == "coc_cartoon" ? "欧美明亮卡通奇幻风" : "道家 Q 版国风 (默认首包)");
-
-            _leftTitle.text = "一端三风格 & 分城按需包";
-            _leftTag.text = "首包 ≤ 4MB · 主城优先秒进";
-            _leftSummary.text =
-                $"• 当前激活风格：{themeLabel}\n" +
-                "• 布局与图集：横屏 1920×1080 独立锚点已激活（竖屏 1080×1920 独立版式配置就绪）+ SpriteAtlas V2 合批规范。\n\n" +
-                "• 分城按需门禁（ICityPackageGate）：首次进游仅加载主城包，未开启分城进入前按需校验加载，零全量等待、缺键自动回退默认风格零白块！" +
-                (string.IsNullOrEmpty(_statusNotice) ? string.Empty : $"\n\n<color=#0E6B45>{_statusNotice}</color>");
-
-            _primaryBtnLabel.text = "切换美术风格 (热切)";
-            _primaryBtn.onClick.AddListener(() =>
+            foreach (var (place, card, check) in cards)
             {
-                string next = activeTheme == "dao_q" ? "native" : (activeTheme == "native" ? "coc_cartoon" : "dao_q");
-                PlayerPrefs.SetString(PrefThemeKey, next);
-                PlayerPrefs.Save();
-                _statusNotice = next == "coc_cartoon"
-                    ? "已标记切换至 coc_cartoon（远端风格包待拉取，当前自动无感回退默认首包资源，零白块）"
-                    : $"✓ 已热切换至风格配置：{next}（角色脚底根点 Pivot=0.09375 三端严格对齐）";
-                SelectTab(2);
-            });
-
-            for (int i = 0; i < CityPacks.Length; i++)
-            {
-                var cp = CityPacks[i];
-                bool ready = IsCityPackReady(cp.id);
-                string cid = cp.id;
-                string cname = cp.title;
-                AddActionCard(
-                    cname,
-                    ready ? $"状态：已就绪可秒进 ✓  |  {cp.sizeText}" : $"状态：未下载（点击按需拉取校验后解锁秒进） |  {cp.sizeText}",
-                    ready ? "已缓存 ✓" : "按需下载",
-                    () =>
-                    {
-                        if (!ready)
-                        {
-                            PlayerPrefs.SetInt("qqt_city_ready_" + cid, 1);
-                            PlayerPrefs.Save();
-                            _statusNotice = $"✓ 分城包【{cname}】SHA-256 校验通过并已缓存，现可直接秒进！";
-                            SelectTab(2);
-                        }
-                    });
+                UiFactory.SetCard(card, place == picked);
+                check.SetActive(place == picked);
             }
         }
 
-        private void BuildOnboardingTab()
+        private void UseCode()
         {
-            bool done = PlayerPrefs.GetInt(PrefOnboardingDoneKey, 0) == 1;
-            _leftTitle.text = "45秒零说教互动引导";
-            _leftTag.text = "非阻断气泡 · 老玩家随时跳过";
-            _leftSummary.text =
-                "• 严禁传统手游灰屏锁死与 10 页说教弹窗！\n\n" +
-                "• 采用顶部非阻断轻气泡引导，45 秒实操掌握：顺滑入弯 → 糖果水泡连爆 → 道具拾取与贴身救援 → 45 英雄零数值开黑。\n\n" +
-                $"• 当前档案状态：{(done ? "已完成/已跳过（永不重复打扰）" : "首次引导待体验")}";
-
-            _primaryBtnLabel.text = "开启非阻断气泡引导";
-            _primaryBtn.onClick.AddListener(() =>
+            if (TryDecodeShareCode(_codeInput.text, out int ai, out int rule, out int map, out bool advisor))
             {
-                PlayerPrefs.SetInt(PrefOnboardingDoneKey, 0);
-                PlayerPrefs.Save();
-                Close();
-                ShowFloatingOnboardingBubble(0);
-            });
-
-            for (int i = 0; i < OnboardingSteps.Length; i++)
-            {
-                int step = i;
-                AddActionCard($"第 {i + 1} 步核心体验提示", OnboardingSteps[i], "实机演示此步", () =>
-                {
-                    Close();
-                    ShowFloatingOnboardingBubble(step);
-                });
+                (_ai, _rule, _map, _advisor) = (ai, rule, map, advisor);
+                _codeInput.text = string.Empty;
+                RefreshCode();
             }
+            else _ctx.App.ShowNotice("这个挑战码不对，再看看有没有输错");
         }
 
-        private void AddActionCard(string title, string desc, string btnText, Action onClick)
+        private void Start()
         {
-            var row = new GameObject("ActionRow", typeof(RectTransform), typeof(Image));
-            row.transform.SetParent(_rightBody, false);
-            UiFactory.SetLayout(row, prefH: 106f);
-            var rImg = row.GetComponent<Image>();
-            rImg.color = new Color(0.99f, 0.96f, 0.89f, 0.97f);
-            var outline = row.AddComponent<Outline>();
-            outline.effectColor = new Color(0.78f, 0.62f, 0.30f, 0.70f);
-            outline.effectDistance = new Vector2(1.5f, -1.5f);
-
-            UiFactory.AddHLayout(row, 14f, 20, 12, TextAnchor.MiddleLeft);
-
-            var textCol = UiFactory.CreateEmpty(row.transform, "Texts");
-            UiFactory.SetLayout(textCol.gameObject, flexW: 1f, prefH: 82f);
-            UiFactory.AddVLayout(textCol.gameObject, 4f, 0, 0);
-
-            var tLbl = UiFactory.CreateText(textCol, title, 21, new Color(0.07f, 0.25f, 0.18f, 1f), TextAnchor.MiddleLeft, FontStyle.Bold);
-            tLbl.font = UiFactory.TitleFont;
-            UiFactory.SetLayout(tLbl.gameObject, prefH: 30f);
-
-            var dLbl = UiFactory.CreateText(textCol, desc, 16, new Color(0.28f, 0.22f, 0.14f, 1f), TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.SetLayout(dLbl.gameObject, prefH: 44f);
-
-            UiFactory.CreateButton(row.transform, btnText, onClick, UiFactory.AccentCeladon, UiFactory.TextOnDark, fontSize: 18, width: 164f, height: 52f);
-        }
-
-        private void ShowFloatingOnboardingBubble(int stepIdx)
-        {
-            _onboardingStepIdx = Mathf.Clamp(stepIdx, 0, OnboardingSteps.Length - 1);
-            if (_onboardingBannerGo == null)
+            Close();
+            if (_inRoom)
             {
-                _onboardingBannerGo = new GameObject("NonBlockingOnboardingCanvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
-                var c = _onboardingBannerGo.GetComponent<Canvas>();
-                c.renderMode = RenderMode.ScreenSpaceOverlay;
-                c.sortingOrder = 55;
-                var sc = _onboardingBannerGo.GetComponent<CanvasScaler>();
-                sc.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-                sc.referenceResolution = new Vector2(1920f, 1080f);
-                sc.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-                sc.matchWidthOrHeight = 1f;
-
-                var bar = UiFactory.CreatePanel(_onboardingBannerGo.transform, "BubbleBar", new Color(0.04f, 0.24f, 0.18f, 0.94f), UiFactory.BorderGold);
-                bar.anchorMin = bar.anchorMax = bar.pivot = new Vector2(0.5f, 1f);
-                bar.anchoredPosition = new Vector2(0f, -82f);
-                bar.sizeDelta = new Vector2(1160f, 76f);
-                UiFactory.AddHLayout(bar.gameObject, 14f, 22, 10, TextAnchor.MiddleCenter);
-
-                _onboardingBannerText = UiFactory.CreateText(bar, "", 20, new Color(1.00f, 0.95f, 0.78f, 1f), TextAnchor.MiddleLeft, FontStyle.Bold);
-                UiFactory.SetLayout(_onboardingBannerText.gameObject, flexW: 1f, prefH: 54f);
-
-                UiFactory.CreateButton(bar, "下一步 ▸", () =>
-                {
-                    if (_onboardingStepIdx + 1 < OnboardingSteps.Length)
-                    {
-                        ShowFloatingOnboardingBubble(_onboardingStepIdx + 1);
-                    }
-                    else
-                    {
-                        FinishOnboarding();
-                    }
-                }, UiFactory.AccentCeladon, UiFactory.TextOnDark, fontSize: 18, width: 132f, height: 48f);
-
-                UiFactory.CreateButton(bar, "老玩家跳过引导", FinishOnboarding, UiFactory.AccentMuted, UiFactory.TextInk, fontSize: 17, width: 168f, height: 48f);
+                _ctx.App.RequestSendRoomChat($"来试试我的挑战码 {_codeText.text}：{UiFactory.MapName(_ctx.Catalogs, Maps[_map])}，{Rules[_rule].name}");
+                return;
             }
-
-            _onboardingBannerGo.SetActive(true);
-            _onboardingBannerText.text = OnboardingSteps[_onboardingStepIdx];
+            StartRound(Rules[_rule].mode, 3, Maps[_map]);
         }
 
-        private void FinishOnboarding()
+        private void StartRound(OfflinePracticeMode mode, int rivals, ushort map)
         {
-            PlayerPrefs.SetInt(PrefOnboardingDoneKey, 1);
-            PlayerPrefs.Save();
-            if (_onboardingBannerGo != null) _onboardingBannerGo.SetActive(false);
+            byte role = (byte)PlayerPrefs.GetInt("qqt_role", 1);
+            SoloReplayMemory.Remember(role, rivals, mode, map);
+            _ctx.App.StartOfflineSoloMatch(role, rivals, mode, map);
         }
 
-        public static bool IsCityPackReady(string cityId)
+        // ---------------------------------------------------------------- hints while playing
+
+        /// <summary>One hint beside the board. It stays while the player goes on, and only its two buttons take taps.</summary>
+        private void ShowHint(int hint)
         {
-            if (string.IsNullOrEmpty(cityId) || cityId == "city_main") return true;
-            return PlayerPrefs.GetInt("qqt_city_ready_" + cityId, 0) == 1;
+            var hints = Hints();
+            if (_hintCard == null)
+            {
+                _hintCard = UiFactory.CreateSkinned(UiFactory.RootCanvas.transform, "Hint", "card", UiFactory.BgSlateLight);
+                UiFactory.Place(_hintCard, 0f, 1f, 12f, -66f, 284f, 234f);
+                UiFactory.AddVLayout(_hintCard.gameObject, 6f, 18, 16);
+                var head = UiFactory.CreateRow(_hintCard, "Head", 44f, 8f);
+                _hintIcon = UiFactory.CreatePicture(head, "Icon", null, 44f, 44f);
+                _hintTitle = UiFactory.CreateLabel(head, string.Empty, 21, UiFactory.AccentCeladon);
+                UiFactory.SetLayout(_hintTitle.gameObject, prefH: 44f, flexW: 1f);
+                _hintText = UiFactory.CreateText(_hintCard, string.Empty, 18);
+                UiFactory.SetLayout(_hintText.gameObject, flexH: 1f);
+                var foot = UiFactory.CreateRow(_hintCard, "Foot", 44f, 8f);
+                var next = UiFactory.CreateButton(foot, string.Empty, () => ShowHint(_hint + 1), fontSize: 18, width: 118f, height: 44f);
+                _nextText = next.GetComponentInChildren<Text>();
+                UiFactory.CreateButton(foot, "跳过引导", () => ShowHint(hints.Length), UiFactory.AccentMuted, fontSize: 18, width: 122f, height: 44f);
+            }
+            _hint = hint;
+            _hintCard.gameObject.SetActive(hint < hints.Length);
+            _hintCard.SetAsLastSibling();
+            if (hint >= hints.Length) return;
+            UiFactory.SetPicture(_hintIcon, UiFactory.Icon(hints[hint].icon));
+            _hintTitle.text = hints[hint].title;
+            _hintText.text = hints[hint].text;
+            _nextText.text = hint + 1 < hints.Length ? "下一条" : "学会了";
         }
 
         public static string EncodeShareCode(int ai, int pace, int map, bool freeLlm)

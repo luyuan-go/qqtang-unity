@@ -32,8 +32,8 @@ namespace Qqtang.Core.Network
         private readonly ConcurrentQueue<byte[]> _incomingRoundDatagrams = new ConcurrentQueue<byte[]>();
         private readonly ConcurrentQueue<string> _diagnostics = new ConcurrentQueue<string>();
 
-        private readonly ConcurrentDictionary<ushort, TaskCompletionSource<DecodedLocalPacket>> _pendingResponses =
-            new ConcurrentDictionary<ushort, TaskCompletionSource<DecodedLocalPacket>>();
+        private readonly ConcurrentDictionary<uint, TaskCompletionSource<DecodedLocalPacket>> _pendingResponses =
+            new ConcurrentDictionary<uint, TaskCompletionSource<DecodedLocalPacket>>();
 
         public uint Uin { get; private set; }
         public ushort PlayerId { get; private set; }
@@ -76,7 +76,7 @@ namespace Qqtang.Core.Network
             byte[] challengeFrame = await ReadRawFrameAsync(_stream, _cts.Token).ConfigureAwait(false);
             AccountAuthMessage challenge = AccountAuthCodec.Unmarshal(challengeFrame);
             if (challenge.Type == AccountAuthMessageType.Result && !challenge.Accepted)
-                throw new InvalidOperationException($"Account auth rejected: {challenge.Reason}");
+                throw new InvalidOperationException(challenge.Reason); // the server says it in words for players
             if (challenge.Type != AccountAuthMessageType.Challenge)
                 throw new InvalidOperationException($"Expected QQTAUTH1 Challenge, got {challenge.Type}.");
 
@@ -85,7 +85,7 @@ namespace Qqtang.Core.Network
             byte[] resultFrame = await ReadRawFrameAsync(_stream, _cts.Token).ConfigureAwait(false);
             AccountAuthMessage authResult = AccountAuthCodec.Unmarshal(resultFrame);
             if (authResult.Type != AccountAuthMessageType.Result || !authResult.Accepted)
-                throw new InvalidOperationException($"Account login failed: {authResult.Reason}");
+                throw new InvalidOperationException(authResult.Reason);
 
             Nickname = string.IsNullOrEmpty(authResult.Nickname) ? $"P{uin}" : authResult.Nickname;
             Gender = authResult.Gender;
@@ -95,7 +95,16 @@ namespace Qqtang.Core.Network
 
             // Step 2: Game Login (0x0064) on the same TCP connection
             byte[] loginPayload = GameRequestBuilder.BuildLoginPayload(uin, Nickname, authResult.Gender, sectionId, roleId, NextClientTime());
-            DecodedLocalPacket loginReply = await SendRequestAsync(GameCommands.Login, 2, sectionId, loginPayload, _cts.Token).ConfigureAwait(false);
+            DecodedLocalPacket loginReply;
+            try
+            {
+                loginReply = await SendRequestAsync(GameCommands.Login, 2, sectionId, loginPayload, _cts.Token).ConfigureAwait(false);
+            }
+            catch (EndOfStreamException)
+            {
+                // The password was right. The server hangs up on an account that is playing already, and on heroes 13-16 without their flag.
+                throw new InvalidOperationException(roleId >= 13 && roleId <= 16 ? "这位英雄现在不能出战，换一位再登录" : "这个账号正在别处游戏，先从那边退出再登录");
+            }
             LoginInfo = LoginResponseData.Parse(loginReply.Payload);
             if (LoginInfo.ResultId != 0)
                 throw new InvalidOperationException($"Game login rejected: result={LoginInfo.ResultId} reason={LoginInfo.Reason}");
@@ -212,7 +221,7 @@ namespace Qqtang.Core.Network
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new InvalidOperationException($"服务端拒绝了地图 #{mapId}（请检查积分、房间人数或道具场模式要求）");
+                throw new InvalidOperationException("这张地图现在用不了，请看看积分、人数和模式的要求");
             }
             var r = new BigEndianReader(reply.Payload);
             ushort res = r.ReadUInt16();
@@ -968,10 +977,12 @@ namespace Qqtang.Core.Network
         private async Task<DecodedLocalPacket> SendRequestAsync(ushort command, ushort route, ushort sectionId, byte[] payload, CancellationToken ct, int timeoutMs = 10000)
         {
             var tcs = new TaskCompletionSource<DecodedLocalPacket>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _pendingResponses[command] = tcs;
+            ushort routeSeq = Math.Max((ushort)1, (ushort)Interlocked.Increment(ref _routeSeq)); // 0 marks what the server sends unasked
+            uint key = PendingKey(command, routeSeq);
+            _pendingResponses[key] = tcs;
             try
             {
-                await SendOneWayAsync(command, route, sectionId, payload, ct).ConfigureAwait(false);
+                await SendOneWayAsync(command, route, sectionId, payload, ct, routeSeq).ConfigureAwait(false);
                 using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
@@ -983,14 +994,17 @@ namespace Qqtang.Core.Network
             }
             finally
             {
-                _pendingResponses.TryRemove(command, out _);
+                _pendingResponses.TryRemove(key, out _);
             }
         }
 
-        private async Task SendOneWayAsync(ushort command, ushort route, ushort sectionId, byte[] payload, CancellationToken ct)
+        /// <summary>The server sends the route sequence of a request back, so the same request sent twice in a row gets both answers.</summary>
+        private static uint PendingKey(ushort command, ushort routeSeq) => (uint)command << 16 | routeSeq;
+
+        private async Task SendOneWayAsync(ushort command, ushort route, ushort sectionId, byte[] payload, CancellationToken ct, ushort routeSeq = 0)
         {
             uint outerSeq = (uint)Interlocked.Increment(ref _outerSeq);
-            ushort routeSeq = (ushort)Interlocked.Increment(ref _routeSeq);
+            if (routeSeq == 0) routeSeq = (ushort)Interlocked.Increment(ref _routeSeq);
             byte[] frame = LocalPacketCodec.EncodeLocalPacket(outerSeq, routeSeq, Uin, command, route, sectionId, payload);
             await WriteRawFrameAsync(frame, ct).ConfigureAwait(false);
         }
@@ -1020,7 +1034,7 @@ namespace Qqtang.Core.Network
                     DecodedLocalPacket decoded = LocalPacketCodec.DecodeLocalPacket(raw);
 
                     // Correlated response has non-zero RouteSequence; unsolicited server notifications have RouteSequence == 0.
-                    if (decoded.RouteSequence != 0 && _pendingResponses.TryRemove(decoded.Command, out var tcs))
+                    if (decoded.RouteSequence != 0 && _pendingResponses.TryRemove(PendingKey(decoded.Command, decoded.RouteSequence), out var tcs))
                     {
                         tcs.TrySetResult(decoded);
                     }

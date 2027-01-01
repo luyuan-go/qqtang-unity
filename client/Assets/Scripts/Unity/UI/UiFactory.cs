@@ -18,9 +18,9 @@ namespace Qqtang.UnityClient.UI
     }
 
     /// <summary>
-    /// The one place that turns the interface art into controls. The pictures come from ArtCache/daoist/ui/v3 (painted
-    /// from one set of key pictures, cut by scripts/export-ui-v3.py in the art repository). Without them every control
-    /// still works, in flat matching colours.
+    /// The one place that turns the interface art into controls. The pictures come from ArtCache/daoist/ui/v7 (painted
+    /// as one kit, cut by scripts/export-ui-v7.py in the art repository). Without them every control still works, in flat
+    /// matching colours.
     /// One rule for buttons on every screen: red = the main action (one per screen), jade = the second one, cream = the
     /// rest, gold = pay, red writing on cream = something that cannot be undone.
     /// </summary>
@@ -34,20 +34,21 @@ namespace Qqtang.UnityClient.UI
         public static readonly Color BgModalBackdrop = new Color(0.03f, 0.08f, 0.08f, 0.66f);
         public static readonly Color BgHudDark = new Color(0.05f, 0.24f, 0.19f, 0.94f);
 
-        public static readonly Color AccentGold = new Color(0.60f, 0.40f, 0.05f, 1f);          // golden writing on paper; as a button colour: pay
+        public static readonly Color AccentGold = new Color(0.64f, 0.38f, 0.03f, 1f);          // golden writing on paper; as a button colour: pay
         public static readonly Color GoldOnDark = new Color(1.00f, 0.88f, 0.52f, 1f);
-        public static readonly Color AccentCeladon = new Color(0.07f, 0.47f, 0.35f, 1f);
-        public static readonly Color AccentVermilion = new Color(0.79f, 0.20f, 0.13f, 1f);
+        public static readonly Color AccentCeladon = new Color(0.04f, 0.38f, 0.22f, 1f);
+        public static readonly Color AccentVermilion = new Color(0.79f, 0.16f, 0.10f, 1f);
         public static readonly Color AccentDanger = new Color(0.62f, 0.14f, 0.20f, 1f);
-        public static readonly Color AccentMuted = new Color(0.90f, 0.85f, 0.74f, 1f);
+        public static readonly Color AccentMuted = new Color(0.96f, 0.90f, 0.80f, 1f);
 
-        public static readonly Color TextInk = new Color(0.12f, 0.26f, 0.21f, 1f);
-        public static readonly Color TextLight = TextInk;
-        public static readonly Color TextSubtle = new Color(0.36f, 0.42f, 0.36f, 1f);
-        public static readonly Color TextOnDark = new Color(1.00f, 0.97f, 0.88f, 1f);
+        public static readonly Color TextInk = new Color(0.22f, 0.13f, 0.06f, 1f);
+        public static readonly Color TextSubtle = new Color(0.46f, 0.36f, 0.25f, 1f);
+        public static readonly Color TextOnDark = new Color(1.00f, 0.95f, 0.80f, 1f);
         public static readonly Color BorderGold = new Color(0.80f, 0.62f, 0.26f, 0.75f);
-        public static readonly Color LineSoft = new Color(0.62f, 0.50f, 0.26f, 0.26f);
+        public static readonly Color LineSoft = new Color(0.70f, 0.50f, 0.22f, 0.38f);
         public static readonly Color BorderSubtle = LineSoft;
+        private static readonly Color RimGreen = new Color(0.01f, 0.16f, 0.09f, 0.90f);
+        private static readonly Color RimRed = new Color(0.36f, 0.03f, 0.01f, 0.88f);
 
         // Labels: one colour per kind of match, the same on every screen.
         public static readonly Color TagRed = new Color(0.88f, 0.31f, 0.24f, 1f);
@@ -58,11 +59,17 @@ namespace Qqtang.UnityClient.UI
         public static readonly Color TagPink = new Color(0.88f, 0.36f, 0.56f, 1f);
         public static readonly Color TagGrey = new Color(0.52f, 0.55f, 0.52f, 1f);
 
+        private static readonly (Color color, string skin)[] TagSkins =
+        {
+            (TagGreen, "tag_green"), (TagOrange, "tag_orange"), (TagBlue, "tag_blue"), (TagPurple, "tag_purple"),
+            (TagRed, "tag_red"), (TagPink, "tag_red"), (TagGrey, "tag_grey"),
+        };
+
         private static Font _bodyFont, _titleFont;
 
-        /// <summary>Rounded Noto Sans SC (free licence), put into Resources/Fonts by tools/prepare-art-cache.py.</summary>
-        public static Font DefaultFont => _bodyFont != null ? _bodyFont : _bodyFont = LoadFont("Fonts/LingHuRound-Medium");
-        public static Font TitleFont => _titleFont != null ? _titleFont : _titleFont = LoadFont("Fonts/LingHuRound-Heavy");
+        /// <summary>A bolder LXGW WenKai (free licence), put into Resources/Fonts by tools/prepare-art-cache.py.</summary>
+        public static Font DefaultFont => _bodyFont != null ? _bodyFont : _bodyFont = LoadFont("Fonts/LingHuKai-Medium");
+        public static Font TitleFont => _titleFont != null ? _titleFont : _titleFont = LoadFont("Fonts/LingHuKai-Heavy");
 
         private static Font LoadFont(string resource)
         {
@@ -82,6 +89,15 @@ namespace Qqtang.UnityClient.UI
 
         // ---------------------------------------------------------------- canvas, layout, placing
 
+        /// <summary>The canvas of the whole game. Windows that several screens open hang here.</summary>
+        public static Canvas RootCanvas { get; private set; }
+
+        /// <summary>A squarer screen, as on a tablet: about 960 units wide instead of 1280 and more.</summary>
+        public static bool IsNarrow => RootCanvas != null && ((RectTransform)RootCanvas.transform).rect.width < 1100f;
+
+        /// <summary>Room for the button that WeChat and Douyin draw over the top right corner. Nothing anywhere else.</summary>
+        public static float CornerRoom => Application.platform == RuntimePlatform.WebGLPlayer ? 170f : 0f;
+
         public static Canvas CreateRootCanvas(string name)
         {
             EnsureEventSystem();
@@ -95,8 +111,11 @@ namespace Qqtang.UnityClient.UI
             scaler.referenceResolution = new Vector2(1280f, 720f);
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
             scaler.matchWidthOrHeight = 1f;
+            scaler.enabled = false; // it scales when it is switched on, else only with the first picture: too late for IsNarrow
+            scaler.enabled = true;
 
             go.AddComponent<GraphicRaycaster>();
+            RootCanvas = canvas;
             return canvas;
         }
 
@@ -161,6 +180,32 @@ namespace Qqtang.UnityClient.UI
             group.childForceExpandHeight = false;
         }
 
+        /// <summary>
+        /// A page under the navigation bar. Its windows are added to the returned field, stand side by side and fill it; the
+        /// page itself, to be switched on and off, is the parent of that field.
+        /// </summary>
+        public static RectTransform CreatePage(Transform parent, string name, float top = 46f, float spacing = 8f)
+        {
+            var root = CreateEmpty(parent, name);
+            Stretch(root);
+            var field = CreateEmpty(root, "Field");
+            Stretch(field, 0f, 12f, 0f, top);
+            AddHLayout(field.gameObject, spacing, 0, 0).childForceExpandHeight = true;
+            var fit = root.gameObject.AddComponent<PageFit>();
+            fit.Page = field;
+            fit.Fit();
+            return field;
+        }
+
+        /// <summary>A column of a page; what is put into it shares its height.</summary>
+        public static RectTransform CreateColumn(Transform page, string name, float width, float minWidth, float spacing = 10f)
+        {
+            var column = CreateEmpty(page, name);
+            SetLayout(column.gameObject, prefW: width, minW: minWidth);
+            AddVLayout(column.gameObject, spacing, 0, 0);
+            return column;
+        }
+
         /// <summary>A row of a vertical layout, laid out from left to right.</summary>
         public static RectTransform CreateRow(Transform parent, string name, float height, float spacing = 8f, TextAnchor align = TextAnchor.MiddleLeft)
         {
@@ -170,10 +215,11 @@ namespace Qqtang.UnityClient.UI
             return row;
         }
 
-        public static LayoutElement SetLayout(GameObject go, float prefW = -1f, float prefH = -1f, float flexW = -1f, float flexH = -1f)
+        /// <summary>minW lets a control of a row give way on narrow screens; without it prefW is fixed.</summary>
+        public static LayoutElement SetLayout(GameObject go, float prefW = -1f, float prefH = -1f, float flexW = -1f, float flexH = -1f, float minW = -1f)
         {
             if (!go.TryGetComponent(out LayoutElement le)) le = go.AddComponent<LayoutElement>();
-            if (prefW >= 0f) { le.preferredWidth = prefW; le.minWidth = prefW; }
+            if (prefW >= 0f) { le.preferredWidth = prefW; le.minWidth = minW >= 0f ? minW : prefW; le.flexibleWidth = 0f; }
             if (prefH >= 0f) { le.preferredHeight = prefH; le.minHeight = prefH; }
             if (flexW >= 0f) le.flexibleWidth = flexW;
             if (flexH >= 0f) le.flexibleHeight = flexH;
@@ -192,7 +238,7 @@ namespace Qqtang.UnityClient.UI
 
         // ---------------------------------------------------------------- pictures
 
-        /// <summary>Gives an image one of the painted parts of ui/v3, or the flat colour when the art is not there.</summary>
+        /// <summary>Gives an image one of the painted parts of ui/v7, or the flat colour when the art is not there.</summary>
         public static Image Dress(Image img, string skin, Color fallback, Color? tint = null)
         {
             if (Art == null || !Art.TryGetUiSkin(skin, out UiSkin look))
@@ -240,6 +286,42 @@ namespace Qqtang.UnityClient.UI
             return img;
         }
 
+        /// <summary>A picture in a golden frame, cut to the shape of its place. Returns the picture; the frame is its parent.</summary>
+        public static CoverPicture CreateFramedPicture(Transform parent, string name, Sprite sprite, float trim = 0f)
+        {
+            var place = CreateEmpty(parent, name);
+            var go = new GameObject("Picture", typeof(RectTransform), typeof(CoverPicture));
+            go.transform.SetParent(place, false);
+            var picture = go.GetComponent<CoverPicture>();
+            picture.raycastTarget = false;
+            picture.Trim = trim;
+            Stretch(picture.rectTransform, 4f, 4f, 4f, 4f);
+            picture.Show(sprite);
+            Stretch(CreateSkinned(place, "Frame", "thumb_frame", Color.clear));
+            return picture;
+        }
+
+        /// <summary>A hero as far down as the chest, cut off at the foot of its place. Returns the picture; the place is its parent.</summary>
+        public static Image CreateBust(Transform parent, Sprite sprite)
+        {
+            var place = CreateEmpty(parent, "Bust");
+            place.gameObject.AddComponent<RectMask2D>();
+            var picture = CreatePicture(place, "Picture", sprite);
+            var rt = picture.rectTransform;
+            rt.anchorMin = new Vector2(-0.5f, -0.45f);
+            rt.anchorMax = new Vector2(1.5f, 1f);
+            rt.offsetMin = rt.offsetMax = Vector2.zero;
+            return picture;
+        }
+
+        /// <summary>The plate with the name across the foot of a card.</summary>
+        public static RectTransform CreateNamePlate(Transform card, float height)
+        {
+            var plate = CreateSkinned(card, "Plate", "row", BgSlateCard);
+            FootLine(plate, 4f, height, 5f);
+            return plate;
+        }
+
         /// <summary>An image without a picture would be a white box, so it is switched off instead.</summary>
         public static void SetPicture(Image img, Sprite sprite)
         {
@@ -247,7 +329,18 @@ namespace Qqtang.UnityClient.UI
             img.enabled = sprite != null;
         }
 
+        /// <summary>For a picture that takes taps: without its art it is a flat shape, not nothing.</summary>
+        public static void KeepSolid(Image img, Color fallback)
+        {
+            if (img.sprite != null) return;
+            img.enabled = true;
+            img.color = fallback;
+        }
+
         public static Sprite Icon(string name) => Art?.GetUiIconSprite("ui/v3/icons/" + name);
+
+        /// <summary>A part of the kit that is shown as it is: medals, tassels, eggs, round buttons.</summary>
+        public static Sprite Skin(string name) => Art != null && Art.TryGetUiSkin(name, out UiSkin look) ? look.Sprite : null;
 
         public static Image CreateIcon(Transform parent, string icon, float size) => CreatePicture(parent, "Icon_" + icon, Icon(icon), size, size);
 
@@ -272,13 +365,7 @@ namespace Qqtang.UnityClient.UI
         public static RectTransform CreatePanel(Transform parent, string name, Color bg, Color? border = null)
         {
             string skin = IsNearly(bg, BgSlateCard) ? "window" : IsNearly(bg, BgSlateLight) ? "card" : IsNearly(bg, BgHudDark) ? "capsule_dark" : null;
-            if (skin != null)
-            {
-                var skinned = CreateSkinned(parent, name, skin, bg, blocksClicks: true);
-                if (skin == "window" || skin == "card")
-                    AttachContactShadow(skinned.GetComponent<Image>(), skin == "window" ? -4.5f : -2.2f, skin == "window" ? 0.22f : 0.14f, jadeShadow: skin == "window");
-                return skinned;
-            }
+            if (skin != null) return CreateSkinned(parent, name, skin, bg, blocksClicks: true);
 
             var go = new GameObject(name, typeof(RectTransform), typeof(Image));
             go.transform.SetParent(parent, false);
@@ -292,42 +379,64 @@ namespace Qqtang.UnityClient.UI
             return go.GetComponent<RectTransform>();
         }
 
-        /// <summary>A paper window with its title on a jade plaque across the upper edge. The body starts below the plaque.</summary>
-        public static RectTransform CreateWindow(Transform parent, string name, string title, out RectTransform body, out Text titleText)
+        /// <summary>
+        /// A paper window in the carved frame, its title on a plaque across the upper edge: the big plaque with the
+        /// yin-yang sign for the main window of a page, the small one for everything beside it.
+        /// </summary>
+        public static RectTransform CreateWindow(Transform parent, string name, string title, out RectTransform body, out Text titleText, bool big = false)
         {
-            var window = CreatePanel(parent, name, BgSlateCard);
-            var well = CreateSkinned(window, "InnerChamberWell", "card", new Color(0.945f, 0.914f, 0.848f, 0.52f), new Color(0.955f, 0.925f, 0.862f, 0.52f), blocksClicks: false);
-            Stretch(well, 18f, 16f, 18f, 30f);
-            var plaque = CreateSkinned(window, "Plaque", "plaque", AccentCeladon);
-            Place(plaque, 0.5f, 1f, 0f, 22f, 260f, 50f);
-            plaque.pivot = new Vector2(0.5f, 1f);
-            AttachContactShadow(plaque.GetComponent<Image>(), -3f, 0.24f, jadeShadow: true);
-            titleText = CreateText(plaque, title, 21, TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-            Stretch(titleText.rectTransform, 44f, 2f, 44f, 0f);
-            AddTextOutlineAndShadow(titleText, new Color(0.02f, 0.15f, 0.10f, 0.88f), new Color(0.01f, 0.10f, 0.06f, 0.82f));
+            var window = CreateSkinned(parent, name, "window", BgSlateCard, blocksClicks: true);
+            Place(CreatePicture(window, "Tassel", Skin("tassel")), 0f, 1f, 3.5f, -58f, 17f, 50f);
+            Place(CreatePicture(window, "Tassel", Skin("tassel")), 1f, 1f, -3.5f, -58f, 17f, 50f);
+            titleText = CreatePlaque(window, title, big);
             body = CreateEmpty(window, "Body");
-            Stretch(body, 22f, 20f, 22f, 36f);
+            Stretch(body, 32f, 30f, 32f, big ? 56f : 58f);
             return window;
         }
 
-        public static RectTransform CreateWindow(Transform parent, string name, string title, out RectTransform body) =>
-            CreateWindow(parent, name, title, out body, out _);
+        public static RectTransform CreateWindow(Transform parent, string name, string title, out RectTransform body, bool big = false) =>
+            CreateWindow(parent, name, title, out body, out _, big);
 
-        /// <summary>A window in the middle of a darkened screen, closed by its round button. Starts hidden.</summary>
-        public static RectTransform CreateModal(Transform parent, string name, string title, float width, float height, out RectTransform body, out Text titleText, Action onClose = null)
+        private static Text CreatePlaque(RectTransform window, string title, bool big)
+        {
+            var plaque = CreateSkinned(window, "Plaque", big ? "plaque_big" : "plaque", AccentCeladon);
+            var text = CreateTitle(plaque, title, big ? 30 : 23);
+            if (big)
+            {
+                Place(plaque, 0.5f, 1f, 0f, 36f, 350f, 90f);
+                Stretch(text.rectTransform, 48f, 6f, 48f, 32f);
+                Place(CreatePicture(plaque, "Tassel", Skin("tassel")), 0f, 1f, 1f, -54f, 14f, 41f);
+                Place(CreatePicture(plaque, "Tassel", Skin("tassel")), 1f, 1f, -1f, -54f, 14f, 41f);
+            }
+            else
+            {
+                Place(plaque, 0.5f, 1f, 0f, -6f, 216f, 46f);
+                Stretch(text.rectTransform, 34f, 4f, 34f, 4f);
+            }
+            return text;
+        }
+
+        /// <summary>A window in the middle of a darkened screen, closed by its round button, narrower where the screen is. Starts hidden.</summary>
+        public static RectTransform CreateModal(Transform parent, string name, string title, float width, float height, out RectTransform body, out Text titleText, Action onClose = null, bool big = false)
         {
             var root = CreatePanel(parent, name, BgModalBackdrop);
             Stretch(root);
-            var window = CreateWindow(root, "Window", title, out body, out titleText);
-            Place(window, 0.5f, 0.5f, 0f, -8f, width, height);
-            var close = CreateIconButton(window, "close", onClose ?? (() => root.gameObject.SetActive(false)), 44f, "disc_red");
-            Place(close, 1f, 1f, 12f, 12f, 44f, 44f);
+            var window = CreateWindow(root, "Window", title, out body, out titleText, big);
+            window.anchorMin = new Vector2(0f, 0.5f);
+            window.anchorMax = new Vector2(1f, 0.5f);
+            window.sizeDelta = new Vector2(0f, height);
+            window.anchoredPosition = new Vector2(0f, big ? -14f : 0f);
+            var fit = root.gameObject.AddComponent<PageFit>();
+            fit.Page = window;
+            fit.MaxWidth = width;
+            fit.Fit();
+            Place(CreateDisc(window, "disc_close", onClose ?? (() => root.gameObject.SetActive(false)), 50f), 1f, 1f, -8f, -6f, 50f, 50f);
             root.gameObject.SetActive(false);
             return root;
         }
 
-        public static RectTransform CreateModal(Transform parent, string name, string title, float width, float height, out RectTransform body, Action onClose = null) =>
-            CreateModal(parent, name, title, width, height, out body, out _, onClose);
+        public static RectTransform CreateModal(Transform parent, string name, string title, float width, float height, out RectTransform body, Action onClose = null, bool big = false) =>
+            CreateModal(parent, name, title, width, height, out body, out _, onClose, big);
 
         /// <summary>A thin line between rows.</summary>
         public static void CreateLine(Transform parent)
@@ -357,7 +466,34 @@ namespace Qqtang.UnityClient.UI
             txt.horizontalOverflow = HorizontalWrapMode.Wrap;
             txt.verticalOverflow = VerticalWrapMode.Truncate;
             txt.raycastTarget = false;
+            txt.supportRichText = false; // most of what is shown was typed by players
             return txt;
+        }
+
+        /// <summary>Words of a player inside a text with coloured parts: the brackets are made harmless.</summary>
+        public static string Plain(string typed) => (typed ?? string.Empty).Replace('<', '＜');
+
+        /// <summary>A chat window: the newest line is at the foot, older ones are pushed up.</summary>
+        public static RectTransform CreateChatLog(Transform parent, string name, out RectTransform content)
+        {
+            var root = CreateScrollView(parent, name, out content, spacing: 3f);
+            content.anchorMin = Vector2.zero;
+            content.anchorMax = new Vector2(1f, 0f);
+            content.pivot = new Vector2(0.5f, 0f);
+            content.anchoredPosition = Vector2.zero;
+            return root;
+        }
+
+        public static void FillChatLog(RectTransform content, IEnumerable<ChatMessageEntry> lines)
+        {
+            ClearChildren(content);
+            foreach (var line in lines)
+            {
+                string who = string.IsNullOrEmpty(line.Sender) ? string.Empty : $"<color=#0B6138>{Plain(line.Sender)}：</color>";
+                var text = CreateText(content, who + Plain(line.Content), 16, line.Highlight ? AccentGold : TextInk, TextAnchor.UpperLeft);
+                text.supportRichText = true;
+                text.verticalOverflow = VerticalWrapMode.Overflow;
+            }
         }
 
         /// <summary>One line that gets smaller rather than being cut off: names, titles and numbers of any length.</summary>
@@ -367,6 +503,22 @@ namespace Qqtang.UnityClient.UI
             txt.resizeTextForBestFit = true;
             txt.resizeTextMaxSize = fontSize;
             txt.resizeTextMinSize = Mathf.Min(fontSize, 11);
+            return txt;
+        }
+
+        /// <summary>For a label that could take a second line: that line would need so much room that the writing gets smaller instead.</summary>
+        public static Text OneLine(Text label)
+        {
+            label.lineSpacing = 6f;
+            return label;
+        }
+
+        /// <summary>Golden lettering with a dark rim, as on plaques and big buttons.</summary>
+        public static Text CreateTitle(Transform parent, string content, int fontSize, bool onRed = false)
+        {
+            var txt = OneLine(CreateLabel(parent, content, fontSize, Color.white, TextAnchor.MiddleCenter));
+            txt.gameObject.AddComponent<GoldLetters>();
+            AddTextOutlineAndShadow(txt, onRed ? RimRed : RimGreen, onRed ? RimRed : RimGreen);
             return txt;
         }
 
@@ -393,82 +545,98 @@ namespace Qqtang.UnityClient.UI
             Shade(text, shadowColor);
         }
 
-        public static Shadow AttachContactShadow(Graphic graphic, float offsetY = -2.2f, float alpha = 0.15f, bool jadeShadow = false)
-        {
-            if (graphic == null) return null;
-            if (!graphic.TryGetComponent(out Shadow sh)) sh = graphic.gameObject.AddComponent<Shadow>();
-            sh.effectColor = jadeShadow
-                ? new Color(0.03f, 0.14f, 0.09f, alpha)
-                : new Color(0.24f, 0.16f, 0.07f, alpha);
-            sh.effectDistance = new Vector2(0f, offsetY);
-            sh.useGraphicAlpha = true;
-            return sh;
-        }
-
         /// <summary>A small coloured label: kind of match, state of a room, number of pieces.</summary>
-        public static Text CreateTag(Transform parent, string label, Color color, int fontSize = 13, float width = 52f, float height = 22f)
+        public static Text CreateTag(Transform parent, string label, Color color, int fontSize = 14, float width = 64f, float height = 24f)
         {
-            var tag = CreateSkinned(parent, "Tag", "tag", color, color);
+            var tag = CreateSkinned(parent, "Tag", TagSkin(color), color);
             SetLayout(tag.gameObject, width, height);
-            var text = CreateLabel(tag, label, fontSize, Color.white, TextAnchor.MiddleCenter);
-            Stretch(text.rectTransform, 6f, 1f, 6f, 1f);
+            var text = OneLine(CreateLabel(tag, label, fontSize, TextOnDark, TextAnchor.MiddleCenter));
+            Stretch(text.rectTransform, height * 0.42f, 1f, height * 0.42f, 1f);
             return text;
         }
 
         public static void SetTag(Text tag, string label, Color color)
         {
             tag.text = label;
-            tag.transform.parent.GetComponent<Image>().color = color;
+            Dress(tag.transform.parent.GetComponent<Image>(), TagSkin(color), color);
+        }
+
+        private static string TagSkin(Color color)
+        {
+            string best = "tag_green";
+            float nearest = float.MaxValue;
+            foreach (var (c, skin) in TagSkins)
+            {
+                float d = (c.r - color.r) * (c.r - color.r) + (c.g - color.g) * (c.g - color.g) + (c.b - color.b) * (c.b - color.b);
+                if (d < nearest) { nearest = d; best = skin; }
+            }
+            return best;
         }
 
         // ---------------------------------------------------------------- buttons
 
         public static Button CreateButton(
             Transform parent, string label, Action onClick, Color? bg = null,
-            Color? textColor = null, int fontSize = 16, float width = -1f, float height = 38f)
+            Color? textColor = null, int fontSize = 18, float width = -1f, float height = 40f)
         {
             Color look = bg ?? AccentCeladon;
             bool red = IsNearly(look, AccentVermilion), jade = IsNearly(look, AccentCeladon), gold = IsNearly(look, AccentGold), danger = IsNearly(look, AccentDanger);
-            string skin = red ? "btn_red" : jade ? "btn_jade" : gold ? "btn_gold" : "btn_cream";
-            Color ink = textColor ?? (red || jade ? TextOnDark : gold ? new Color(0.42f, 0.20f, 0.02f, 1f) : danger ? AccentVermilion : TextInk);
+            bool narrow = width > 0f && width < height * 2.2f; // no room for the carved ends
+            string skin = red ? "btn_red" : jade ? (narrow ? "capsule_dark" : "btn_jade") : gold ? "btn_gold" : narrow ? "nav_off" : "btn_cream";
+            Color ink = textColor ?? (red || jade ? TextOnDark : danger ? AccentVermilion : TextInk);
 
             var btn = NewButton(parent, "Btn_" + label, skin, danger ? AccentMuted : look, onClick);
-            var txt = CreateLabel(btn.transform, label, fontSize, ink, TextAnchor.MiddleCenter);
-            Stretch(txt.rectTransform, height * 0.34f, 1f, height * 0.34f, 1f);
-            if (red) AddTextOutlineAndShadow(txt, new Color(0.45f, 0.05f, 0.02f, 0.82f), new Color(0.32f, 0.04f, 0.02f, 0.78f));
-            else if (jade) AddTextOutlineAndShadow(txt, new Color(0.02f, 0.18f, 0.12f, 0.84f), new Color(0.01f, 0.12f, 0.07f, 0.78f));
+            var txt = OneLine(CreateLabel(btn.transform, label, fontSize, ink, TextAnchor.MiddleCenter));
+            float inset = height > 0f ? height * (narrow ? 0.2f : 0.42f) : 16f;
+            Stretch(txt.rectTransform, inset, 1f, inset, 1f);
+            if (red || jade) AddTextOutlineAndShadow(txt, red ? RimRed : RimGreen, red ? RimRed : RimGreen);
 
             SetLayout(btn.gameObject, width > 0f ? width : -1f, height > 0f ? height : -1f);
             return btn;
         }
 
-        /// <summary>The one big button of a screen.</summary>
-        public static Button CreateCta(Transform parent, string label, Action onClick, int fontSize = 32)
+        /// <summary>The one big button of a screen: cta_red, or cta_jade and cta_cream beside it.</summary>
+        public static Button CreateCta(Transform parent, string label, Action onClick, int fontSize = 30, string skin = "cta_red")
         {
-            var btn = NewButton(parent, "Btn_" + label, "btn_cta", AccentVermilion, onClick);
-            var txt = CreateLabel(btn.transform, label, fontSize, TextOnDark, TextAnchor.MiddleCenter);
-            Stretch(txt.rectTransform, 40f, 6f, 40f, 2f);
-            var rim = txt.gameObject.AddComponent<Outline>();
-            rim.effectColor = new Color(0.55f, 0.08f, 0.03f, 0.85f);
-            rim.effectDistance = new Vector2(1.6f, -1.6f);
+            var btn = NewButton(parent, "Btn_" + label, skin, skin == "cta_red" ? AccentVermilion : skin == "cta_jade" ? AccentCeladon : AccentMuted, onClick);
+            var txt = skin == "cta_cream"
+                ? CreateLabel(btn.transform, label, fontSize, TextInk, TextAnchor.MiddleCenter)
+                : CreateTitle(btn.transform, label, fontSize, onRed: skin == "cta_red");
+            Stretch(txt.rectTransform, 40f, 6f, 40f, 4f);
             return btn;
         }
 
         public static Button CreateIconButton(Transform parent, string icon, Action onClick, float size = 44f, string skin = "disc_cream")
         {
-            var btn = NewButton(parent, "Btn_" + icon, skin, AccentMuted, onClick);
+            var btn = CreateDisc(parent, skin, onClick, size);
             var picture = CreatePicture(btn.transform, "Icon", Icon(icon));
-            float inset = size * 0.2f;
+            float inset = size * 0.22f;
             Stretch(picture.rectTransform, inset, inset, inset, inset);
+            return btn;
+        }
+
+        /// <summary>A round button: disc_close, disc_plus, disc_check, disc_send, disc_menu, disc_back, or the plain disc_cream and disc_jade.</summary>
+        public static Button CreateDisc(Transform parent, string skin, Action onClick, float size = 44f)
+        {
+            var btn = NewButton(parent, "Btn_" + skin, skin, AccentCeladon, onClick);
             SetLayout(btn.gameObject, size, size);
+            return btn;
+        }
+
+        /// <summary>A button on a painted ribbon, as for the teams.</summary>
+        public static Button CreateRibbonButton(Transform parent, string label, string skin, Action onClick, int fontSize, float height)
+        {
+            var btn = NewButton(parent, "Ribbon_" + label, skin, AccentCeladon, onClick);
+            var txt = OneLine(CreateLabel(btn.transform, label, fontSize, TextOnDark, TextAnchor.MiddleCenter));
+            AddTextShadow(txt.gameObject, new Color(0f, 0f, 0f, 0.55f));
+            Stretch(txt.rectTransform, height * 0.3f, 1f, height * 0.3f, 1f);
+            SetLayout(btn.gameObject, prefH: height, flexW: 1f);
             return btn;
         }
 
         private static Button NewButton(Transform parent, string name, string skin, Color fallback, Action onClick)
         {
             var rt = CreateSkinned(parent, name, skin, fallback, blocksClicks: true);
-            bool jadeOrRed = skin == "btn_jade" || skin == "btn_red" || skin == "btn_cta";
-            AttachContactShadow(rt.GetComponent<Image>(), -2.2f, jadeOrRed ? 0.22f : 0.14f, jadeShadow: jadeOrRed);
             var btn = rt.gameObject.AddComponent<Button>();
             Tint(btn);
             if (onClick != null) btn.onClick.AddListener(() => onClick());
@@ -499,38 +667,59 @@ namespace Qqtang.UnityClient.UI
         }
 
         /// <summary>One of several choices in a row: filters and pages. SetChip shows which one is on.</summary>
-        public static Button CreateChip(Transform parent, string label, Action onClick, float width = 84f, float height = 34f, int fontSize = 16)
+        public static Button CreateChip(Transform parent, string label, Action onClick, float width = 100f, float height = 40f, int fontSize = 18)
         {
-            var btn = CreateButton(parent, label, onClick, AccentMuted, fontSize: fontSize, width: width, height: height);
-            btn.name = "Chip_" + label;
+            var btn = NewButton(parent, "Chip_" + label, "tab_off", AccentMuted, onClick);
+            var txt = OneLine(CreateLabel(btn.transform, label, fontSize, TextInk, TextAnchor.MiddleCenter));
+            Stretch(txt.rectTransform, height * 0.34f, 1f, height * 0.34f, 1f);
+            SetLayout(btn.gameObject, width > 0f ? width : -1f, height);
             return btn;
         }
 
-        public static void SetChip(Button chip, bool on)
+        public static void SetChip(Button chip, bool on) => SetChoice(chip, on, "tab_on", "tab_off");
+
+        private static void SetChoice(Button button, bool on, string skinOn, string skinOff)
         {
-            Dress(chip.GetComponent<Image>(), on ? "btn_red" : "btn_cream", on ? AccentVermilion : AccentMuted);
-            chip.GetComponentInChildren<Text>().color = on ? TextOnDark : TextInk;
+            if (button == null) return;
+            Dress(button.GetComponent<Image>(), on ? skinOn : skinOff, on ? AccentCeladon : AccentMuted);
+            var label = button.GetComponentInChildren<Text>(true);
+            if (label != null) label.color = on ? GoldOnDark : TextInk;
         }
+
+        /// <summary>A card that can be picked: the picked one is green.</summary>
+        public static void SetCard(Image card, bool on) => Dress(card, on ? "card_on" : "card", BgSlateLight);
 
         // ---------------------------------------------------------------- people and numbers
 
-        /// <summary>A round head of one of the sixteen heroes in a coloured ring.</summary>
-        public static Image CreateAvatar(Transform parent, byte roleId, float size, Color ring, out Image ringImage)
+        /// <summary>A round head in a golden ring. Returns the head, so that it can be changed.</summary>
+        public static Image CreateAvatar(Transform parent, Sprite head, float size)
         {
             var frame = CreateEmpty(parent, "Avatar");
             SetLayout(frame.gameObject, size, size);
             frame.sizeDelta = new Vector2(size, size);
-            var face = CreatePicture(frame, "Face", Art?.GetRoleAvatarSprite(roleId));
-            float inset = size * 0.06f;
+            var face = CreatePicture(frame, "Face", head);
+            float inset = size * 0.05f;
             Stretch(face.rectTransform, inset, inset, inset, inset);
-            ringImage = CreatePicture(frame, "Ring", Art?.GetUiIconSprite("ui/v3/ring"));
-            ringImage.color = ring;
-            Stretch(ringImage.rectTransform);
+            Stretch(CreatePicture(frame, "Ring", Skin("ring")).rectTransform);
             return face;
         }
 
-        public static Image CreateAvatar(Transform parent, byte roleId, float size, Color? ring = null) =>
-            CreateAvatar(parent, roleId, size, ring ?? new Color(0.93f, 0.74f, 0.34f, 1f), out _);
+        public static Image CreateAvatar(Transform parent, byte roleId, float size) => CreateAvatar(parent, Art?.GetRoleAvatarSprite(roleId), size);
+
+        /// <summary>The head of the local player: the chosen mythology skin, else the role.</summary>
+        public static Sprite MyFace(byte roleId)
+        {
+            if (Art == null) return null;
+            Sprite skin = string.IsNullOrEmpty(Art.LocalHeroSkinSlug) ? null : Art.GetMythAvatarSprite(Art.LocalHeroSkinSlug);
+            return skin != null ? skin : Art.GetRoleAvatarSprite(roleId > 0 ? roleId : (byte)1);
+        }
+
+        /// <summary>The name of a map without the kind of room it is for; that is always shown beside it anyway.</summary>
+        public static string MapName(StaticCatalogs catalogs, ushort mapId) => catalogs.GetMapName(mapId).Replace("(道具场)", string.Empty).Replace("（道具场）", string.Empty);
+
+        /// <summary>Rank as shown to players. The words of the old game that are somebody else's brand are replaced here.</summary>
+        public static string RankTitle(ushort degree) => StaticCatalogs.GetRankTitle(degree)
+            .Replace("QQ堂", "灵葫").Replace("QQ糖", "灵糖").Replace("紫钻", "紫玉").Replace("酷比", "护法");
 
         /// <summary>Dark capsule with an icon and a number, as for money. Returns the number.</summary>
         public static Text CreateCapsule(Transform parent, string icon, string value, float width, float height, Action onPlus = null)
@@ -542,22 +731,23 @@ namespace Qqtang.UnityClient.UI
             float right = height * 0.4f;
             if (onPlus != null)
             {
-                var plus = CreateIconButton(capsule, "plus", onPlus, height - 6f, "disc_jade");
+                var plus = CreateDisc(capsule, "disc_plus", onPlus, height - 6f);
                 Place(plus, 1f, 0.5f, -3f, 0f, height - 6f, height - 6f);
                 right = height + 2f;
             }
-            var text = CreateLabel(capsule, value, Mathf.RoundToInt(height * 0.5f), TextOnDark, TextAnchor.MiddleCenter);
+            var text = OneLine(CreateLabel(capsule, value, Mathf.RoundToInt(height * 0.5f), TextOnDark, TextAnchor.MiddleCenter));
             Stretch(text.rectTransform, height + 8f, 0f, right, 0f);
             return text;
         }
 
         /// <summary>A progress bar. Set it with SetBar.</summary>
-        public static RectTransform CreateBar(Transform parent, string name, Color color, float height = 14f)
+        public static RectTransform CreateBar(Transform parent, string name, Color color, float height = 20f)
         {
-            var track = CreateSkinned(parent, name, "bar_track", new Color(0.24f, 0.33f, 0.28f, 0.55f));
+            var track = CreateSkinned(parent, name, "nav_off", AccentMuted);
             SetLayout(track.gameObject, prefH: height, flexW: 1f);
             var area = CreateEmpty(track, "Area");
-            Stretch(area, 2f, 2f, 2f, 2f);
+            float rim = height * 0.16f;
+            Stretch(area, rim, rim, rim, rim);
             var fill = CreateSkinned(area, "Fill", "bar_fill", color, color);
             Stretch(fill);
             return fill;
@@ -571,19 +761,91 @@ namespace Qqtang.UnityClient.UI
             fill.offsetMax = Vector2.zero;
         }
 
+        /// <summary>A small heading with a figure under it, for records and balances. Returns the figure.</summary>
+        public static Text CreateFigure(Transform parent, string heading, string value, Color? color = null, int size = 20)
+        {
+            var box = CreateEmpty(parent, "Figure_" + heading);
+            SetLayout(box.gameObject, flexW: 1f, prefH: size + 24f);
+            var number = CreateLabel(box, value, size, color, TextAnchor.MiddleCenter);
+            Stretch(number.rectTransform, 2f, 19f, 2f, 0f);
+            var label = CreateLabel(box, heading, 14, TextSubtle, TextAnchor.MiddleCenter, FontStyle.Normal);
+            Stretch(label.rectTransform, 2f, 0f, 2f, size + 5f);
+            return number;
+        }
+
+        public static string Number(long value) => value.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>
+        /// A thing on a card: its picture, its name and one more line. Most item pictures are about 50 pixels, so they are
+        /// shown small in a golden slot; only large ones get the whole field. Foot leaves room below for a row from CreateFoot.
+        /// </summary>
+        public static RectTransform CreateItemCard(Transform parent, Sprite picture, string name, string note, Action onClick, bool picked = false, float foot = 0f)
+        {
+            var card = CreateSkinned(parent, "Item_" + name, picked ? "card_on" : "card", BgSlateLight, blocksClicks: true);
+            if (onClick != null) MakeClickable(card, onClick);
+            var place = CreateEmpty(card, "Place");
+            Stretch(place, 10f, 58f + foot, 10f, 12f);
+            CreateItemPicture(place, picture, 72f);
+            var label = CreateLabel(card, name, 16, TextInk, TextAnchor.MiddleCenter);
+            FootLine(label, 34f + foot, 22f);
+            var line = CreateLabel(card, note, 14, TextSubtle, TextAnchor.MiddleCenter, FontStyle.Normal);
+            FootLine(line, 13f + foot, 20f);
+            return card;
+        }
+
+        /// <summary>The row for price and buttons at the foot of an item card.</summary>
+        public static RectTransform CreateFoot(RectTransform card, float height)
+        {
+            var row = CreateRow(card, "Foot", height, 5f, TextAnchor.MiddleCenter);
+            FootLine(row, 12f, height, 12f);
+            return row;
+        }
+
+        /// <summary>Across the whole width of a card, so many units above its foot.</summary>
+        public static void FootLine(Component control, float bottom, float height, float side = 10f)
+        {
+            var rt = (RectTransform)control.transform;
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = new Vector2(1f, 0f);
+            rt.offsetMin = new Vector2(side, bottom);
+            rt.offsetMax = new Vector2(-side, bottom + height);
+        }
+
+        /// <summary>Puts the picture of a thing into the middle of its place.</summary>
+        public static void CreateItemPicture(RectTransform place, Sprite picture, float size)
+        {
+            if (picture != null && Mathf.Max(picture.rect.width, picture.rect.height) >= 96f)
+            {
+                Stretch(CreatePicture(place, "Picture", picture).rectTransform);
+                return;
+            }
+            Place(CreatePicture(place, "Slot", Skin("slot")), 0.5f, 0.5f, 0f, 0f, size, size);
+            Place(CreatePicture(place, "Picture", picture), 0.5f, 0.5f, 0f, 0f, size * 0.70f, size * 0.70f);
+        }
+
+        /// <summary>A label on the upper left corner of a card: 已装备, 已拥有.</summary>
+        public static Text CreateCornerTag(RectTransform card, string label, Color color, float width = 62f)
+        {
+            var tag = CreateTag(card, label, color, 13, width, 22f);
+            Place((RectTransform)tag.transform.parent, 0f, 1f, 3f, -3f, width, 22f);
+            return tag;
+        }
+
         // ---------------------------------------------------------------- input
 
         public static InputField CreateInputField(
             Transform parent, string placeholder, string initialValue = "",
-            float width = -1f, float height = 38f, bool password = false)
+            float width = -1f, float height = 40f, bool password = false, string icon = null)
         {
             var rt = CreateSkinned(parent, "Input", "well", new Color(0.98f, 0.95f, 0.88f, 1f), blocksClicks: true);
 
             var textComp = CreateText(rt, initialValue, 16);
             textComp.supportRichText = false;
-            Stretch(textComp.rectTransform, 14f, 3f, 12f, 3f);
-            var phComp = CreateText(rt, placeholder, 15, new Color(0.46f, 0.50f, 0.44f, 0.90f));
-            Stretch(phComp.rectTransform, 14f, 3f, 12f, 3f);
+            float left = string.IsNullOrEmpty(icon) ? 14f : height + 2f;
+            if (!string.IsNullOrEmpty(icon)) Place(CreatePicture(rt, "Icon", Icon(icon)), 0f, 0.5f, 10f, 0f, height * 0.62f, height * 0.62f);
+            Stretch(textComp.rectTransform, left, 3f, 12f, 3f);
+            var phComp = CreateText(rt, placeholder, 16, new Color(0.52f, 0.43f, 0.32f, 0.85f));
+            Stretch(phComp.rectTransform, left, 3f, 12f, 3f);
 
             var input = rt.gameObject.AddComponent<InputField>();
             input.targetGraphic = rt.GetComponent<Image>();
@@ -600,15 +862,33 @@ namespace Qqtang.UnityClient.UI
             return input;
         }
 
+        /// <summary>The line to type into under a chat window. Enter and the button both send.</summary>
+        public static InputField CreateChatBar(Transform parent, string hint, Action<string> onSend, out RectTransform bar)
+        {
+            bar = CreateRow(parent, "ChatBar", 44f, 6f);
+            var input = CreateInputField(bar, hint, height: 42f);
+            void Send()
+            {
+                string typed = input.text.Trim();
+                input.text = string.Empty;
+                if (typed.Length > 0) onSend(typed);
+            }
+            input.onSubmit.AddListener(_ => Send());
+            CreateButton(bar, "发送", Send, width: 76f, height: 42f);
+            return input;
+        }
+
+        public static void SetHint(InputField input, string hint) => ((Text)input.placeholder).text = hint;
+
         public static Toggle CreateToggle(Transform parent, string label, bool initialValue, Action<bool> onChanged = null, float height = 34f)
         {
             var row = CreateRow(parent, "Toggle_" + label, height, 10f);
             var hit = row.gameObject.AddComponent<Image>();
             hit.color = Color.clear; // the words are part of the switch
 
-            var box = CreatePicture(row, "Box", Art?.GetUiIconSprite("ui/v3/check_off"), 28f, 28f);
-            if (box.sprite == null) { box.enabled = true; box.color = AccentMuted; }
-            var check = CreatePicture(box.transform, "Check", Art?.GetUiIconSprite("ui/v3/check_on"));
+            var box = CreatePicture(row, "Box", Skin("check_off"), 28f, 28f);
+            KeepSolid(box, AccentMuted);
+            var check = CreatePicture(box.transform, "Check", Skin("check_on"));
             if (check.sprite == null) { check.enabled = true; check.color = AccentCeladon; }
             Stretch(check.rectTransform);
 
@@ -633,24 +913,24 @@ namespace Qqtang.UnityClient.UI
 
             var sliderGo = CreateEmpty(row, "Slider");
             SetLayout(sliderGo.gameObject, flexW: 1f, prefH: 30f);
-            var track = CreateSkinned(sliderGo, "Track", "bar_track", new Color(0.24f, 0.33f, 0.28f, 0.55f), blocksClicks: true);
+            var track = CreateSkinned(sliderGo, "Track", "nav_off", AccentMuted, blocksClicks: true);
             track.anchorMin = new Vector2(0f, 0.5f);
             track.anchorMax = new Vector2(1f, 0.5f);
-            track.sizeDelta = new Vector2(0f, 14f);
+            track.sizeDelta = new Vector2(0f, 18f);
             var fillArea = CreateEmpty(track, "FillArea");
-            Stretch(fillArea, 2f, 2f, 2f, 2f);
+            Stretch(fillArea, 3f, 3f, 3f, 3f);
             var fill = CreateSkinned(fillArea, "Fill", "bar_fill", AccentCeladon, AccentCeladon);
             Stretch(fill);
 
             var handleArea = CreateEmpty(sliderGo, "HandleArea");
             Stretch(handleArea, 14f, 0f, 14f, 0f);
-            var handle = CreatePicture(handleArea, "Handle", Art?.GetUiIconSprite("ui/v3/knob"));
+            var handle = CreatePicture(handleArea, "Handle", Skin("knob"));
             handle.raycastTarget = true;
-            if (handle.sprite == null) { handle.enabled = true; handle.color = AccentGold; }
+            KeepSolid(handle, AccentGold);
             handle.rectTransform.sizeDelta = new Vector2(30f, 0f);
 
-            var valTxt = CreateText(row, $"{Mathf.RoundToInt(initialValue * 100f)}%", 15, AccentGold, TextAnchor.MiddleRight, FontStyle.Bold);
-            SetLayout(valTxt.gameObject, prefW: 52f, prefH: height);
+            var valTxt = CreateText(row, string.Empty, 16, AccentGold, TextAnchor.MiddleRight, FontStyle.Bold);
+            SetLayout(valTxt.gameObject, prefW: 56f, prefH: height);
 
             var slider = sliderGo.gameObject.AddComponent<Slider>();
             slider.fillRect = fill;
@@ -659,12 +939,40 @@ namespace Qqtang.UnityClient.UI
             slider.minValue = min;
             slider.maxValue = max;
             slider.value = Mathf.Clamp(initialValue, min, max);
+            ShowPercent(slider);
             slider.onValueChanged.AddListener(v =>
             {
-                valTxt.text = $"{Mathf.RoundToInt(v * 100f)}%";
+                ShowPercent(slider);
                 onChanged?.Invoke(v);
             });
             return slider;
+        }
+
+        /// <summary>The figure beside a slider, also after it was set from the saved settings.</summary>
+        public static void ShowPercent(Slider slider)
+        {
+            var row = slider.transform.parent;
+            row.GetChild(row.childCount - 1).GetComponent<Text>().text = $"{Mathf.RoundToInt(slider.value * 100f)}%";
+        }
+
+        /// <summary>The banner for short messages at the top of the screen. Starts hidden; ShowToast gives it words.</summary>
+        public static RectTransform CreateToast(Transform parent, out Text text)
+        {
+            var banner = CreateSkinned(parent, "Toast", "capsule_dark", BgHudDark);
+            Place(banner, 0.5f, 1f, 0f, -70f, 300f, 48f);
+            text = CreateText(banner, string.Empty, 19, GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            Stretch(text.rectTransform, 30f, 4f, 30f, 4f);
+            banner.gameObject.SetActive(false);
+            return banner;
+        }
+
+        /// <summary>The banner is as wide as its words, up to a limit; then it gets a second line.</summary>
+        public static void ShowToast(RectTransform banner, Text text, string message)
+        {
+            text.text = message;
+            banner.sizeDelta = new Vector2(Mathf.Clamp(text.preferredWidth + 64f, 220f, 820f), text.preferredWidth > 750f ? 74f : 48f);
+            banner.SetAsLastSibling();
+            banner.gameObject.SetActive(true);
         }
 
         // ---------------------------------------------------------------- lists
@@ -694,7 +1002,7 @@ namespace Qqtang.UnityClient.UI
 
         private static RectTransform CreateScrollRoot(Transform parent, string name, Color? bg, out RectTransform content)
         {
-            var root = bg.HasValue ? CreatePanel(parent, name, bg.Value) : CreatePanel(parent, name, Color.clear);
+            var root = CreatePanel(parent, name, bg ?? Color.clear);
             var scroll = root.gameObject.AddComponent<ScrollRect>();
             scroll.horizontal = false;
             scroll.scrollSensitivity = 32f;
@@ -713,6 +1021,20 @@ namespace Qqtang.UnityClient.UI
 
             scroll.viewport = viewport;
             scroll.content = content;
+
+            var track = CreateSkinned(root, "Scrollbar", "scroll_track", AccentMuted, blocksClicks: true);
+            track.anchorMin = new Vector2(1f, 0f);
+            track.anchorMax = track.pivot = Vector2.one;
+            track.sizeDelta = new Vector2(11f, 0f);
+            var handle = CreateSkinned(track, "Handle", "scroll_handle", AccentCeladon, blocksClicks: true);
+            handle.sizeDelta = Vector2.zero;
+            var bar = track.gameObject.AddComponent<Scrollbar>();
+            bar.direction = Scrollbar.Direction.BottomToTop;
+            bar.handleRect = handle;
+            bar.targetGraphic = handle.GetComponent<Image>();
+            scroll.verticalScrollbar = bar;
+            scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHideAndExpandViewport;
+            scroll.verticalScrollbarSpacing = 5f;
             return root;
         }
 
@@ -741,6 +1063,10 @@ namespace Qqtang.UnityClient.UI
             }
         }
 
+        private static readonly string[] TeamRibbons = { "ribbon_red", "ribbon_blue", "ribbon_green", "ribbon_gold", "ribbon_purple", "ribbon_cyan", "ribbon_pink", "ribbon_grey" };
+
+        public static string TeamRibbon(byte teamId) => TeamRibbons[teamId >= 1 && teamId <= 8 ? teamId - 1 : 7];
+
         private static readonly string[] TeamNames = { "红队", "蓝队", "绿队", "金队", "紫队", "青队", "粉队", "灰队" };
 
         public static string TeamName(byte teamId) => teamId >= 1 && teamId <= 8 ? TeamNames[teamId - 1] : "未分队";
@@ -748,203 +1074,16 @@ namespace Qqtang.UnityClient.UI
         private static bool IsNearly(Color a, Color b) =>
             Mathf.Abs(a.r - b.r) < 0.02f && Mathf.Abs(a.g - b.g) < 0.02f && Mathf.Abs(a.b - b.b) < 0.02f;
 
-        // ---------------------------------------------------------------- compatibility helpers for existing screens
-
-        public static RectTransform CreateSpringShellFrame(Transform parent, string name, Vector2 outerSize, string plaqueTitle, out RectTransform shellRoot)
+        /// <summary>One entry of the navigation at the top of the screen.</summary>
+        public static Button CreateTabButton(Transform parent, string label, Action onClick, float width = 82f, float height = 40f)
         {
-            if (Art != null && Art.TryGetUiSkin("window", out _))
-            {
-                shellRoot = CreateWindow(parent, name, plaqueTitle ?? string.Empty, out var body);
-                shellRoot.anchorMin = shellRoot.anchorMax = shellRoot.pivot = new Vector2(0.5f, 0.5f);
-                shellRoot.sizeDelta = outerSize;
-                return body;
-            }
-
-            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
-            go.transform.SetParent(parent, false);
-            shellRoot = go.GetComponent<RectTransform>();
-            shellRoot.anchorMin = shellRoot.anchorMax = shellRoot.pivot = new Vector2(0.5f, 0.5f);
-            shellRoot.sizeDelta = outerSize;
-
-            var img = go.GetComponent<Image>();
-            Sprite springShell = Art?.GetSpringWindowFrameSprite();
-            if (springShell != null)
-            {
-                img.sprite = springShell;
-                img.type = Image.Type.Simple;
-                img.preserveAspect = false;
-                img.color = Color.white;
-                if (!string.IsNullOrEmpty(plaqueTitle))
-                {
-                    var titleText = CreateText(shellRoot, plaqueTitle, 18, GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-                    AddTextShadow(titleText.gameObject, new Color(0.04f, 0.14f, 0.10f, 0.90f));
-                    var tRt = titleText.rectTransform;
-                    tRt.anchorMin = new Vector2(0.30f, 0.855f);
-                    tRt.anchorMax = new Vector2(0.70f, 0.950f);
-                    tRt.offsetMin = tRt.offsetMax = Vector2.zero;
-                }
-                var inner = CreateEmpty(shellRoot, "InnerContent");
-                inner.anchorMin = new Vector2(0.085f, 0.085f);
-                inner.anchorMax = new Vector2(0.915f, 0.825f);
-                inner.offsetMin = inner.offsetMax = Vector2.zero;
-                return inner;
-            }
-
-            Dress(img, "window", BgSlateCard);
-            var fallbackInner = CreateEmpty(shellRoot, "InnerContent");
-            Stretch(fallbackInner, 24f, 20f, 24f, 24f);
-            return fallbackInner;
-        }
-
-        public static RectTransform CreateSpringSeatCard(Transform parent, string name)
-        {
-            if (Art != null && Art.TryGetUiSkin("seat", out _))
-            {
-                var rt = CreateSkinned(parent, name, "seat", BgSlateLight, blocksClicks: true);
-                AttachContactShadow(rt.GetComponent<Image>(), -2.2f, 0.15f);
-                return rt;
-            }
-            Sprite seatSprite = Art?.GetSeatCardSpringSprite();
-            if (seatSprite != null)
-            {
-                var go = new GameObject(name, typeof(RectTransform), typeof(Image));
-                go.transform.SetParent(parent, false);
-                var img = go.GetComponent<Image>();
-                img.sprite = seatSprite;
-                img.type = Image.Type.Sliced;
-                img.pixelsPerUnitMultiplier = 3.8f;
-                img.color = Color.white;
-                return go.GetComponent<RectTransform>();
-            }
-            return CreatePanel(parent, name, BgSlateLight, BorderSubtle);
-        }
-
-        public static void ApplyHudBarSkin(RectTransform bar)
-        {
-            if (bar == null || Art == null || !bar.TryGetComponent(out Image img)) return;
-            if (Art.TryGetUiSkin("capsule_dark", out _))
-            {
-                Dress(img, "capsule_dark", BgHudDark);
-                if (bar.TryGetComponent(out Outline ol)) UnityEngine.Object.Destroy(ol);
-                return;
-            }
-            Sprite hudSprite = Art.GetHudBarSpringSprite();
-            if (hudSprite == null) return;
-            img.sprite = hudSprite;
-            img.type = Image.Type.Sliced;
-            img.pixelsPerUnitMultiplier = 1.6f;
-            img.color = Color.white;
-            if (bar.TryGetComponent(out Outline outline)) UnityEngine.Object.Destroy(outline);
-        }
-
-        public static RectTransform CreateWindowFrame(Transform parent, string name)
-        {
-            if (Art != null && Art.TryGetUiSkin("window", out _))
-                return CreatePanel(parent, name, BgSlateCard);
-
-            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
-            go.transform.SetParent(parent, false);
-            var img = go.GetComponent<Image>();
-            Sprite frame = Art?.GetSlicedUiSprite("ui/dialog_frame_spring", new Vector4(180f, 180f, 180f, 180f))
-                        ?? Art?.GetSlicedUiSprite("ui/window_frame", new Vector4(72f, 72f, 72f, 72f));
-            if (frame != null)
-            {
-                img.sprite = frame;
-                img.type = Image.Type.Sliced;
-                img.pixelsPerUnitMultiplier = frame.texture.width > 1000 ? 4.2f : 2.6f;
-                img.color = Color.white;
-            }
-            else
-            {
-                img.color = BgSlateCard;
-                var outline = go.AddComponent<Outline>();
-                outline.effectColor = BorderGold;
-                outline.effectDistance = new Vector2(2f, -2f);
-            }
-            return go.GetComponent<RectTransform>();
-        }
-
-        public static RectTransform CreateTitlePlaque(Transform parent, string title, int fontSize = 18, float height = 40f)
-        {
-            RectTransform rt;
-            if (Art != null && Art.TryGetUiSkin("plaque", out _))
-            {
-                rt = CreateSkinned(parent, "Plaque_" + title, "plaque", AccentCeladon);
-                AttachContactShadow(rt.GetComponent<Image>(), -2.6f, 0.22f, jadeShadow: true);
-            }
-            else
-            {
-                var go = new GameObject("Plaque_" + title, typeof(RectTransform), typeof(Image));
-                go.transform.SetParent(parent, false);
-                var img = go.GetComponent<Image>();
-                Sprite plaque = Art?.GetSlicedUiSprite("ui/title_plaque", new Vector4(140f, 48f, 140f, 48f));
-                if (plaque != null)
-                {
-                    img.sprite = plaque;
-                    img.type = Image.Type.Sliced;
-                    img.pixelsPerUnitMultiplier = 3.2f;
-                    img.color = Color.white;
-                }
-                else
-                {
-                    img.color = AccentCeladon;
-                }
-                rt = go.GetComponent<RectTransform>();
-            }
-
-            var txt = CreateText(rt, title, fontSize, TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-            Stretch(txt.rectTransform, 28f, 4f, 28f, 4f);
-            AddTextOutlineAndShadow(txt, new Color(0.02f, 0.15f, 0.10f, 0.88f), new Color(0.01f, 0.10f, 0.06f, 0.82f));
-            SetLayout(rt.gameObject, prefH: height);
-            return rt;
-        }
-
-        public static Button CreateTabButton(Transform parent, string label, string iconKey, Action onClick, float width = 104f, float height = 38f)
-        {
-            var btn = NewButton(parent, "Tab_" + label, "btn_cream", AccentMuted, onClick);
-            AddHLayout(btn.gameObject, 4f, 10, 4, TextAnchor.MiddleCenter);
-            Sprite icon = !string.IsNullOrEmpty(iconKey) ? (Art?.GetUiIconSprite(iconKey) ?? Icon(iconKey)) : null;
-            if (icon != null)
-            {
-                var iImg = CreatePicture(btn.transform, "Icon", icon, 20f, 20f);
-                iImg.raycastTarget = false;
-            }
-            var txt = CreateLabel(btn.transform, label, 14, TextInk, TextAnchor.MiddleCenter);
-            SetLayout(txt.gameObject, flexW: 1f, prefH: height - 8f);
-            SetLayout(btn.gameObject, width > 0f ? width : -1f, height > 0f ? height : -1f);
-            ApplyTabVisual(btn, false);
+            var btn = NewButton(parent, "Tab_" + label, "nav_off", AccentMuted, onClick);
+            var txt = OneLine(CreateLabel(btn.transform, label, 20, TextInk, TextAnchor.MiddleCenter));
+            Stretch(txt.rectTransform, 8f, 1f, 8f, 1f);
+            SetLayout(btn.gameObject, width, height);
             return btn;
         }
 
-        public static void ApplyTabVisual(Button btn, bool active)
-        {
-            if (btn == null) return;
-            var img = btn.GetComponent<Image>();
-            if (img != null)
-            {
-                if (Art != null && Art.TryGetUiSkin(active ? "btn_jade" : "btn_cream", out _))
-                {
-                    Dress(img, active ? "btn_jade" : "btn_cream", active ? AccentCeladon : AccentMuted);
-                }
-                else
-                {
-                    Sprite sp = Art?.GetSlicedUiSprite(active ? "ui/controls/tab_active" : "ui/controls/tab_normal", new Vector4(24f, 18f, 24f, 22f));
-                    if (sp != null)
-                    {
-                        img.sprite = sp;
-                        img.type = Image.Type.Sliced;
-                        img.pixelsPerUnitMultiplier = 2.2f;
-                        img.color = Color.white;
-                    }
-                    else
-                    {
-                        img.color = active ? AccentCeladon : AccentMuted;
-                    }
-                }
-            }
-            var txt = btn.GetComponentInChildren<Text>();
-            if (txt != null)
-                txt.color = active ? TextOnDark : TextInk;
-        }
+        public static void ApplyTabVisual(Button btn, bool active) => SetChoice(btn, active, "nav_on", "nav_off");
     }
 }

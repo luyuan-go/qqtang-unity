@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Qqtang.Core.Commerce;
 using Qqtang.Core.Protocol;
@@ -66,7 +67,7 @@ namespace Qqtang.Core.State
         public int BaseSpeed;
         public int BaseBombs;
         public int BasePower;
-        public bool PurpleDiamondOnly;
+        public bool RandomOnly; // the server hands these two out by lot and refuses a player who asks for them (role-rules.json)
     }
 
     /// <summary>Zero-P2W pure cosmetic hero appearance from the Five Chinese Classics (Three Kingdoms / Water Margin / Journey to the West / Shanhaijing / Fengshen).</summary>
@@ -100,6 +101,13 @@ namespace Qqtang.Core.State
         public readonly List<ShopCommodityEntry> ShopCommodities = new List<ShopCommodityEntry>();
         public readonly List<CombineRecipeEntry> CombineRecipes = new List<CombineRecipeEntry>();
         public readonly Dictionary<uint, PetCatalogEntry> PetsByTypeId = new Dictionary<uint, PetCatalogEntry>();
+        /// <summary>The experience a pet needs for level 1, 2, 3 …</summary>
+        public readonly List<uint> PetExperience = new List<uint>();
+        public readonly Dictionary<byte, string> PetSkillNames = new Dictionary<byte, string>();
+        /// <summary>The pet that hatches from a pet card.</summary>
+        public readonly Dictionary<ushort, uint> PetCards = new Dictionary<ushort, uint>();
+        /// <summary>What a pet card, pet food or skill book does, by item id.</summary>
+        public readonly Dictionary<ushort, string> PetItemNotes = new Dictionary<ushort, string>();
         private bool _mapDescLoaded;
 
         public const ushort VipCardItemId = 121;
@@ -194,8 +202,8 @@ namespace Qqtang.Core.State
             new RoleInfoEntry { RoleId = 7,  DaoistName = "火影",     ClassicName = "火影",     BaseSpeed = 3, BaseBombs = 1, BasePower = 3 },
             new RoleInfoEntry { RoleId = 8,  DaoistName = "小倩",     ClassicName = "小倩",     BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
             new RoleInfoEntry { RoleId = 9,  DaoistName = "春丽",     ClassicName = "春丽",     BaseSpeed = 5, BaseBombs = 2, BasePower = 3 },
-            new RoleInfoEntry { RoleId = 10, DaoistName = "哪吒",     ClassicName = "哪吒",     BaseSpeed = 5, BaseBombs = 3, BasePower = 4, PurpleDiamondOnly = true },
-            new RoleInfoEntry { RoleId = 11, DaoistName = "糖果公主", ClassicName = "糖果公主", BaseSpeed = 5, BaseBombs = 3, BasePower = 4, PurpleDiamondOnly = true },
+            new RoleInfoEntry { RoleId = 10, DaoistName = "哪吒",     ClassicName = "哪吒",     BaseSpeed = 5, BaseBombs = 3, BasePower = 4, RandomOnly = true },
+            new RoleInfoEntry { RoleId = 11, DaoistName = "糖果公主", ClassicName = "糖果公主", BaseSpeed = 5, BaseBombs = 3, BasePower = 4, RandomOnly = true },
             new RoleInfoEntry { RoleId = 13, DaoistName = "玛利亚",   ClassicName = "玛利亚",   BaseSpeed = 4, BaseBombs = 2, BasePower = 3 },
             new RoleInfoEntry { RoleId = 14, DaoistName = "海王子",   ClassicName = "海王子",   BaseSpeed = 5, BaseBombs = 1, BasePower = 2 },
             new RoleInfoEntry { RoleId = 15, DaoistName = "泰坦",     ClassicName = "泰坦",     BaseSpeed = 4, BaseBombs = 2, BasePower = 3 },
@@ -208,12 +216,13 @@ namespace Qqtang.Core.State
         };
 
         // 25 Zero-P2W Chinese Classics & Mythology pure-cosmetic heroes (5 per classic, backed by 512px HD sheets)
+        // Roles 13-16 sign in only on an account with the purple diamond flag: the server's config gives it to everybody ("identity": 8192).
         public static readonly MythHeroEntry[] MythHeroes =
         {
             new MythHeroEntry { Slug = "guanyu",      Name = "关羽",     Series = "三国",   BaseRoleId = 1 },
             new MythHeroEntry { Slug = "zhaoyun",     Name = "赵云",     Series = "三国",   BaseRoleId = 14 },
             new MythHeroEntry { Slug = "zhugeliang",  Name = "诸葛亮",   Series = "三国",   BaseRoleId = 19 },
-            new MythHeroEntry { Slug = "lvbu",        Name = "吕布",     Series = "三国",   BaseRoleId = 10 },
+            new MythHeroEntry { Slug = "lvbu",        Name = "吕布",     Series = "三国",   BaseRoleId = 22 },
             new MythHeroEntry { Slug = "diaochan",    Name = "貂蝉",     Series = "三国",   BaseRoleId = 2 },
             new MythHeroEntry { Slug = "wusong",      Name = "武松",     Series = "水浒",   BaseRoleId = 5 },
             new MythHeroEntry { Slug = "luzhishen",   Name = "鲁智深",   Series = "水浒",   BaseRoleId = 3 },
@@ -229,11 +238,11 @@ namespace Qqtang.Core.State
             new MythHeroEntry { Slug = "baize",       Name = "白泽",     Series = "山海经", BaseRoleId = 22 },
             new MythHeroEntry { Slug = "jingwei",     Name = "精卫",     Series = "山海经", BaseRoleId = 18 },
             new MythHeroEntry { Slug = "xingtian",    Name = "刑天",     Series = "山海经", BaseRoleId = 15 },
-            new MythHeroEntry { Slug = "yinglong",    Name = "应龙",     Series = "山海经", BaseRoleId = 10 },
+            new MythHeroEntry { Slug = "yinglong",    Name = "应龙",     Series = "山海经", BaseRoleId = 22 },
             new MythHeroEntry { Slug = "jiangziya",   Name = "姜子牙",   Series = "封神",   BaseRoleId = 19 },
             new MythHeroEntry { Slug = "yangjian",    Name = "杨戬",     Series = "封神",   BaseRoleId = 7 },
-            new MythHeroEntry { Slug = "lotus_nezha", Name = "莲花哪吒", Series = "封神",   BaseRoleId = 10 },
-            new MythHeroEntry { Slug = "daji",        Name = "妲己",     Series = "封神",   BaseRoleId = 11 },
+            new MythHeroEntry { Slug = "lotus_nezha", Name = "莲花哪吒", Series = "封神",   BaseRoleId = 22 },
+            new MythHeroEntry { Slug = "daji",        Name = "妲己",     Series = "封神",   BaseRoleId = 9 },
             new MythHeroEntry { Slug = "leizhenzi",   Name = "雷震子",   Series = "封神",   BaseRoleId = 14 },
         };
 
@@ -260,7 +269,7 @@ namespace Qqtang.Core.State
         }
 
         public string GetMapName(ushort mapId) =>
-            mapId == 0 ? "随机地图" : (MapsById.TryGetValue(mapId, out var m) ? m.Name : $"地图#{mapId}");
+            mapId == 0 ? "随机地图" : (MapsById.TryGetValue(mapId, out var m) ? m.Name : $"地图 {mapId}");
 
         public static string GetFamilyLabel(string family)
         {
@@ -288,7 +297,7 @@ namespace Qqtang.Core.State
         }
 
         public string GetItemName(ushort itemId) =>
-            ItemsById.TryGetValue(itemId, out var it) ? it.Name : $"道具#{itemId}";
+            ItemsById.TryGetValue(itemId, out var it) ? it.Name : $"道具 {itemId}";
 
         public string GetItemCategory(ushort itemId) =>
             ItemsById.TryGetValue(itemId, out var it) ? it.Category : "item";
@@ -421,7 +430,7 @@ namespace Qqtang.Core.State
         }
 
         public string GetPetTypeName(uint petTypeId) =>
-            PetsByTypeId.TryGetValue(petTypeId, out var p) ? p.Name : $"灵宠#{petTypeId}";
+            PetsByTypeId.TryGetValue(petTypeId, out var p) ? p.Name : $"灵宠 {petTypeId}";
 
         public StaticCatalogs()
         {
@@ -670,7 +679,7 @@ namespace Qqtang.Core.State
                     }
                     else
                     {
-                        AddMap(id, string.IsNullOrEmpty(name) ? $"地图#{id}" : name, true, fam, playerLimit, minPoints, selectable, requiresItemField, fileName);
+                        AddMap(id, string.IsNullOrEmpty(name) ? $"地图 {id}" : name, true, fam, playerLimit, minPoints, selectable, requiresItemField, fileName);
                     }
                 }
                 if (parsedPve.Count > 0)
@@ -703,7 +712,7 @@ namespace Qqtang.Core.State
                     ushort id = (ushort)GetInt(obj, "map_id");
                     string name = GetString(obj, "map_name");
                     bool tf = GetBool(obj, "transformation_items_enabled");
-                    if (id > 0) AddMap(id, string.IsNullOrEmpty(name) ? $"地图#{id}" : name, tf);
+                    if (id > 0) AddMap(id, string.IsNullOrEmpty(name) ? $"地图 {id}" : name, tf);
                 }
             }
             catch { }
@@ -787,9 +796,25 @@ namespace Qqtang.Core.State
                         Description = GetString(obj, "description")
                     };
                 }
+                foreach (object step in Entries(root, "experience_thresholds")) PetExperience.Add(Convert.ToUInt32(step));
+                foreach (object s in Entries(root, "skills"))
+                    if (s is Dictionary<string, object> skill) PetSkillNames[(byte)GetInt(skill, "skill_id")] = GetString(skill, "name");
+                foreach (string list in new[] { "card_links", "foods", "skill_books" })
+                    foreach (object e in Entries(root, list))
+                    {
+                        if (!(e is Dictionary<string, object> thing)) continue;
+                        ushort id = (ushort)GetInt(thing, "item_id");
+                        PetItemNotes[id] = !thing.TryGetValue("effect", out object effect) ? GetString(thing, "description")
+                            : string.Join(" ", new[] { ("体力", "loyalty"), ("成长", "experience"), ("心情", "mood") }.Select(x => (x.Item1, gain: GetInt((Dictionary<string, object>)effect, x.Item2)))
+                                .Where(x => x.gain > 0).Select(x => $"{x.Item1}+{x.gain}"));
+                        if (list == "card_links") PetCards[id] = (uint)GetInt(thing, "pet_type_id");
+                    }
             }
             catch { }
         }
+
+        private static List<object> Entries(Dictionary<string, object> root, string key) =>
+            root.TryGetValue(key, out object list) && list is List<object> entries ? entries : new List<object>();
 
         private void TryLoadCommodityIni(string path)
         {

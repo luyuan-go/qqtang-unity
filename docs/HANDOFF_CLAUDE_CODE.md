@@ -811,6 +811,8 @@ UI 重构或接入正式 Prefab / Canvas 时，**不要把协议或模拟逻辑�
 | `BattleTouchControlsView.cs` | 移动端 4 向玉盘摇杆 + 放泡/道具快捷按钮 | 支持动态浮现摇杆 + 滑动变向 + 自定义布局 |
 | `SafeAreaFitter.cs` | 刘海屏/挖孔屏安全区适配 | 保留并确保所有新 Prefab 根节点挂接 |
 
+> **2027-01-01 起界面以 [UI_KIT.md](UI_KIT.md) 为准**：每一页都用 v7 零件重做了，下面说的 v6 窗框、按钮和座位卡不再使用，图只是还留在缓存里。在游戏里要看的见 [HANDOFF_GEMINI.md](HANDOFF_GEMINI.md) 第 14 节。
+
 ### 阶段二 UI 实施状态（Gemini，2026-12-01）
 已全部落地并通过 `CoreTests`（23/23 PASS）与 Unity `7000.0.0a22` CoreCLR 无头编译（`Errors=0 Warnings=0`）：
 - **战斗 HUD 零每帧 GC**（`BattleHudAndSettlementView.cs`）：`UpdateHud` 全部改为按剩余秒数、角色状态、比分与遥测数值脏检查 + 复用 `StringBuilder` 更新，接入 `QqtangSessionClient.LastHelloRttMs`（Ping）与 `Rule1BattleSimulation.TryGetPeerClockLeadMs`（对端时钟领先量）实时显示。

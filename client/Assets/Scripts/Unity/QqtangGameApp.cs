@@ -9,6 +9,7 @@ using Qqtang.Core.Protocol;
 using Qqtang.Core.State;
 using Qqtang.UnityClient.UI;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace Qqtang.UnityClient
@@ -161,8 +162,9 @@ namespace Qqtang.UnityClient
             string host = PlayerPrefs.GetString("qqt_host", "127.0.0.1");
             int port = PlayerPrefs.GetInt("qqt_port", 18000);
             uint uin = (uint)Mathf.Max(0, PlayerPrefs.GetInt("qqt_uin", 1000001));
-            byte role = (byte)Mathf.Clamp(PlayerPrefs.GetInt("qqt_role", 1), 1, 4);
-            _loginView.ApplySavedDefaults(host, port, uin, role);
+            var hero = StaticCatalogs.GetRole((byte)PlayerPrefs.GetInt("qqt_role", 1));
+            _hero = hero.RandomOnly ? (byte)1 : hero.RoleId;
+            _loginView.ApplySavedDefaults(host, port, uin, _hero);
 
             float master = PlayerPrefs.GetFloat("qqt_master", 0.85f);
             float bgm = PlayerPrefs.GetFloat("qqt_bgm", 0.38f);
@@ -254,24 +256,15 @@ namespace Qqtang.UnityClient
             _loginView = new LoginPanelView(_canvas.transform, ctx);
             _lobbyView = new LobbyAndNavView(_canvas.transform, ctx);
             _ecoView = new InventoryShopCraftView(_lobbyView.ContentArea, ctx);
-            _socialView = new PetAndSocialView(_lobbyView.ContentArea, ctx);
+            _socialView = new PetAndSocialView(_lobbyView.ContentArea, ctx, (uin, name) => { SelectMainTab(MainTab.Lobby); _lobbyView.SetWhisper(uin, name); });
             _commerceView = new CommerceView(_lobbyView.ContentArea, _lobbyView.ShellRoot, ctx, _ecoView);
             _roomView = new RoomPanelView(_canvas.transform, ctx);
             _battleView = new BattleHudAndSettlementView(_canvas.transform, ctx);
 
             _lobbyView.OnTabSelected = SelectMainTab;
 
-            // Floating Toast Banner (top-center, jade-gold plaque)
-            _toastPanel = UiFactory.CreatePanel(_canvas.transform, "ToastBanner", UiFactory.BgHudDark, UiFactory.BorderGold);
-            _toastPanel.anchorMin = new Vector2(0.5f, 1f);
-            _toastPanel.anchorMax = new Vector2(0.5f, 1f);
-            _toastPanel.pivot = new Vector2(0.5f, 1f);
-            _toastPanel.anchoredPosition = new Vector2(0f, -64f);
-            _toastPanel.sizeDelta = new Vector2(580f, 38f);
-            _toastText = UiFactory.CreateText(_toastPanel, "", 14, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.AddTextShadow(_toastText.gameObject, new Color(0f, 0f, 0f, 0.75f));
-            UiFactory.Stretch(_toastText.rectTransform, 12, 4, 12, 4);
-            _toastPanel.gameObject.SetActive(false);
+            // Short messages, over everything else at the top of the screen
+            _toastPanel = UiFactory.CreateToast(_canvas.transform, out _toastText);
         }
 
         private void BindStoreEvents()
@@ -321,6 +314,10 @@ namespace Qqtang.UnityClient
             if (_screen == ClientScreenState.Login && screen != ClientScreenState.Login)
                 _helloTimer = HelloIntervalSeconds;
             _screen = screen;
+            UiDialogs.CloseAll();
+            if (screen != ClientScreenState.Battle && _canvas.transform.Find("Hint") is Transform hint) hint.gameObject.SetActive(false);
+            // In a round the keys steer the hero: Space must not press the button that was clicked last as well.
+            if (EventSystem.current != null) EventSystem.current.sendNavigationEvents = screen != ClientScreenState.Battle;
             _loginView.SetVisible(screen == ClientScreenState.Login);
             _lobbyView.SetShellVisible(screen == ClientScreenState.MainShell);
             _roomView.SetVisible(screen == ClientScreenState.Room);
@@ -367,11 +364,13 @@ namespace Qqtang.UnityClient
             _commerceView.SetActiveView(tab); // last: it decides which page of the 商城 tab shows
         }
 
+        /// <summary>A short line for the player, for a view that has done something by itself.</summary>
+        public void ShowNotice(string message) => ShowToast(message);
+
         private void ShowToast(string message)
         {
             if (string.IsNullOrEmpty(message)) return;
-            _toastText.text = message;
-            _toastPanel.gameObject.SetActive(true);
+            UiFactory.ShowToast(_toastPanel, _toastText, message);
             _toastTimer = 3.2f;
         }
 
@@ -413,8 +412,8 @@ namespace Qqtang.UnityClient
                 _store.ResetAll();
                 _sim = null;
                 SetScreen(ClientScreenState.Login);
-                _loginView.SetStatus("与服务端连接已断开，请重新登录。");
-                ShowToast("与服务端连接已断开");
+                _loginView.SetStatus("和服务器的连接断开了，请重新登录");
+                ShowToast("和服务器的连接断开了");
                 return;
             }
 
@@ -458,7 +457,7 @@ namespace Qqtang.UnityClient
             if (_sim != null) _sim.ClockBehindMs = (uint)Math.Max(0L, _battleClock.ElapsedMilliseconds - _sim.ElapsedMs);
 
             while (_session.TryDequeueDiagnostic(out string diag))
-                ShowToast(diag);
+                Debug.LogWarning(diag);
 
             while (_session.TryDequeueTcpPacket(out var pkt))
                 _store.ApplyServerPacket(pkt);
@@ -638,6 +637,12 @@ namespace Qqtang.UnityClient
         /// </summary>
         private void AssignBattleCosmetics(List<PlayerGameInfoData> players)
         {
+            _arenaView.NamesByPlayer.Clear();
+            foreach (var p in players)
+            {
+                string name = _battleView.NameOf(p.PlayerId, _isOfflineSolo);
+                _arenaView.NamesByPlayer[p.PlayerId] = name.Length > 7 ? name.Substring(0, 6) + "…" : name;
+            }
             _arenaView.CosmeticsByPlayer.Clear();
             if (ClassicDisplay) return;
             foreach (var p in players)
@@ -779,7 +784,7 @@ namespace Qqtang.UnityClient
             AssignBattleCosmetics(begin.Players);
             _arenaView.BuildArena(_sim);
             SetScreen(ClientScreenState.Battle);
-            ShowToast($"对局开始！地图: {_catalogs.GetMapName((ushort)begin.MapId)}");
+            ShowToast($"对局开始 · {UiFactory.MapName(_catalogs, (ushort)begin.MapId)}");
         }
 
         public void StartOfflineSoloMatch(byte playerRoleId, int botCount, OfflinePracticeMode mode = OfflinePracticeMode.Classic, ushort mapId = 201)
@@ -844,7 +849,7 @@ namespace Qqtang.UnityClient
                 case OfflinePracticeMode.BoxPush: modeName = "推箱大战"; break;
                 default: modeName = $"1v{bots} 演武"; break;
             }
-            ShowToast($"离线{modeName}开始（地图 {_catalogs.GetMapName(mapId)}），无需启动服务端！");
+            ShowToast($"{modeName}开始 · {UiFactory.MapName(_catalogs, mapId)}");
         }
 
         /// <summary>
@@ -875,6 +880,8 @@ namespace Qqtang.UnityClient
             RewindReplay();
             SetScreen(ClientScreenState.Battle);
         }
+
+        public bool IsReplay => _replay != null;
 
         private void RewindReplay()
         {
@@ -932,12 +939,12 @@ namespace Qqtang.UnityClient
 
         public void ToggleTouchControlsPreview()
         {
-            _forceTouchControls = !_forceTouchControls;
+            _forceTouchControls = !_battleView.TouchControls.Root.gameObject.activeSelf; // on a phone they show without being forced
             if (_battleView != null)
                 _battleView.TouchControls.SetMode(_forceTouchControls ? 1 : 2);
             PlayerPrefs.SetInt("qqt_force_touch", _forceTouchControls ? 1 : 0);
             PlayerPrefs.Save();
-            ShowToast(_forceTouchControls ? "已开启移动端触控摇杆与放泡键" : "已隐藏移动端触控摇杆");
+            ShowToast(_forceTouchControls ? "已显示触屏摇杆和按键" : "已隐藏触屏摇杆和按键");
         }
 
         private LoadedMapData LoadBattleMap(uint mapId)
@@ -976,7 +983,7 @@ namespace Qqtang.UnityClient
             }
             else
             {
-                ShowToast(itemId == 63 ? "需要被困且持有针才能自救" : "当前未持有该局内道具或无法释放");
+                ShowToast(itemId == 63 ? "被困住并且有针才能自救" : "现在用不了这个道具");
             }
         }
 
@@ -1007,7 +1014,7 @@ namespace Qqtang.UnityClient
             }
             else
             {
-                ShowToast("当前模式无可用绝技或背包未携带战备消耗品");
+                ShowToast("现在没有可用的绝技，也没有带上对局道具");
             }
         }
 
@@ -1017,7 +1024,7 @@ namespace Qqtang.UnityClient
             if (_sim.TryCancelPreparedProp())
             {
                 if (!_isOfflineSolo) FlushOutgoingBattleEvents();
-                ShowToast("已取消当前准备道具");
+                ShowToast("已取消");
             }
         }
 
@@ -1048,7 +1055,7 @@ namespace Qqtang.UnityClient
                     ? unchecked((uint)_store.CurrentGameBegin.ContinueId)
                     : 0xFFFFFFFFu;
                 await _session.SendAdventureNextMapAsync(_store.RoomId, continueId, 0, _sim.ElapsedMs);
-                ShowToast("已踏入探险传送门，等待服务端载入下一关...");
+                ShowToast("走进传送门，前往下一关");
             });
         }
 
@@ -1059,15 +1066,21 @@ namespace Qqtang.UnityClient
             if (!_isOfflineSolo) FlushOutgoingBattleEvents();
         }
 
+        /// <summary>A solo round starts from the title or, after the login, from the lobby. Back to where the player came from.</summary>
+        private void LeaveSoloRound()
+        {
+            _isOfflineSolo = false;
+            _offlineBots.Clear();
+            _sim = null;
+            SetScreen(!_store.IsLoggedIn ? ClientScreenState.Login : _store.InRoom ? ClientScreenState.Room : ClientScreenState.MainShell);
+        }
+
         public void ReturnToRoomAfterSettlement()
         {
             _audio.PlaySfx("ui-click", 0.5f);
             if (_isOfflineSolo)
             {
-                _isOfflineSolo = false;
-                _offlineBots.Clear();
-                _sim = null;
-                SetScreen(ClientScreenState.Login);
+                LeaveSoloRound();
                 return;
             }
             CloseBattleTraffic();
@@ -1077,18 +1090,18 @@ namespace Qqtang.UnityClient
 
         public async void RequestLogin(string host, int port, uint uin, string password, byte roleId)
         {
-            _loginView.SetStatus($"正在连接 {host}:{port} ...", busy: true);
+            _loginView.SetStatus("正在进入灵葫堂…", busy: true);
             try
             {
                 var login = await _session.ConnectAndLoginAsync(host, port, uin, password, roleId);
                 PlayerPrefs.SetString("qqt_host", host);
                 PlayerPrefs.SetInt("qqt_port", port);
                 PlayerPrefs.SetInt("qqt_uin", unchecked((int)uin));
-                PlayerPrefs.SetInt("qqt_role", roleId);
+                PlayerPrefs.SetInt("qqt_role", _hero = roleId);
                 PlayerPrefs.Save();
                 _store.ApplyLogin(login, uin, _session.Nickname, _session.Gender);
                 _roundGameId = 0; // the server takes a report only over the connection the round was played on
-                _loginView.SetStatus("登录成功！", busy: false);
+                _loginView.SetStatus(string.Empty);
                 SetScreen(ClientScreenState.MainShell);
                 ShowToast($"欢迎回到灵葫堂，{_session.Nickname}！");
                 RequestRefreshLobby();
@@ -1100,7 +1113,8 @@ namespace Qqtang.UnityClient
             }
             catch (Exception ex)
             {
-                _loginView.SetStatus($"登录失败: {ex.Message}", busy: false);
+                Debug.LogWarning(ex);
+                _loginView.SetStatus(ex is InvalidOperationException ? ServerWords(ex.Message) : "连不上服务器，请检查网络后再试");
             }
         }
 
@@ -1113,7 +1127,7 @@ namespace Qqtang.UnityClient
                 _commerce.SignOut();
                 _store.ResetAll();
                 SetScreen(ClientScreenState.Login);
-                _loginView.SetStatus("已安全注销。");
+                _loginView.SetStatus("已退出账号");
             });
         }
 
@@ -1134,7 +1148,7 @@ namespace Qqtang.UnityClient
             {
                 var m = await _session.GetGameMoneyAsync();
                 if (m.ResultId == 0) _store.UpdateMoney(m.Money);
-                ShowToast($"当前糖币余额: {m.Money}");
+                ShowToast($"糖币余额 {UiFactory.Number(m.Money)}");
             });
         }
 
@@ -1143,17 +1157,18 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 ushort rid = await _session.CreateRoomAsync(name, flag, gameType, password);
-                var enter = await _session.EnterRoomAsync(rid, _session.RoleId, password);
+                var enter = await _session.EnterRoomAsync(rid, _hero, password);
                 _store.ApplyEnterRoom(enter, name);
                 if (gameType == RoomGameType.CompetitiveNoItem || gameType == RoomGameType.CompetitiveItem)
                 {
                     uint myPoints = _store.GameInfo != null ? _store.GameInfo.Point : 0u;
-                    bool hasVip = _store.HasActiveItem(StaticCatalogs.VipCardItemId);
+                    bool hasVip = _store.OwnsItem(StaticCatalogs.VipCardItemId);
                     ushort defaultMap = _catalogs.GetDefaultMapIdForRoomType(gameType, myPoints, hasVip);
                     await _session.SelectMapAsync(rid, defaultMap, gameType);
                     _store.ApplyLocalMapSelected(defaultMap);
                 }
                 SetScreen(ClientScreenState.Room);
+                await SeatMyHeroAsync(rid, enter.Players);
             });
         }
 
@@ -1161,10 +1176,10 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                var enter = await _session.EnterRoomAsync(roomId, _session.RoleId, password);
+                var enter = await _session.EnterRoomAsync(roomId, _hero, password);
                 if (enter.ResultId != 0)
                 {
-                    ShowToast($"进入房间失败 (code={enter.ResultId})");
+                    ShowToast("进不去这个房间：可能满员、已开局，或者密码不对");
                     return;
                 }
                 _store.ApplyEnterRoom(enter, roomName);
@@ -1179,22 +1194,27 @@ namespace Qqtang.UnityClient
                 var join = await _session.QuickJoinRoomAsync(gameType);
                 if (join.ResultId != 0)
                 {
-                    ShowToast("暂无可快速加入的等待房间，可新建一个房间。");
+                    ShowToast("现在没有等人的房间，自己开一间吧");
                     return;
                 }
                 _store.ApplyJoinRoom(join);
                 SetScreen(ClientScreenState.Room);
+                await SeatMyHeroAsync(join.RoomId, join.Players);
             });
+        }
+
+        /// <summary>Whoever makes a room or joins quickly is seated by the server with the hero it knew before.</summary>
+        private async Task SeatMyHeroAsync(ushort roomId, List<RoomMemberData> players)
+        {
+            var me = players.Find(p => p.PlayerId == _store.PlayerId);
+            if (me?.GameInfo != null && me.GameInfo.RoleId != _hero) await _session.ChangeRoleAsync(roomId, _hero);
         }
 
         public async void RequestLeaveRoom()
         {
             if (_isOfflineSolo)
             {
-                _isOfflineSolo = false;
-                _offlineBots.Clear();
-                _sim = null;
-                SetScreen(ClientScreenState.Login);
+                LeaveSoloRound();
                 return;
             }
             CloseBattleTraffic();
@@ -1212,7 +1232,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 uint myPoints = _store.GameInfo != null ? _store.GameInfo.Point : 0u;
-                bool hasVip = _store.HasActiveItem(StaticCatalogs.VipCardItemId);
+                bool hasVip = _store.OwnsItem(StaticCatalogs.VipCardItemId);
                 if (!_catalogs.ValidateCompetitiveMapSelection(mapId, _store.GameType, _store.RoomMembers.Count, myPoints, hasVip, out string rejectReason))
                 {
                     ShowToast(rejectReason);
@@ -1221,7 +1241,7 @@ namespace Qqtang.UnityClient
                 await _session.SelectMapAsync(_store.RoomId, mapId, _store.GameType);
                 // Server broadcasts 0x0079 only to peers (excluding room owner), so confirm locally after 0x0078 succeeds.
                 _store.ApplyLocalMapSelected(mapId);
-                ShowToast($"已切换地图: {_catalogs.GetMapName(mapId)} (#{mapId})");
+                ShowToast($"地图换成了「{UiFactory.MapName(_catalogs, mapId)}」");
             });
         }
 
@@ -1235,12 +1255,12 @@ namespace Qqtang.UnityClient
                 if (next == RoomGameType.CompetitiveNoItem || next == RoomGameType.CompetitiveItem)
                 {
                     uint myPoints = _store.GameInfo != null ? _store.GameInfo.Point : 0u;
-                    bool hasVip = _store.HasActiveItem(StaticCatalogs.VipCardItemId);
+                    bool hasVip = _store.OwnsItem(StaticCatalogs.VipCardItemId);
                     ushort defaultMap = _catalogs.GetDefaultMapIdForRoomType(next, myPoints, hasVip);
                     await _session.SelectMapAsync(_store.RoomId, defaultMap, next);
                     _store.ApplyLocalMapSelected(defaultMap);
                 }
-                ShowToast($"房间模式已切换为: {LobbyAndNavView.ModeLabel(next)}");
+                ShowToast($"模式换成了「{LobbyAndNavView.ModeLabel(next)}」");
             });
         }
 
@@ -1267,13 +1287,25 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 ushort res = await _session.KickOffPlayerAsync(_store.RoomId, playerId, uin);
-                if (res != 0) ShowToast("无法踢出该玩家（可能拥有防踢保护/紫钻）");
+                if (res != 0) ShowToast("请不走这位玩家，可能带着防踢卡");
             });
         }
 
         public async void RequestChangeTeam(byte teamId)
         {
             await RunSafeAsync(async () => await _session.ChangeTeamAsync(_store.RoomId, teamId));
+        }
+
+        private byte _hero = 1;
+
+        /// <summary>The player's hero from now on: remembered for the next start, taken into the next room, changed at once in the present one.</summary>
+        public void ChooseHero(byte roleId)
+        {
+            _hero = roleId;
+            PlayerPrefs.SetInt("qqt_role", roleId);
+            _loginView.ApplySavedDefaults(null, 0, 0, roleId); // the title page signs in with the hero it shows
+            if (_store.InRoom) RequestChangeRole(roleId);
+            else _store.GameInfo.RoleId = roleId;
         }
 
         public async void RequestChangeRole(byte roleId)
@@ -1290,10 +1322,10 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                byte next = (byte)(_store.HasActiveItem(itemId) ? 0 : 1);
+                byte next = (byte)(_store.HasActiveItem(itemId) ? 2 : 0); // the card counts unless it lies in the cabinet
                 await _session.SetItemStatusAsync(itemId, next);
                 _store.SetInventoryItemStatusLocal(itemId, next, 0);
-                ShowToast(next == 1 ? $"已启用 {_catalogs.GetItemName(itemId)}" : $"已停用 {_catalogs.GetItemName(itemId)}");
+                ShowToast(next == 0 ? $"已启用 {_catalogs.GetItemName(itemId)}" : $"已停用 {_catalogs.GetItemName(itemId)}，收进了收藏柜");
             });
         }
 
@@ -1306,7 +1338,7 @@ namespace Qqtang.UnityClient
                 _chatBgCursor = (_chatBgCursor + 1) % list.BackgroundIds.Count;
                 uint bgId = list.BackgroundIds[_chatBgCursor];
                 await _session.UseBackgroundAsync(_store.RoomId, bgId);
-                ShowToast($"聊天室背景已切换为 #{bgId}");
+                ShowToast("聊天室换了新背景");
             });
         }
 
@@ -1315,7 +1347,17 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 ushort res = await _session.StartGameAsync(_store.RoomId);
-                if (res != 0) ShowToast($"无法开始对局 (code=0x{res:X4}，请确认对手已准备或启用 AI对战卡)");
+                if (res == 0) return;
+                bool adventure = _store.GameType == RoomGameType.Adventure;
+                ShowToast(res switch // StartGameResult… of the server
+                {
+                    0xF002 => "还有道友没准备好",
+                    0xF003 => "队伍不对：至少要两队，每队人数一样",
+                    0xF004 when adventure => "一个人探险要有「单人探险卡」，商城里有",
+                    0xF004 when _store.HasActiveItem(SpecialItemIds.CompetitiveAiCard) => "一个人还不能开始，等道友进来吧", // no computer players on this server
+                    0xF004 => "一个人还不能开始：等道友进来，或者用「AI 对战卡」",
+                    _ => "现在还不能开始"
+                });
             });
         }
 
@@ -1324,7 +1366,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 ushort res = await _session.SendSectionChatAsync(text, smallBugle);
-                if (res != 0) ShowToast("发送大厅聊天失败");
+                if (res != 0) ShowToast("消息没有发出去");
             });
         }
 
@@ -1335,7 +1377,7 @@ namespace Qqtang.UnityClient
                 var res = await _session.SendAcrossSectionChatAsync(text, targetUin);
                 if (res.ResultId != 0)
                 {
-                    ShowToast($"跨区私聊失败 (code={res.ResultId})");
+                    ShowToast("私聊没有发出去，对方可能不在线");
                 }
                 else
                 {
@@ -1350,7 +1392,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 ushort res = await _session.SendRoomChatAsync(_store.RoomId, text);
-                if (res != 0) ShowToast("发送房间聊天失败");
+                if (res != 0) ShowToast("消息没有发出去");
             });
         }
 
@@ -1358,18 +1400,19 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                await _session.SetItemStatusAsync(itemId, newStatus, _session.RoleId);
+                string targetSlot = _catalogs.GetEquipmentSlot(itemId);
+                byte hero = string.IsNullOrEmpty(targetSlot) ? (byte)0 : _hero; // clothes belong to one hero, a potion goes with all of them
+                await _session.SetItemStatusAsync(itemId, newStatus, hero);
                 if (newStatus == 1)
                 {
                     // Server keeps one item per (uin, role_id, slot) via player_loadouts ON CONFLICT:
                     // clear any prior local item sharing the same slot on this role.
-                    string targetSlot = _catalogs.GetEquipmentSlot(itemId);
                     if (!string.IsNullOrEmpty(targetSlot))
                     {
                         for (int i = _store.Inventory.Count - 1; i >= 0; i--)
                         {
                             var other = _store.Inventory[i];
-                            if (other.Status == 1 && other.RoleId == _session.RoleId && other.ItemId != itemId &&
+                            if (other.Status == 1 && other.RoleId == _hero && other.ItemId != itemId &&
                                 _catalogs.GetEquipmentSlot(other.ItemId) == targetSlot)
                             {
                                 _store.SetInventoryItemStatusLocal(other.ItemId, 0, 0);
@@ -1377,8 +1420,8 @@ namespace Qqtang.UnityClient
                         }
                     }
                 }
-                _store.SetInventoryItemStatusLocal(itemId, newStatus, _session.RoleId);
-                ShowToast(newStatus == 1 ? "道具已装备/启用" : "道具已卸下");
+                _store.SetInventoryItemStatusLocal(itemId, newStatus, hero);
+                ShowToast(newStatus == 1 ? hero == 0 ? "下一局会带上它" : "已装备" : newStatus == 2 ? "已收进收藏柜" : "已放回背包");
             });
         }
 
@@ -1388,7 +1431,7 @@ namespace Qqtang.UnityClient
             {
                 var resp = await _session.QueryShopListAsync(_shopCatalogVersion);
                 if (resp.LatestShopListVersion > 0) _shopCatalogVersion = resp.LatestShopListVersion;
-                ShowToast($"商城目录已同步（版本 v{_shopCatalogVersion}）");
+                ShowToast("商城已刷新");
             });
         }
 
@@ -1400,11 +1443,11 @@ namespace Qqtang.UnityClient
                 if (resp.ResultId == 0)
                 {
                     _store.UpdateMoney(resp.TicketLeft);
-                    ShowToast($"购买成功：{name}！剩余糖币 {resp.TicketLeft}");
+                    ShowToast($"买到了「{name}」，剩余 {UiFactory.Number(resp.TicketLeft)} 糖币");
                 }
                 else
                 {
-                    ShowToast($"购买失败：{resp.ResultString}");
+                    ShowToast($"没有买成：{ServerWords(resp.ResultString)}");
                 }
             });
         }
@@ -1415,7 +1458,7 @@ namespace Qqtang.UnityClient
             {
                 var resp = await _session.BreakEggAsync(hammerId, eggId);
                 onDone?.Invoke(resp);
-                ShowToast(resp.ResultId == 0 ? $"砸蛋获得 {_catalogs.GetItemName((ushort)resp.ShowItemId)}！" : $"砸蛋失败: {resp.AttachInfo}");
+                ShowToast(resp.ResultId == 0 ? $"砸出了「{_catalogs.GetItemName((ushort)resp.ShowItemId)}」！" : $"没有砸成：{ServerWords(resp.AttachInfo)}");
             });
         }
 
@@ -1424,7 +1467,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 var resp = await _session.CombineForgeAsync(0, productItemId, bookItemId, materialIds);
-                ShowToast(resp.ResultId == 0 ? $"合成成功：{_catalogs.GetItemName((ushort)productItemId)}" : $"合成未成功：{resp.Reason}");
+                ShowToast(resp.ResultId == 0 ? $"合成了「{_catalogs.GetItemName((ushort)productItemId)}」" : $"没有合成：{ServerWords(resp.Reason)}");
             });
         }
 
@@ -1432,9 +1475,9 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                var resp = await _session.ForgeAvatarAsync(0, itemId, materialId);
+                var resp = await _session.ForgeAvatarAsync(1, itemId, materialId); // 1 = apply; the server knows 1, 3 and 4 and refuses the rest
                 onDone?.Invoke(resp);
-                ShowToast(resp.ResultId == 0 ? "装扮锻造成功！" : $"锻造未成功：{resp.Reason}");
+                ShowToast(resp.ResultId == 0 ? "锻造成功！" : resp.Reason == "锻造失败" ? "这次没有成功，再试一颗水晶吧" : $"没有锻造：{ServerWords(resp.Reason)}");
             });
         }
 
@@ -1454,7 +1497,7 @@ namespace Qqtang.UnityClient
                 var resp = await _session.HandlePetAsync(eventId, petId, param ?? string.Empty);
                 if (resp.ResultId == 0 && resp.Pet != null)
                     _store.ApplySinglePetUpdate(resp.Pet, eventId);
-                ShowToast(resp.ResultId == 0 ? $"灵宠操作成功 ({eventId})" : $"灵宠操作失败：{resp.Reason}");
+                ShowToast(resp.ResultId == 0 ? PetDone(eventId) : $"没有成功：{ServerWords(resp.Reason)}");
             });
         }
 
@@ -1481,7 +1524,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 await _session.AddFriendAsync(targetUin, word);
-                ShowToast($"已向 {targetUin} 发送好友申请");
+                ShowToast("好友申请已发出");
             });
         }
 
@@ -1516,7 +1559,7 @@ namespace Qqtang.UnityClient
                     _store.FriendUins.Remove(targetUin);
                     _store.FriendDetails.Remove(targetUin);
                     _socialView.RefreshSocial();
-                    ShowToast($"已移除好友 {targetUin}");
+                    ShowToast("已移除好友");
                 }
             });
         }
@@ -1532,11 +1575,11 @@ namespace Qqtang.UnityClient
                     _store.ApplyKinBase(kb);
                     var km = await _session.FetchKinMembersAsync(res.KinIndex);
                     _store.ApplyKinMembers(km);
-                    ShowToast($"家族 [{name}] 创建成功！");
+                    ShowToast($"家族「{name}」创建好了！");
                 }
                 else
                 {
-                    ShowToast($"创建家族失败：{res.Reason}");
+                    ShowToast($"家族没有建成：{ServerWords(res.Reason)}");
                 }
             });
         }
@@ -1546,7 +1589,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 var res = await _session.InviteToKinAsync(_store.KinIndex, targetUin);
-                ShowToast(string.IsNullOrEmpty(res.Reason) ? $"已邀请 {targetUin} 加入家族" : res.Reason);
+                ShowToast(string.IsNullOrEmpty(res.Reason) ? "家族邀请已发出" : ServerWords(res.Reason));
             });
         }
 
@@ -1563,7 +1606,7 @@ namespace Qqtang.UnityClient
                     _store.ApplyKinBase(kb);
                     var km = await _session.FetchKinMembersAsync(kinIndex, kb.ListUpdate);
                     _store.ApplyKinMembers(km);
-                    ShowToast($"已加入家族 [{kb.Name}]！");
+                    ShowToast($"已加入家族「{kb.Name}」！");
                 }
                 _socialView.RefreshSocial();
             });
@@ -1585,7 +1628,7 @@ namespace Qqtang.UnityClient
                     _store.ApplyKinBase(kb);
                     ShowToast("家族公告已更新");
                 }
-                else ShowToast($"更新失败：{res.Reason}");
+                else ShowToast($"公告没有改成：{ServerWords(res.Reason)}");
             });
         }
 
@@ -1600,7 +1643,7 @@ namespace Qqtang.UnityClient
                     _store.ApplyKinBase(kb);
                     ShowToast("家族宣言已更新");
                 }
-                else ShowToast($"更新宣言失败：{res.Reason}");
+                else ShowToast($"宣言没有改成：{ServerWords(res.Reason)}");
             });
         }
 
@@ -1615,7 +1658,7 @@ namespace Qqtang.UnityClient
                     _store.ApplyKinBase(kb);
                     ShowToast("家族称号已更新");
                 }
-                else ShowToast($"更新称号失败：{res.Reason}");
+                else ShowToast($"称号没有改成：{ServerWords(res.Reason)}");
             });
         }
 
@@ -1628,9 +1671,9 @@ namespace Qqtang.UnityClient
                 {
                     var kb = await _session.FetchKinBaseAsync(_store.KinIndex);
                     _store.ApplyKinBase(kb);
-                    ShowToast($"家族族徽已设为 #{badgeId}");
+                    ShowToast("家族徽章已更换");
                 }
-                else ShowToast($"设置族徽失败 (code={res.Result})");
+                else ShowToast("徽章没有换成，可能没有权限或还没有这枚徽章");
             });
         }
 
@@ -1643,9 +1686,9 @@ namespace Qqtang.UnityClient
                 {
                     var km = await _session.FetchKinMembersAsync(_store.KinIndex);
                     _store.ApplyKinMembers(km);
-                    ShowToast($"已调整成员 {dstUin} 职级为 {authorityId}");
+                    ShowToast("成员职级已调整");
                 }
-                else ShowToast($"调整职级失败：{res.Reason}");
+                else ShowToast($"职级没有调整：{ServerWords(res.Reason)}");
             });
         }
 
@@ -1655,7 +1698,6 @@ namespace Qqtang.UnityClient
             {
                 var top = await _session.FetchKinTopAsync(_store.KinIndex);
                 _store.ApplyKinTop(top);
-                ShowToast($"已刷新全服仙门排行（荣誉 {top.HonorTop.Count} / 活跃 {top.ActiveTop.Count}）");
             });
         }
 
@@ -1668,9 +1710,9 @@ namespace Qqtang.UnityClient
                 {
                     var km = await _session.FetchKinMembersAsync(_store.KinIndex);
                     _store.ApplyKinMembers(km);
-                    ShowToast($"已移出成员 {targetUin}");
+                    ShowToast("已请出这位成员");
                 }
-                else ShowToast($"操作失败：{res.Reason}");
+                else ShowToast($"没有请出：{ServerWords(res.Reason)}");
             });
         }
 
@@ -1680,7 +1722,7 @@ namespace Qqtang.UnityClient
             {
                 var res = await _session.ExitKinAsync(_store.KinIndex);
                 if (res.Result == 0) { _store.ClearKin(); ShowToast("已退出家族"); }
-                else ShowToast($"退出失败：{res.Reason}");
+                else ShowToast($"没有退出：{ServerWords(res.Reason)}");
             });
         }
 
@@ -1690,7 +1732,7 @@ namespace Qqtang.UnityClient
             {
                 var res = await _session.DismissKinAsync(_store.KinIndex);
                 if (res.Result == 0) { _store.ClearKin(); ShowToast("家族已解散"); }
-                else ShowToast($"解散失败：{res.Reason}");
+                else ShowToast($"没有解散：{ServerWords(res.Reason)}");
             });
         }
 
@@ -1699,7 +1741,7 @@ namespace Qqtang.UnityClient
             await RunSafeAsync(async () =>
             {
                 var res = await _session.RequestSparkAsync(targetUin, word);
-                ShowToast(res.Result == 0 ? $"已向 {targetUin} 发起求婚！" : $"求婚失败 (code={res.Result})");
+                ShowToast(res.Result == 0 ? "求婚已送出，等对方回应！" : "求婚没有送出，对方可能不在线");
             });
         }
 
@@ -1718,7 +1760,7 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                if (_store.Marriage == null || !_store.Marriage.IsMarried) { ShowToast("尚未结为伴侣"); return; }
+                if (_store.Marriage == null || !_store.Marriage.IsMarried) { ShowToast("还没有结为道侣"); return; }
                 var res = await _session.ModifyLoveWordAsync(_store.Marriage.MarriageUin, loveWord);
                 if (res.Result == 0)
                 {
@@ -1733,12 +1775,12 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                if (_store.Marriage == null || !_store.Marriage.IsMarried) { ShowToast("尚未结为伴侣"); return; }
+                if (_store.Marriage == null || !_store.Marriage.IsMarried) { ShowToast("还没有结为道侣"); return; }
                 var res = await _session.DivorceAsync(_store.Marriage.MarriageUin);
                 if (res.Result == 0)
                 {
                     _store.ApplyMarriageInfo(null);
-                    ShowToast("已解除伴侣关系");
+                    ShowToast("已解除道侣关系");
                 }
             });
         }
@@ -1747,11 +1789,12 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                if (_store.Marriage == null || !_store.Marriage.IsMarried) { ShowToast("需先结为道侣再发起婚礼"); return; }
+                if (_store.Marriage == null || !_store.Marriage.IsMarried) { ShowToast("先结为道侣，才能办婚礼"); return; }
                 var res = await _session.StartWeddingAsync(_store.Marriage.MarriageUin, weddingModeId);
                 ShowToast(res.Result == 0
                     ? $"已向 {_store.Marriage.SpouseNickname} 发起{(weddingModeId == 1 ? "中式" : "西式")}婚礼！"
-                    : $"发起婚礼失败 (code={res.Result}): {res.Word}");
+                    : res.Word == "操作失败" ? "婚礼没有办成：道侣要在房间里，一个房间只能办一场"
+                    : $"婚礼没有办成：{ServerWords(res.Word)}");
             });
         }
 
@@ -1764,7 +1807,7 @@ namespace Qqtang.UnityClient
                 _socialView.RefreshSocial();
                 ShowToast(res.Result == 0
                     ? (accepted ? "婚礼礼成！百年好合！" : "已婉拒婚礼邀请")
-                    : $"婚礼回应失败 (code={res.Result}): {res.Word}");
+                    : $"没有回应成：{ServerWords(res.Word)}");
             });
         }
 
@@ -1775,7 +1818,7 @@ namespace Qqtang.UnityClient
                 var res = await _session.ChangeWeddingModeAsync(weddingModeId);
                 ShowToast(res.Result == 0
                     ? $"婚礼礼堂已切换为{(weddingModeId == 1 ? "中式礼堂" : "西式教堂")}"
-                    : $"切换礼堂失败 (code={res.Result}): {res.Word}");
+                    : $"礼堂没有换成：{ServerWords(res.Word)}");
             });
         }
 
@@ -1783,9 +1826,9 @@ namespace Qqtang.UnityClient
         {
             await RunSafeAsync(async () =>
             {
-                if (!_store.InRoom) { ShowToast("仅可在房间内使用该道具"); return; }
-                ushort res = await _session.UseItemInRoomAsync(_store.RoomId, itemId);
-                ShowToast(res == 0 ? $"已在房间中使用 {_catalogs.GetItemName(itemId)}" : $"使用失败 (code=0x{res:X4})");
+                // In the lobby as well: what the server takes here is the learning of a recipe book.
+                ushort res = await _session.UseItemInRoomAsync(_store.InRoom ? _store.RoomId : ushort.MaxValue, itemId);
+                ShowToast(res == 0 ? $"学会了「{_catalogs.GetItemName(itemId)}」" : "现在用不了这个道具");
             });
         }
 
@@ -1802,7 +1845,7 @@ namespace Qqtang.UnityClient
                 }
                 else
                 {
-                    ShowToast($"当前未触发藏宝室资格 (code={resp.ResultId})");
+                    ShowToast("还没有拿到藏宝室的资格");
                 }
             });
         }
@@ -1820,11 +1863,11 @@ namespace Qqtang.UnityClient
                         _store.ActiveTreasureRoom.Items.RemoveAll(it => it.ItemId == itemId);
                         _battleView.ShowTreasureRoom(_store.ActiveTreasureRoom);
                     }
-                    ShowToast($"已拾取藏宝室道具 #{itemId} ({_catalogs.GetItemName((ushort)itemId)})");
+                    ShowToast($"捡到了「{_catalogs.GetItemName((ushort)itemId)}」");
                 }
                 else
                 {
-                    ShowToast($"拾取失败 (code={res})");
+                    ShowToast("没有捡到，可能被别人先拿走了");
                 }
             });
         }
@@ -1881,7 +1924,7 @@ namespace Qqtang.UnityClient
         /// </summary>
         public async void RequestPlatformLogin(string provider, string credential, string host, int port, byte roleId)
         {
-            _loginView.SetStatus("正在登录 ...", busy: true);
+            _loginView.SetStatus("正在登录…", busy: true);
             try
             {
                 CommerceSession session = await _commerce.LoginAsync(provider, credential);
@@ -1889,7 +1932,7 @@ namespace Qqtang.UnityClient
             }
             catch (CommerceException ex)
             {
-                _loginView.SetStatus($"登录失败: {(ex.Kind == CommerceException.Network ? "连不上登录服务" : ex.Message)}", busy: false);
+                _loginView.SetStatus(ex.Kind == CommerceException.Network ? "连不上服务器，请检查网络后再试" : ServerWords(ex.Message));
             }
         }
 
@@ -1907,7 +1950,7 @@ namespace Qqtang.UnityClient
         public async void RequestTopUp(string productId)
         {
             if (!CanTopUp) return;
-            ShowToast("正在下单 ...");
+            ShowToast("正在下单…");
             await RunCommerceAsync(async () =>
             {
                 CommerceOrder order = await _commerce.CreateOrderAsync(productId, PaymentProvider);
@@ -1937,7 +1980,7 @@ namespace Qqtang.UnityClient
         public async void RequestCommercePurchase(string sku, long price, uint recipientUin = 0)
         {
             if (_store.CommerceCatalog == null) return;
-            ShowToast("正在购买 ...");
+            ShowToast("正在购买…");
             await RunCommerceAsync(async () =>
             {
                 CommercePurchase bought;
@@ -1962,7 +2005,7 @@ namespace Qqtang.UnityClient
         public async void RequestPassClaim(int volume)
         {
             if (_store.CommerceCatalog == null) return;
-            ShowToast("正在领取 ...");
+            ShowToast("正在领取…");
             await RunCommerceAsync(async () =>
             {
                 _store.ApplyCommercePass(await _commerce.ClaimPassAsync(volume));
@@ -2066,7 +2109,31 @@ namespace Qqtang.UnityClient
             }
             catch (Exception ex)
             {
-                if (!silent) ShowToast($"操作异常: {ex.Message}");
+                Debug.LogWarning(ex);
+                if (!silent) ShowToast(ex is TimeoutException || ex is OperationCanceledException ? "服务器没有回应，请稍后再试" : ServerWords(ex.Message));
+            }
+        }
+
+        /// <summary>What the server or an error says, if that is meant for players: the rest of its words are for developers.</summary>
+        private static string ServerWords(string words)
+        {
+            if (words != null)
+                foreach (char c in words)
+                    if (c >= 0x4E00 && c <= 0x9FFF) return words;
+            return "没有成功，请稍后再试";
+        }
+
+        private static string PetDone(PetEventId what)
+        {
+            switch (what)
+            {
+                case PetEventId.Feed: return "喂好了，灵宠很开心";
+                case PetEventId.Activate: return "灵宠出战了";
+                case PetEventId.Deactivate: return "灵宠回去休息了";
+                case PetEventId.Release: return "灵宠已放生";
+                case PetEventId.Rename: return "灵宠有新名字了";
+                case PetEventId.LearnSkill: return "灵宠学会了新技能";
+                default: return "领到了新灵宠";
             }
         }
     }

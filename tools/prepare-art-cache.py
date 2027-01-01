@@ -927,7 +927,7 @@ def main() -> int:
                             }
 
         for scan_root in [r for r in (args.remake_dir, staging_dir) if r is not None]:
-            for v_export in ("assets/ui-v3/exported", "assets/ui-v6/exported", "assets/vfx-v6/exported"):
+            for v_export in ("assets/ui-v3/exported", "assets/ui-v6/exported", "assets/vfx-v6/exported", "assets/ui-v7/exported"):
                 exp_dir = scan_root / v_export
                 if not exp_dir.is_dir():
                     continue
@@ -941,6 +941,13 @@ def main() -> int:
                         dst_txt = daoist_dir / rel_sub
                         dst_txt.parent.mkdir(parents=True, exist_ok=True)
                         dst_txt.write_bytes(src_file.read_bytes())
+
+            # Interface fonts: Unity has to import these, so they go to Resources (ignored by Git) and not to ArtCache.
+            for font in sorted((scan_root / "assets/ui-v7/fonts").glob("*.*")):
+                dst_font = repo_root / "client/Assets/Resources/Fonts" / font.name
+                if not dst_font.is_file() or dst_font.read_bytes() != font.read_bytes():
+                    dst_font.parent.mkdir(parents=True, exist_ok=True)
+                    dst_font.write_bytes(font.read_bytes())
 
             jobs.update(local_map_replacements(scan_root, wanted))
             for folder, prefix in (
@@ -983,7 +990,7 @@ def main() -> int:
             if args.remake_dir is not None:
                 for key, rel_path in local_inventory_icons(args.remake_dir, repo_root).items():
                     icons.setdefault(key, rel_path)
-            icon_jobs = list(icons.items())
+            icon_jobs = [(key, path) for key, path in icons.items() if not jobs.get(key, "").startswith("assets/ui-v7/")]  # newer pictures
             if args.max_icons > 0:
                 icon_jobs = icon_jobs[: args.max_icons]
             jobs.update(icon_jobs)

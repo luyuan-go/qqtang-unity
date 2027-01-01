@@ -10,34 +10,27 @@ using UnityEngine.UI;
 namespace Qqtang.UnityClient.UI
 {
     /// <summary>
-    /// Stage C 1:1 Commercial Battle HUD matching `preview-02-battle-gameplay-1080p.png`:
-    ///   - Top bar (`ui/v6/hud_top_bar`): 4 circular hero portrait badges + 3 team orb pips, ornate gold timer plaque (`02:45`),
-    ///     warm ivory-gold map scroll plaque (`中国城01 · 经典竞技`), and round jade Menu button (with right safe margin for mini-game capsule)
-    ///   - Bottom bar (`ui/v6/hud_bottom_bar`): 4 cream-gold stat pills (泡泡 / 威力 / 速度 / 击倒·救援),
-    ///     6 beveled ivory-gold square item slots (`1..6` with HD icons & `×N` counts), and embossed `绝技 F` + `放泡 空格` buttons
-    ///   - 1920x1080 native koi-pond courtyard backdrop (`BattleBackdropSync`), Esc Pause Menu, Hidden Treasure Room, and Settlement overlay
+    /// What is on the screen during a round and after it: the bar with the players and the clock, the bar with the own
+    /// abilities and items, the chat, the menu, the hidden treasure room and the result. What UpdateHud shows is compared
+    /// with what was shown last, so that a frame in which nothing happens costs no memory.
     /// </summary>
     public sealed class BattleHudAndSettlementView
     {
-        private struct TopPlayerBadge
+        private const int MaxPlayers = 8;
+
+        private sealed class Badge
         {
-            public GameObject Root;
-            public Image Avatar;
-            public Image Frame;
-            public Image[] Pips;
-            public ushort LastPid;
-            public byte LastRoleId;
-            public byte LastTeamId;
-            public string LastSkin;
+            public GameObject Root, Pearls;
+            public Image Face, Team;
+            public readonly Image[] Pearl = new Image[3];
         }
 
-        private struct BottomItemSlot
+        private sealed class ItemSlot
         {
-            public Image Icon;
-            public Text CountText;
-            public CanvasGroup Group;
-            public int LastCount;
-            public bool LastAlt;
+            public Image Frame, Icon;
+            public GameObject Key;
+            public Text Count;
+            public int Shown = -1;
         }
 
         private readonly UiContext _ctx;
@@ -46,541 +39,295 @@ namespace Qqtang.UnityClient.UI
         public readonly RectTransform PauseModal;
         public readonly RectTransform SettlementRoot;
         public readonly RectTransform TreasureModal;
+        private readonly RectTransform _safe;
 
-        private readonly Text _timerText;
-        private readonly Text _pingText;
-        private readonly Text _mapAndArtText;
-        private readonly Text _modeObjectiveText;
-        private readonly TopPlayerBadge[] _playerBadges = new TopPlayerBadge[4];
+        // the upper bar and what hangs under it
+        private RectTransform _mapPlate, _goal, _banner;
+        private Text _timerText, _mapText, _pingText, _goalText, _bannerText, _readyText;
+        private Button _nextStage;
+        private readonly Badge[] _badges = new Badge[MaxPlayers]; // four on the left, four on the right
+        private readonly List<BattleActor> _order = new List<BattleActor>();
+        private readonly Comparison<BattleActor> _byTeam;
+        private byte _myTeam;
 
-        private readonly Text _pillBubbleText;
-        private readonly Text _pillPowerText;
-        private readonly Text _pillSpeedText;
-        private readonly Text _pillScoreText;
-        private readonly BottomItemSlot[] _itemSlots = new BottomItemSlot[6];
-        private readonly Sprite _spDartIcon;
-        private readonly Sprite _spAxeIcon;
+        // the lower bar
+        private RectTransform _bottomBar, _slotRow, _skills;
+        private GameObject[] _gaps;
+        private Text _bubbles, _power, _speed, _score;
+        private readonly ItemSlot[] _slots = new ItemSlot[6];
+        private Sprite _dartIcon, _axeIcon, _slotFull, _slotEmpty;
 
-        private readonly Text _readyBannerText;
-        private readonly Text _bossTalkBanner;
-        private readonly Button _nextStageBtn;
+        // chat
+        private RectTransform _chatFeed, _chatText, _chatBar;
+        private Button _chatButton;
+        private InputField _chatInput;
+        private float _chatHideAt;
+        private int _chatLines = 4;
 
-        // Zero-GC dirty-tracking state for UpdateHud
-        private readonly StringBuilder _hudSb = new StringBuilder(256);
-        private uint _lastTotalSec = uint.MaxValue;
-        private ushort _lastMapId = ushort.MaxValue;
-        private uint _lastNativeRule = uint.MaxValue;
-        private bool _lastOfflineFlag;
-        private int _lastReadyPhase = int.MinValue;
-        private bool _lastAdvCleared;
-        private string _lastBossSpeech;
-        private long _lastParticipantsHash = long.MinValue;
-        private long _lastLocalStatsHash = long.MinValue;
-        private long _lastHotbarHash = long.MinValue;
-        private int _lastPingKey = int.MinValue;
+        // what is shown at the moment
+        private readonly StringBuilder _sb = new StringBuilder(256);
+        private float _width;
+        private bool _touch, _words;
+        private uint _lastSecond = uint.MaxValue, _lastRule = uint.MaxValue;
+        private ushort _lastMap = ushort.MaxValue;
+        private bool _lastSolo, _lastCleared;
+        private int _lastReady = int.MinValue, _lastPing = int.MinValue, _lastChat = -1;
+        private string _lastSpeech;
+        private long _lastPlayers = long.MinValue, _lastStats = long.MinValue, _lastItems = long.MinValue;
 
-        // In-battle mini chat
-        private readonly RectTransform _miniChatFeed;
-        private readonly RectTransform _miniChatInputRow;
-        private readonly InputField _miniChatInput;
-        private int _lastMiniChatRevision = -1;
-
-        // Hidden Treasure Room overlay
-        private readonly Text _treasureTitle;
-        private readonly RectTransform _treasureContent;
-
-        // Settlement modal (1:1 same-source preview-06, ui/v6/settle_*)
-        private readonly Text _settleTitle;
-        private readonly Text _settlePillText;
-        private readonly Text _settleHeroName;
-        private readonly Image _settleFigure;
-        private readonly Text _settleCoinText;
-        private readonly Text _settleAgainLabel;
-        private readonly Text _settleReturnLabel;
-        private readonly RectTransform _settleRows;
-        private bool _settleOffline;
-        private readonly Dictionary<ushort, byte> _lastRoleByPid = new Dictionary<ushort, byte>();
-        private readonly RectTransform _pauseCard;
-        private readonly RectTransform _pauseReportBox;
-        private readonly HashSet<ushort> _reportedPids = new HashSet<ushort>();
-
-        // 1920x1080 -> 1280x720 root canvas exact ratio (2/3)
-        private const float S = 2f / 3f;
+        private RectTransform _pauseWindow, _pauseReports, _treasures, _rows;
+        private Text _touchLabel, _treasureNote;
+        private Image _resultPlaque, _resultFigure;
+        private Text _resultTitle, _resultHonour, _resultHero, _resultPoints, _backLabel;
+        private bool _resultSolo;
+        private readonly Dictionary<ushort, byte> _roles = new Dictionary<ushort, byte>();
+        private readonly Dictionary<ushort, string> _names = new Dictionary<ushort, string>(); // who has left the room keeps the name
+        private readonly HashSet<ushort> _reported = new HashSet<ushort>();
 
         public bool IsPauseOpen => PauseModal.gameObject.activeSelf;
-        public bool IsChatInputFocused => _miniChatInputRow.gameObject.activeSelf && _miniChatInput != null && _miniChatInput.isFocused;
+        public bool IsChatInputFocused => _chatBar.gameObject.activeSelf && _chatInput.isFocused;
 
         public BattleHudAndSettlementView(Transform parent, UiContext ctx)
         {
             _ctx = ctx;
-            var art = ctx.Art;
+            _byTeam = CompareForBar;
 
             HudRoot = UiFactory.CreateEmpty(parent, "BattleHud");
             UiFactory.Stretch(HudRoot);
-
-            Sprite arenaBg = art?.GetBattleArenaBgSprite();
-            if (arenaBg != null)
-            {
-                var bgSync = HudRoot.gameObject.AddComponent<BattleBackdropSync>();
-                bgSync.Initialize(arenaBg);
-            }
-
-            var hudSafe = UiFactory.CreateEmpty(HudRoot, "HudSafeArea");
-            UiFactory.Stretch(hudSafe);
-            hudSafe.gameObject.AddComponent<SafeAreaFitter>();
-
-            // =========================================================================
-            // 1. COMMERCIAL TOP HUD BAR (matching preview-02-battle-gameplay-1080p.png)
-            // =========================================================================
-            var topBarGo = new GameObject("TopHudBar", typeof(RectTransform), typeof(Image));
-            topBarGo.transform.SetParent(hudSafe, false);
-            var topBar = topBarGo.GetComponent<RectTransform>();
-            topBar.anchorMin = new Vector2(0f, 1f);
-            topBar.anchorMax = new Vector2(1f, 1f);
-            topBar.pivot = new Vector2(0.5f, 1f);
-            topBar.sizeDelta = new Vector2(0f, 74f * S);
-            var topImg = topBarGo.GetComponent<Image>();
-            topImg.sprite = art.GetUiIconSprite("ui/v6/hud_top_bar");
-            topImg.color = topImg.sprite != null ? Color.white : UiFactory.BgHudDark;
-
-            // 4 circular hero status badges: P1 & P2 on left, P3 & P4 on right
-            _playerBadges[0] = CreateTopPlayerBadge(topBar, "PBadge_0", 90f, 4f);
-            _playerBadges[1] = CreateTopPlayerBadge(topBar, "PBadge_1", 326f, 4f);
-            _playerBadges[2] = CreateTopPlayerBadge(topBar, "PBadge_2", 1310f, 4f);
-            _playerBadges[3] = CreateTopPlayerBadge(topBar, "PBadge_3", 1506f, 4f);
-
-            // Center ornate golden countdown plaque [558, 0, 274, 70]
-            var timerGo = new GameObject("TimerPlaque", typeof(RectTransform), typeof(Image));
-            timerGo.transform.SetParent(topBar, false);
-            Place1080(timerGo.GetComponent<RectTransform>(), 558f, 1f, 274f, 70f);
-            var timerImg = timerGo.GetComponent<Image>();
-            timerImg.sprite = art.GetUiIconSprite("ui/v6/hud_timer_plaque");
-            timerImg.color = timerImg.sprite != null ? Color.white : UiFactory.BgHudDark;
-
-            _timerText = UiFactory.CreateText(timerGo.transform, "04:00", 23, new Color(1.00f, 0.96f, 0.80f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _timerText.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(_timerText.gameObject, new Color(0f, 0f, 0f, 0.85f));
-            UiFactory.Stretch(_timerText.rectTransform, 14f, 0f, 14f, 2f);
-
-            // Warm ivory-gold map scroll plaque [865, 7, 400, 56]
-            var mapGo = new GameObject("MapPlaque", typeof(RectTransform), typeof(Image));
-            mapGo.transform.SetParent(topBar, false);
-            Place1080(mapGo.GetComponent<RectTransform>(), 865f, 9f, 400f, 56f);
-            var mapImg = mapGo.GetComponent<Image>();
-            mapImg.sprite = art.GetUiIconSprite("ui/v6/hud_map_plaque");
-            mapImg.color = mapImg.sprite != null ? Color.white : UiFactory.BgSlateCard;
-
-            _mapAndArtText = UiFactory.CreateText(mapGo.transform, "中国城01 · 经典竞技", 15, new Color(0.10f, 0.22f, 0.16f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _mapAndArtText.font = UiFactory.TitleFont;
-            UiFactory.Stretch(_mapAndArtText.rectTransform, 16f, 0f, 16f, 0f);
-
-            // Round jade Menu button [1693, 11, 56, 54] (leaves right 170px clear for mini-game capsule!)
-            var menuGo = new GameObject("MenuDiscBtn", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            menuGo.transform.SetParent(topBar, false);
-            Place1080(menuGo.GetComponent<RectTransform>(), 1693f, 10f, 56f, 54f);
-            var menuImg = menuGo.GetComponent<Image>();
-            menuImg.sprite = art.GetUiIconSprite("ui/v6/hud_menu_disc");
-            menuImg.color = menuImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
-            menuGo.GetComponent<Button>().onClick.AddListener(TogglePause);
-            var menuTxt = UiFactory.CreateText(menuGo.transform, "菜单", 11, new Color(1.00f, 0.96f, 0.84f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.AddTextShadow(menuTxt.gameObject, new Color(0f, 0f, 0f, 0.7f));
-            UiFactory.Stretch(menuTxt.rectTransform, 2f, 0f, 2f, 0f);
-
-            // Subtle ping readout & mode objective banner right below top bar
-            _pingText = UiFactory.CreateText(topBar, "", 10, new Color(0.74f, 0.94f, 0.82f, 0.92f), TextAnchor.MiddleRight, FontStyle.Bold);
-            Place1080(_pingText.rectTransform, 1756f, 18f, 140f, 38f);
-
-            _modeObjectiveText = UiFactory.CreateText(hudSafe, "", 13, new Color(1.00f, 0.94f, 0.72f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.AddTextShadow(_modeObjectiveText.gameObject, new Color(0f, 0f, 0f, 0.88f));
-            _modeObjectiveText.rectTransform.anchorMin = _modeObjectiveText.rectTransform.anchorMax = new Vector2(0.5f, 1f);
-            _modeObjectiveText.rectTransform.pivot = new Vector2(0.5f, 1f);
-            _modeObjectiveText.rectTransform.anchoredPosition = new Vector2(0f, -52f);
-            _modeObjectiveText.rectTransform.sizeDelta = new Vector2(640f, 22f);
-            _modeObjectiveText.gameObject.SetActive(false);
-
-            // Center Ready/Go banner & Boss Speech banner
-            _readyBannerText = UiFactory.CreateText(hudSafe, "", 48, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-            _readyBannerText.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(_readyBannerText.gameObject, new Color(0.05f, 0.14f, 0.12f, 0.92f));
-            _readyBannerText.rectTransform.anchorMin = _readyBannerText.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
-            _readyBannerText.rectTransform.sizeDelta = new Vector2(460f, 80f);
-
-            _bossTalkBanner = UiFactory.CreateText(hudSafe, "", 16, UiFactory.GoldOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.AddTextShadow(_bossTalkBanner.gameObject, new Color(0f, 0f, 0f, 0.85f));
-            _bossTalkBanner.rectTransform.anchorMin = _bossTalkBanner.rectTransform.anchorMax = new Vector2(0.5f, 1f);
-            _bossTalkBanner.rectTransform.anchoredPosition = new Vector2(0f, -74f);
-            _bossTalkBanner.rectTransform.sizeDelta = new Vector2(620f, 28f);
-            _bossTalkBanner.gameObject.SetActive(false);
-
-            _nextStageBtn = UiFactory.CreateButton(hudSafe, "进入下一关 (探险传送门)", () => _ctx.App.RequestAdventureNextMap(), UiFactory.AccentVermilion, fontSize: 15, width: 220f, height: 40f);
-            var nsRt = _nextStageBtn.GetComponent<RectTransform>();
-            nsRt.anchorMin = nsRt.anchorMax = new Vector2(0.5f, 1f);
-            nsRt.anchoredPosition = new Vector2(0f, -108f);
-            _nextStageBtn.gameObject.SetActive(false);
-
-            // =========================================================================
-            // 2. COMMERCIAL BOTTOM HUD BAR (matching preview-02-battle-gameplay-1080p.png)
-            // =========================================================================
-            var botBarGo = new GameObject("BottomHudBar", typeof(RectTransform), typeof(Image));
-            botBarGo.transform.SetParent(hudSafe, false);
-            var botBar = botBarGo.GetComponent<RectTransform>();
-            botBar.anchorMin = new Vector2(0f, 0f);
-            botBar.anchorMax = new Vector2(1f, 0f);
-            botBar.pivot = new Vector2(0.5f, 0f);
-            botBar.sizeDelta = new Vector2(0f, 73f * S);
-            var botImg = botBarGo.GetComponent<Image>();
-            botImg.sprite = art.GetUiIconSprite("ui/v6/hud_bottom_bar");
-            botImg.color = botImg.sprite != null ? Color.white : UiFactory.BgHudDark;
-
-            Sprite spStatPill = art.GetUiIconSprite("ui/v6/hud_stat_pill");
-            _pillBubbleText = CreateBottomStatPill(botBar, spStatPill, art.GetUiIconSprite("ui/v6/icons/bubble") ?? art.GetUiIconSprite("ui/v3/icons/bubble"), "泡泡 1/6", 54f, 10f, 198f, 54f);
-            _pillPowerText = CreateBottomStatPill(botBar, spStatPill, art.GetUiIconSprite("ui/v6/icons/flame") ?? art.GetUiIconSprite("ui/v3/icons/flame"), "威力 2", 264f, 10f, 174f, 54f);
-            _pillSpeedText = CreateBottomStatPill(botBar, spStatPill, art.GetUiIconSprite("ui/v6/icons/speed") ?? art.GetUiIconSprite("ui/v3/icons/speed"), "速度 4", 450f, 10f, 174f, 54f);
-            _pillScoreText = CreateBottomStatPill(botBar, spStatPill, null, "击倒 0 · 救援 0", 636f, 10f, 252f, 54f);
-
-            // 6 beveled ivory-gold square item slots (`1..6`, start x=936, step=92)
-            Sprite spSlot = art.GetUiIconSprite("ui/v6/hud_item_slot");
-            _spDartIcon = art.GetUiIconSprite("ui/v6/icons/dart") ?? art.GetPickupSprite(44, Color.white);
-            _spAxeIcon = art.GetPickupSprite(46, Color.white) ?? _spDartIcon;
-
-            (string key, Sprite icon, Action act)[] slotDefs =
-            {
-                ("1", art.GetUiIconSprite("ui/v6/icons/needle") ?? art.GetPickupSprite(63, Color.white), () => _ctx.App.TriggerBattleWorldItem(63)),
-                ("2", art.GetUiIconSprite("ui/v6/icons/trap")   ?? art.GetPickupSprite(41, Color.white), () => _ctx.App.TriggerBattleWorldItem(41)),
-                ("3", art.GetUiIconSprite("ui/v6/icons/banana") ?? art.GetPickupSprite(42, Color.white), () => _ctx.App.TriggerBattleWorldItem(42)),
-                ("4", art.GetUiIconSprite("ui/v6/icons/glue")   ?? art.GetPickupSprite(43, Color.white), () => _ctx.App.TriggerBattleWorldItem(43)),
-                ("5", _spDartIcon,                                                                        () => _ctx.App.TriggerBattleProjectileItem()),
-                ("6", art.GetUiIconSprite("ui/v6/icons/remote") ?? art.GetPickupSprite(64, Color.white), () => _ctx.App.TriggerBattleWorldItem(64)),
-            };
-            for (int i = 0; i < 6; i++)
-            {
-                _itemSlots[i] = CreateBottomItemSlot(botBar, spSlot, slotDefs[i].key, slotDefs[i].icon, 932f + i * 92f, 6f, 62f, 62f, slotDefs[i].act);
-            }
-
-            // Right embossed action buttons: "绝技 F" [1515, 9, 159, 55] & "放泡 空格" [1686, 9, 177, 55]
+            HudRoot.gameObject.AddComponent<BattleBackdropSync>().Initialize(ctx.Art.GetBattleArenaBgSprite());
+            _safe = UiFactory.CreateEmpty(HudRoot, "HudSafeArea");
+            UiFactory.Stretch(_safe);
+            _safe.gameObject.AddComponent<SafeAreaFitter>();
             TouchControls = new BattleTouchControlsView(HudRoot, ctx);
-
-            CreateBottomActionBtn(botBar, "SkillBtn", art.GetUiIconSprite("ui/v6/hud_btn_skill"), UiFactory.AccentVermilion,
-                "绝技 F", 1515f, 9f, 159f, 55f, () => _ctx.App.TriggerBattleModeSkill());
-            CreateBottomActionBtn(botBar, "BombBtn", art.GetUiIconSprite("ui/v6/hud_btn_bomb"), UiFactory.AccentCeladon,
-                "表情 E", 1686f, 9f, 177f, 55f, () => _ctx.App.TriggerBattleEmotion(1));
-
-            // In-battle Mini Chat (bottom-left above bottom bar)
-            var miniChatBox = UiFactory.CreateEmpty(hudSafe, "BattleMiniChat");
-            miniChatBox.anchorMin = miniChatBox.anchorMax = miniChatBox.pivot = new Vector2(0f, 0f);
-            miniChatBox.anchoredPosition = new Vector2(14f, 54f);
-            miniChatBox.sizeDelta = new Vector2(360f, 146f);
-            UiFactory.AddVLayout(miniChatBox.gameObject, 4f, 0, 0);
-
-            _miniChatFeed = UiFactory.CreatePanel(miniChatBox, "Feed", new Color(0.05f, 0.11f, 0.10f, 0.64f));
-            UiFactory.SetLayout(_miniChatFeed.gameObject, flexW: 1f, flexH: 1f);
-            UiFactory.AddVLayout(_miniChatFeed.gameObject, 2f, 8, 4);
-
-            _miniChatInputRow = UiFactory.CreatePanel(miniChatBox, "InputRow", UiFactory.BgSlateCard, UiFactory.BorderGold);
-            UiFactory.SetLayout(_miniChatInputRow.gameObject, flexW: 1f, prefH: 36f);
-            UiFactory.AddHLayout(_miniChatInputRow.gameObject, 6f, 6, 3);
-            _miniChatInput = UiFactory.CreateInputField(_miniChatInputRow, "按 Enter 发送局内聊天...", "", height: 28f);
-            UiFactory.CreateButton(_miniChatInputRow, "发", SendMiniChat, UiFactory.AccentCeladon, fontSize: 12, width: 46f, height: 28f);
-            _miniChatInputRow.gameObject.SetActive(false);
-
-            // --- ESC PAUSE MODAL ---
-            PauseModal = UiFactory.CreatePanel(parent, "BattlePauseModal", UiFactory.BgModalBackdrop);
-            UiFactory.Stretch(PauseModal);
-            _pauseCard = UiFactory.CreateWindowFrame(PauseModal, "PauseCard");
-            _pauseCard.anchorMin = _pauseCard.anchorMax = _pauseCard.pivot = new Vector2(0.5f, 0.5f);
-            _pauseCard.sizeDelta = new Vector2(360f, 270f);
-            UiFactory.AddVLayout(_pauseCard.gameObject, 12f, 30, 24);
-            UiFactory.CreateTitlePlaque(_pauseCard, "对 局 菜 单", 18, 40f);
-            UiFactory.CreateButton(_pauseCard, "继续对局", () => PauseModal.gameObject.SetActive(false), UiFactory.AccentCeladon, fontSize: 15, height: 42f);
-            UiFactory.CreateButton(_pauseCard, "切换移动端触控摇杆", () => _ctx.App.ToggleTouchControlsPreview(), UiFactory.AccentMuted, fontSize: 13, height: 36f);
-            _pauseReportBox = UiFactory.CreateEmpty(_pauseCard, "PauseReportBox");
-            UiFactory.AddVLayout(_pauseReportBox.gameObject, 6f, 0, 0);
-            _pauseReportBox.gameObject.SetActive(false);
-            UiFactory.CreateButton(_pauseCard, "放弃本局并返回", () =>
-            {
-                PauseModal.gameObject.SetActive(false);
-                _ctx.App.RequestLeaveRoom();
-            }, UiFactory.AccentDanger, fontSize: 14, height: 42f);
-            PauseModal.gameObject.SetActive(false);
-
-            // --- SETTLEMENT MODAL (1:1 preview-06: 1680x944 shell at native pixels on 1080p) ---
-            SettlementRoot = UiFactory.CreatePanel(parent, "SettlementOverlay", new Color(0.03f, 0.07f, 0.07f, 0.85f));
-            UiFactory.Stretch(SettlementRoot);
-            var sShell = MakeImage(SettlementRoot, "SettleShell", art.GetUiIconSprite("ui/v6/settle_shell_empty"), UiFactory.BgSlateCard);
-            sShell.anchorMin = sShell.anchorMax = sShell.pivot = new Vector2(0.5f, 0.5f);
-            sShell.sizeDelta = new Vector2(1680f * S, 944f * S);
-
-            _settleTitle = UiFactory.CreateText(sShell, "大 获 全 胜", 50, new Color(1.00f, 0.86f, 0.42f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _settleTitle.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(_settleTitle.gameObject, new Color(0.30f, 0.04f, 0.02f, 0.9f));
-            Place1080(_settleTitle.rectTransform, 600f, 120f, 490f, 90f);
-
-            var pill = MakeImage(sShell, "MvpPill", art.GetUiIconSprite("ui/v6/settle_mvp_pill"), UiFactory.GoldOnDark);
-            Place1080(pill, 228f, 250f, 378f, 56f);
-            _settlePillText = UiFactory.CreateText(pill, "", 20, new Color(0.30f, 0.16f, 0.04f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _settlePillText.font = UiFactory.TitleFont;
-            UiFactory.Stretch(_settlePillText.rectTransform, 40f, 0f, 40f, 0f);
-
-            _settleHeroName = UiFactory.CreateText(sShell, "", 26, new Color(0.06f, 0.24f, 0.16f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _settleHeroName.font = UiFactory.TitleFont;
-            Place1080(_settleHeroName.rectTransform, 190f, 310f, 450f, 52f);
-
-            _settleFigure = MakeImage(sShell, "HeroFigure", null, Color.white).GetComponent<Image>();
-            _settleFigure.preserveAspect = true;
-            _settleFigure.raycastTarget = false;
-            Place1080(_settleFigure.rectTransform, 250f, 364f, 350f, 340f);
-
-            var coin = MakeImage(sShell, "CoinPill", art.GetUiIconSprite("ui/v6/settle_coin_pill"), UiFactory.AccentCeladon);
-            Place1080(coin, 238f, 724f, 357f, 49f);
-            _settleCoinText = UiFactory.CreateText(coin, "", 17, new Color(1.00f, 0.94f, 0.74f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            _settleCoinText.font = UiFactory.TitleFont;
-            UiFactory.Stretch(_settleCoinText.rectTransform, 64f, 0f, 14f, 0f);
-
-            var note = MakeImage(sShell, "NotePill", art.GetUiIconSprite("ui/v6/settle_note_pill"), UiFactory.BgSlateCard);
-            Place1080(note, 208f, 781f, 417f, 47f);
-            var noteTxt = UiFactory.CreateText(note, "零数值公平竞技 · 随时开黑", 15, new Color(0.30f, 0.20f, 0.08f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            noteTxt.font = UiFactory.TitleFont;
-            UiFactory.Stretch(noteTxt.rectTransform, 12f, 0f, 12f, 0f);
-
-            var rowsVp = new GameObject("RowsViewport", typeof(RectTransform), typeof(Image), typeof(RectMask2D), typeof(ScrollRect));
-            rowsVp.transform.SetParent(sShell, false);
-            var rowsVpRt = rowsVp.GetComponent<RectTransform>();
-            Place1080(rowsVpRt, 678f, 250f, 816f, 478f);
-            rowsVp.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.004f);
-            var rowsGo = new GameObject("Rows", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
-            rowsGo.transform.SetParent(rowsVpRt, false);
-            _settleRows = rowsGo.GetComponent<RectTransform>();
-            _settleRows.anchorMin = new Vector2(0f, 1f);
-            _settleRows.anchorMax = new Vector2(1f, 1f);
-            _settleRows.pivot = new Vector2(0.5f, 1f);
-            _settleRows.sizeDelta = Vector2.zero;
-            var vl = rowsGo.GetComponent<VerticalLayoutGroup>();
-            vl.spacing = 4f * S;
-            vl.padding = new RectOffset(2, 2, 2, 2);
-            vl.childControlWidth = true;
-            vl.childControlHeight = true;
-            vl.childForceExpandWidth = true;
-            vl.childForceExpandHeight = false;
-            rowsGo.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            var rowsScroll = rowsVp.GetComponent<ScrollRect>();
-            rowsScroll.viewport = rowsVpRt;
-            rowsScroll.content = _settleRows;
-            rowsScroll.horizontal = false;
-            rowsScroll.movementType = ScrollRect.MovementType.Clamped;
-            rowsScroll.scrollSensitivity = 24f;
-
-            var againBtn = MakeButton(sShell, "AgainBtn", art.GetUiIconSprite("ui/v6/settle_btn_again"), UiFactory.AccentCeladon, OnSettleAgain);
-            Place1080(againBtn, 697f, 744f, 380f, 82f);
-            _settleAgainLabel = MakeButtonLabel(againBtn, "再来一局", 26);
-            var returnBtn = MakeButton(sShell, "ReturnBtn", art.GetUiIconSprite("ui/v6/settle_btn_return"), UiFactory.AccentVermilion, () => _ctx.App.ReturnToRoomAfterSettlement());
-            Place1080(returnBtn, 1098f, 744f, 394f, 82f);
-            _settleReturnLabel = MakeButtonLabel(returnBtn, "返回等待房间", 26);
-
-            // --- HIDDEN TREASURE ROOM MODAL ---
-            TreasureModal = UiFactory.CreatePanel(parent, "TreasureRoomModal", UiFactory.BgModalBackdrop);
-            UiFactory.Stretch(TreasureModal);
-            var tCard = UiFactory.CreateWindowFrame(TreasureModal, "TreasureCard");
-            tCard.anchorMin = tCard.anchorMax = tCard.pivot = new Vector2(0.5f, 0.5f);
-            tCard.sizeDelta = new Vector2(540f, 440f);
-            UiFactory.AddVLayout(tCard.gameObject, 10f, 30, 24);
-
-            _treasureTitle = UiFactory.CreateText(tCard, "隐藏藏宝室", 22, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(_treasureTitle.gameObject, prefH: 34f);
-
-            var tScroll = UiFactory.CreateScrollView(tCard, "TreasureScroll", out _treasureContent, spacing: 6f);
-            UiFactory.SetLayout(tScroll.gameObject, flexW: 1f, flexH: 1f);
-
-            UiFactory.CreateButton(tCard, "离开藏宝室", () => _ctx.App.RequestLeaveTreasureRoom(), UiFactory.AccentMuted, fontSize: 15, height: 40f);
-            TreasureModal.gameObject.SetActive(false);
-
+            BuildTopBar();
+            BuildBottomBar();
+            BuildChat();
             HudRoot.gameObject.SetActive(false);
-            SettlementRoot.gameObject.SetActive(false);
+
+            PauseModal = BuildPauseMenu(parent);
+            SettlementRoot = BuildSettlement(parent);
+            TreasureModal = BuildTreasureRoom(parent);
 #if UNITY_EDITOR || UNITY_STANDALONE
-            // Dev-only 1:1 screenshot check of the result screen: -preview-settlement
+            // Dev-only check of the result screen: -preview-settlement
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-preview-settlement") >= 0)
                 new GameObject("SettlementPreviewHook").AddComponent<SettlementPreviewHook>().View = this;
 #endif
         }
 
-        private static RectTransform MakeImage(Transform parent, string name, Sprite sprite, Color fallback)
+        // ---------------------------------------------------------------- building the round
+
+        private static RectTransform AddBar(Transform parent, string skin, float anchorY, float height)
         {
-            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
-            go.transform.SetParent(parent, false);
-            var img = go.GetComponent<Image>();
-            img.sprite = sprite;
-            img.color = sprite != null ? Color.white : fallback;
-            img.raycastTarget = false;
-            return go.GetComponent<RectTransform>();
+            var bar = UiFactory.CreateSkinned(parent, skin, skin, UiFactory.BgHudDark);
+            bar.anchorMin = new Vector2(0f, anchorY);
+            bar.anchorMax = new Vector2(1f, anchorY);
+            bar.pivot = new Vector2(0.5f, anchorY);
+            bar.sizeDelta = new Vector2(0f, height);
+            return bar;
         }
 
-        private static RectTransform MakeButton(Transform parent, string name, Sprite sprite, Color fallback, Action onClick)
+        private void BuildTopBar()
         {
-            var rt = MakeImage(parent, name, sprite, fallback);
-            rt.GetComponent<Image>().raycastTarget = true;
-            rt.gameObject.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
-            rt.gameObject.AddComponent<PressFeel>();
-            return rt;
+            var bar = AddBar(_safe, "top_bar", 1f, 50f);
+            var left = UiFactory.CreateRow(bar, "Left", 46f, 8f);
+            UiFactory.Place(left, 0f, 0.5f, 54f, 0f, 300f, 46f);
+            var right = UiFactory.CreateRow(bar, "Right", 46f, 8f, TextAnchor.MiddleRight);
+            UiFactory.Place(right, 1f, 0.5f, -104f - UiFactory.CornerRoom, 0f, 300f, 46f);
+            for (int i = 0; i < MaxPlayers; i++) _badges[i] = BuildBadge(i < 4 ? left : right);
+            UiFactory.Place(UiFactory.CreateDisc(bar, "disc_menu", TogglePause), 1f, 0.5f, -50f - UiFactory.CornerRoom, 0f, 46f, 46f);
+
+            _mapPlate = UiFactory.CreateSkinned(bar, "Map", "scroll", UiFactory.BgSlateCard);
+            _mapText = UiFactory.OneLine(UiFactory.CreateLabel(_mapPlate, string.Empty, 17, align: TextAnchor.MiddleCenter));
+            UiFactory.Stretch(_mapText.rectTransform, 28f, 2f, 28f, 2f);
+
+            var timer = UiFactory.CreatePicture(bar, "Timer", UiFactory.Skin("timer"));
+            UiFactory.Place(timer, 0.5f, 1f, 0f, 3f, 208f, 64f);
+            _timerText = UiFactory.CreateText(timer.transform, string.Empty, 26, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+            _timerText.gameObject.AddComponent<GoldLetters>();
+            UiFactory.Stretch(_timerText.rectTransform, 30f, 4f, 30f, 25f);
+
+            _pingText = UiFactory.CreateText(_safe, string.Empty, 15, UiFactory.TextOnDark, TextAnchor.MiddleRight, FontStyle.Bold);
+            UiFactory.AddTextShadow(_pingText.gameObject, new Color(0f, 0f, 0f, 0.85f));
+            UiFactory.Place(_pingText, 1f, 1f, -14f - UiFactory.CornerRoom, -52f, 100f, 22f);
+
+            _goal = UiFactory.CreateSkinned(_safe, "Goal", "chat", UiFactory.BgHudDark);
+            _goalText = UiFactory.CreateText(_goal, string.Empty, 17, UiFactory.TextOnDark, TextAnchor.MiddleCenter, FontStyle.Bold);
+            _goalText.supportRichText = true;
+            _goalText.lineSpacing = 1.1f;
+            UiFactory.Stretch(_goalText.rectTransform, 12f, 10f, 12f, 10f);
+            _goal.gameObject.SetActive(false);
+
+            _banner = UiFactory.CreateSkinned(_safe, "Banner", "capsule_dark", UiFactory.BgHudDark);
+            UiFactory.Place(_banner, 0.5f, 1f, 0f, -70f, 640f, 44f);
+            _bannerText = UiFactory.CreateLabel(_banner, string.Empty, 18, UiFactory.GoldOnDark, TextAnchor.MiddleCenter);
+            UiFactory.Stretch(_bannerText.rectTransform, 26f, 2f, 26f, 2f);
+            _banner.gameObject.SetActive(false);
+            _nextStage = UiFactory.CreateButton(_safe, "去下一关", () => _ctx.App.RequestAdventureNextMap(), UiFactory.AccentVermilion, fontSize: 21);
+            UiFactory.Place(_nextStage, 0.5f, 1f, 0f, -120f, 190f, 50f);
+            _nextStage.gameObject.SetActive(false);
+
+            _readyText = UiFactory.CreateTitle(_safe, string.Empty, 130, onRed: true);
+            _readyText.GetComponent<Outline>().effectDistance = new Vector2(4f, -4f);
+            UiFactory.Place(_readyText, 0.5f, 0.5f, 0f, 20f, 700f, 200f);
+            _readyText.gameObject.SetActive(false);
         }
 
-        private static Text MakeButtonLabel(RectTransform btn, string label, int size)
+        private Badge BuildBadge(Transform side)
         {
-            var t = UiFactory.CreateText(btn, label, size, new Color(1.00f, 0.95f, 0.80f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            t.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(t.gameObject, new Color(0f, 0f, 0f, 0.75f));
-            t.rectTransform.anchorMin = Vector2.zero;
-            t.rectTransform.anchorMax = Vector2.one;
-            t.rectTransform.offsetMin = new Vector2(40f, 4f);
-            t.rectTransform.offsetMax = new Vector2(-40f, 0f);
-            return t;
-        }
-
-        private static void Place1080(RectTransform rt, float x, float y, float w, float h)
-        {
-            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0f, 1f);
-            rt.anchoredPosition = new Vector2(x * S, -y * S);
-            rt.sizeDelta = new Vector2(w * S, h * S);
-        }
-
-        private TopPlayerBadge CreateTopPlayerBadge(Transform topBar, string name, float x1080, float y1080)
-        {
-            var root = new GameObject(name, typeof(RectTransform));
-            root.transform.SetParent(topBar, false);
-            Place1080(root.GetComponent<RectTransform>(), x1080, y1080, 178f, 66f);
-
-            // Round hero avatar (62x62 @ 1080p)
-            var avWrap = new GameObject("AvatarRing", typeof(RectTransform), typeof(Image));
-            avWrap.transform.SetParent(root.transform, false);
-            Place1080(avWrap.GetComponent<RectTransform>(), 0f, 2f, 64f, 64f);
-            var ringImg = avWrap.GetComponent<Image>();
-            ringImg.sprite = _ctx.Art.GetUiIconSprite("ui/v3/avatar_frame") ?? _ctx.Art.GetSoftRingSprite();
-            ringImg.color = new Color(0.95f, 0.78f, 0.34f, 1f);
-
-            var avGo = new GameObject("Avatar", typeof(RectTransform), typeof(Image));
-            avGo.transform.SetParent(avWrap.transform, false);
-            var avRt = avGo.GetComponent<RectTransform>();
-            UiFactory.Stretch(avRt, 4f, 4f, 4f, 4f);
-            var avImg = avGo.GetComponent<Image>();
-            avImg.preserveAspect = true;
-            avImg.raycastTarget = false;
-
-            // Pill track + 3 glossy team orb pips beside avatar
-            var pillTrack = new GameObject("PipTrack", typeof(RectTransform), typeof(Image));
-            pillTrack.transform.SetParent(root.transform, false);
-            Place1080(pillTrack.GetComponent<RectTransform>(), 68f, 18f, 96f, 30f);
-            var ptImg = pillTrack.GetComponent<Image>();
-            ptImg.sprite = _ctx.Art.GetUiIconSprite("ui/v3/capsule_dark");
-            ptImg.color = ptImg.sprite != null ? Color.white : new Color(0.03f, 0.16f, 0.12f, 0.90f);
-
-            Sprite orbSp = _ctx.Art.GetUiIconSprite("ui/v6/hud_pip_pearl") ?? _ctx.Art.GetSoftGlowSprite();
-            var pips = new Image[3];
-            for (int p = 0; p < 3; p++)
+            var root = UiFactory.CreateEmpty(side, "Player");
+            UiFactory.AddHLayout(root.gameObject, 3f, 0, 0);
+            var badge = new Badge { Root = root.gameObject, Face = UiFactory.CreateAvatar(root, (Sprite)null, 45f) };
+            badge.Team = UiFactory.CreatePicture(badge.Face.transform.parent, "Team", UiFactory.Skin("pearl_white"));
+            UiFactory.Place(badge.Team, 1f, 0f, 3f, -1f, 18f, 18f);
+            var pearls = UiFactory.CreateSkinned(root, "Pearls", "capsule_dark", UiFactory.BgHudDark);
+            UiFactory.SetLayout(pearls.gameObject, 68f, 25f);
+            for (int i = 0; i < 3; i++)
             {
-                var pGo = new GameObject($"Pip_{p}", typeof(RectTransform), typeof(Image));
-                pGo.transform.SetParent(pillTrack.transform, false);
-                Place1080(pGo.GetComponent<RectTransform>(), 10f + p * 27f, 4f, 22f, 22f);
-                pips[p] = pGo.GetComponent<Image>();
-                pips[p].sprite = orbSp;
-                pips[p].raycastTarget = false;
+                badge.Pearl[i] = UiFactory.CreatePicture(pearls, "Pearl", UiFactory.Skin("pearl_white"));
+                UiFactory.Place(badge.Pearl[i], 0f, 0.5f, 8f + i * 18f, 0f, 16f, 16f);
             }
-
-            return new TopPlayerBadge
-            {
-                Root = root,
-                Avatar = avImg,
-                Frame = ringImg,
-                Pips = pips,
-                LastPid = ushort.MaxValue,
-                LastRoleId = 255,
-                LastTeamId = 255,
-                LastSkin = null,
-            };
+            badge.Pearls = pearls.gameObject;
+            return badge;
         }
 
-        private static Text CreateBottomStatPill(Transform botBar, Sprite pillBg, Sprite icon, string defaultLabel, float x1080, float y1080, float w1080, float h1080)
+        private void BuildBottomBar()
         {
-            var go = new GameObject("StatPill", typeof(RectTransform), typeof(Image));
-            go.transform.SetParent(botBar, false);
-            Place1080(go.GetComponent<RectTransform>(), x1080, y1080, w1080, h1080);
-            var img = go.GetComponent<Image>();
-            img.sprite = pillBg;
-            img.color = pillBg != null ? Color.white : UiFactory.BgSlateCard;
+            var art = _ctx.Art;
+            _bottomBar = AddBar(_safe, "bottom_bar", 0f, 58f);
+            UiFactory.AddHLayout(_bottomBar.gameObject, 6f, 44, 5, TextAnchor.MiddleCenter);
+            _bubbles = AddPill(art.GetAnimatedBubbleSprite(0, 0));
+            _power = AddPill(art.GetUiIconSprite("ui/v6/icons/flame"));
+            _speed = AddPill(art.GetUiIconSprite("ui/v6/icons/speed"));
+            _score = AddPill(null);
+            _gaps = new[] { AddGap(), null };
 
-            float leftPad = 10f;
-            if (icon != null)
+            _slotRow = UiFactory.CreateEmpty(_bottomBar, "Items");
+            var grid = _slotRow.gameObject.AddComponent<GridLayoutGroup>();
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.childAlignment = TextAnchor.LowerRight;
+            grid.spacing = new Vector2(6f, 6f);
+            _slotFull = UiFactory.Skin("slot");
+            _slotEmpty = UiFactory.Skin("slot_empty");
+            _dartIcon = art.GetUiIconSprite("ui/v6/icons/dart");
+            _axeIcon = art.GetPickupSprite(46, Color.white);
+            uint[] items = { 63, 41, 42, 43, 0, 64 }; // 0 = what is thrown, a dart or an axe
+            string[] icons = { "needle", "trap", "banana", "glue", "dart", "remote" };
+            for (int i = 0; i < _slots.Length; i++)
             {
-                var iGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
-                iGo.transform.SetParent(go.transform, false);
-                Place1080(iGo.GetComponent<RectTransform>(), 12f, 7f, 40f, 40f);
-                var iImg = iGo.GetComponent<Image>();
-                iImg.sprite = icon;
-                iImg.preserveAspect = true;
-                iImg.raycastTarget = false;
-                leftPad = 36f;
+                uint item = items[i];
+                _slots[i] = BuildSlot(i + 1, art.GetUiIconSprite("ui/v6/icons/" + icons[i]), () =>
+                {
+                    if (item == 0) _ctx.App.TriggerBattleProjectileItem();
+                    else _ctx.App.TriggerBattleWorldItem(item);
+                });
             }
+            _gaps[1] = AddGap();
 
-            var txt = UiFactory.CreateText(go.transform, defaultLabel, 14, new Color(0.16f, 0.11f, 0.05f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            txt.font = UiFactory.TitleFont;
-            txt.rectTransform.anchorMin = Vector2.zero;
-            txt.rectTransform.anchorMax = Vector2.one;
-            txt.rectTransform.offsetMin = new Vector2(leftPad, 4f);
-            txt.rectTransform.offsetMax = new Vector2(-8f, 2f);
-            return txt;
+            _skills = UiFactory.CreateRow(_bottomBar, "Skills", 46f, 6f);
+            UiFactory.CreateButton(_skills, "绝技 F", () => _ctx.App.TriggerBattleModeSkill(), UiFactory.AccentVermilion, fontSize: 18, width: 112f, height: 46f);
+            UiFactory.CreateButton(_skills, "表情 E", () => _ctx.App.TriggerBattleEmotion(1), fontSize: 18, width: 112f, height: 46f);
         }
 
-        private static BottomItemSlot CreateBottomItemSlot(Transform botBar, Sprite slotBg, string keyNum, Sprite icon, float x1080, float y1080, float w1080, float h1080, Action onClick)
+        private GameObject AddGap()
         {
-            var go = new GameObject("ItemSlot_" + keyNum, typeof(RectTransform), typeof(Image), typeof(Button), typeof(CanvasGroup), typeof(PressFeel));
-            go.transform.SetParent(botBar, false);
-            Place1080(go.GetComponent<RectTransform>(), x1080, y1080, w1080, h1080);
-            var bg = go.GetComponent<Image>();
-            bg.sprite = slotBg;
-            bg.color = slotBg != null ? Color.white : UiFactory.BgSlateCard;
-            go.GetComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
+            var gap = UiFactory.CreateEmpty(_bottomBar, "Gap").gameObject;
+            UiFactory.SetLayout(gap, flexW: 1f);
+            return gap;
+        }
 
-            var iGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
-            iGo.transform.SetParent(go.transform, false);
-            var iRt = iGo.GetComponent<RectTransform>();
-            UiFactory.Stretch(iRt, 6f, 6f, 6f, 6f);
-            var iImg = iGo.GetComponent<Image>();
-            iImg.sprite = icon;
-            iImg.preserveAspect = true;
-            iImg.raycastTarget = false;
-
-            var kTxt = UiFactory.CreateText(go.transform, keyNum, 10, new Color(0.24f, 0.16f, 0.06f, 1f), TextAnchor.UpperLeft, FontStyle.Bold);
-            UiFactory.Stretch(kTxt.rectTransform, 4f, 2f, 2f, 3f);
-
-            var cTxt = UiFactory.CreateText(go.transform, "", 11, new Color(0.14f, 0.09f, 0.04f, 1f), TextAnchor.LowerRight, FontStyle.Bold);
-            cTxt.font = UiFactory.TitleFont;
-            UiFactory.Stretch(cTxt.rectTransform, 2f, 2f, 4f, 2f);
-
-            return new BottomItemSlot
+        private Text AddPill(Sprite icon)
+        {
+            var pill = UiFactory.CreateSkinned(_bottomBar, "Pill", "stat_pill", UiFactory.AccentMuted);
+            UiFactory.SetLayout(pill.gameObject, 120f, 46f);
+            if (icon == null)
             {
-                Icon = iImg,
-                CountText = cTxt,
-                Group = go.GetComponent<CanvasGroup>(),
-                LastCount = int.MinValue,
-                LastAlt = false,
-            };
+                var label = UiFactory.CreateLabel(pill, string.Empty, 18, align: TextAnchor.MiddleCenter);
+                UiFactory.Stretch(label.rectTransform, 23f, 10f, 23f, 10f);
+                return label;
+            }
+            UiFactory.Place(UiFactory.CreatePicture(pill, "Icon", icon), 0f, 0.5f, 15f, 0f, 30f, 30f);
+            var text = UiFactory.CreateText(pill, string.Empty, 18, align: TextAnchor.MiddleCenter, style: FontStyle.Bold);
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            UiFactory.Stretch(text.rectTransform, 45f, 1f, 22f, 1f);
+            return text;
         }
 
-        private static void CreateBottomActionBtn(Transform botBar, string name, Sprite bg, Color fallbackCol, string label, float x1080, float y1080, float w1080, float h1080, Action onClick)
+        private ItemSlot BuildSlot(int key, Sprite icon, Action use)
         {
-            var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
-            go.transform.SetParent(botBar, false);
-            Place1080(go.GetComponent<RectTransform>(), x1080, y1080, w1080, h1080);
-            var img = go.GetComponent<Image>();
-            img.sprite = bg;
-            img.color = bg != null ? Color.white : fallbackCol;
-            go.GetComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
-
-            var txt = UiFactory.CreateText(go.transform, label, 15, new Color(1.00f, 0.96f, 0.86f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-            txt.font = UiFactory.TitleFont;
-            UiFactory.AddTextShadow(txt.gameObject, new Color(0f, 0f, 0f, 0.78f));
-            txt.rectTransform.anchorMin = Vector2.zero;
-            txt.rectTransform.anchorMax = Vector2.one;
-            txt.rectTransform.offsetMin = new Vector2(8f, 4f);
-            txt.rectTransform.offsetMax = new Vector2(-8f, 2f);
+            var slot = new ItemSlot { Frame = UiFactory.CreatePicture(_slotRow, "Item_" + key, _slotEmpty) };
+            slot.Frame.raycastTarget = true;
+            UiFactory.KeepSolid(slot.Frame, UiFactory.BgHudDark);
+            slot.Frame.gameObject.AddComponent<DaoistTouchButton>().OnPress = use;
+            var inside = slot.Frame.rectTransform;
+            slot.Icon = UiFactory.CreatePicture(inside, "Icon", icon);
+            slot.Icon.rectTransform.anchorMin = new Vector2(0.16f, 0.16f);
+            slot.Icon.rectTransform.anchorMax = new Vector2(0.84f, 0.84f);
+            slot.Icon.rectTransform.offsetMin = slot.Icon.rectTransform.offsetMax = Vector2.zero;
+            slot.Count = UiFactory.CreateText(inside, string.Empty, 17, align: TextAnchor.LowerRight, style: FontStyle.Bold);
+            slot.Count.gameObject.AddComponent<Outline>().effectColor = UiFactory.BgSlateCard;
+            UiFactory.Stretch(slot.Count.rectTransform, 0f, 3f, 6f, 0f);
+            var pearl = UiFactory.CreatePicture(inside, "Key", UiFactory.Skin("pearl_gold"));
+            UiFactory.Place(pearl, 0f, 1f, -3f, 4f, 20f, 20f);
+            UiFactory.Stretch(UiFactory.CreateText(pearl.transform, key.ToString(), 14, align: TextAnchor.MiddleCenter, style: FontStyle.Bold).rectTransform);
+            slot.Key = pearl.gameObject;
+            return slot;
         }
+
+        private void BuildChat()
+        {
+            _chatFeed = UiFactory.CreateEmpty(_safe, "ChatFeed");
+            UiFactory.AddVLayout(_chatFeed.gameObject, 0f, 0, 0);
+            var back = UiFactory.CreateSkinned(_chatFeed, "Back", "chat", UiFactory.BgHudDark, new Color(1f, 1f, 1f, 0.86f));
+            back.gameObject.AddComponent<LayoutElement>().ignoreLayout = true; // as high as the text, not as its picture would like
+            UiFactory.Stretch(back);
+            _chatText = UiFactory.CreateEmpty(_chatFeed, "Text");
+            UiFactory.AddVLayout(_chatText.gameObject, 3f, 15, 13);
+            _chatFeed.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            _chatFeed.gameObject.SetActive(false);
+
+            _chatButton = UiFactory.CreateIconButton(_safe, "chat", ToggleBattleChat, 46f);
+            _chatBar = UiFactory.CreateRow(_safe, "ChatBar", 46f, 6f);
+            _chatInput = UiFactory.CreateInputField(_chatBar, "说点什么，回车发送", height: 44f);
+            UiFactory.CreateDisc(_chatBar, "disc_send", SendChat);
+            _chatBar.gameObject.SetActive(false);
+        }
+
+        /// <summary>Where things stand depends on the width of the screen and on whether it is played by touch: then the items come to the right thumb.</summary>
+        private void Arrange()
+        {
+            _width = HudRoot.rect.width;
+            _touch = TouchControls.Root.gameObject.activeSelf;
+            _words = _width >= 1270f || _touch;
+            float side = Mathf.Max(0f, (_width - 666f) / 2f); // beside the board
+
+            foreach (var (text, wide, narrow) in new[] { (_bubbles, 148f, 98f), (_power, 130f, 80f), (_speed, 130f, 80f), (_score, 180f, 100f) })
+                UiFactory.SetLayout(text.transform.parent.gameObject, prefW: _words ? wide : narrow);
+            foreach (Transform button in _skills) UiFactory.SetLayout(button.gameObject, prefW: _words ? 108f : 98f);
+            _skills.gameObject.SetActive(!_touch);
+            foreach (var gap in _gaps) gap.SetActive(!_touch);
+            foreach (var slot in _slots) slot.Key.SetActive(!_touch);
+
+            var grid = _slotRow.GetComponent<GridLayoutGroup>();
+            bool wideSides = side >= BattleTouchControlsView.WideSide;
+            float cell = _touch ? 64f : _words ? 49f : 42f;
+            grid.cellSize = new Vector2(cell, cell);
+            grid.spacing = new Vector2(_words ? 6f : 4f, 6f);
+            grid.constraintCount = !_touch ? 6 : wideSides ? 3 : 2;
+            _slotRow.SetParent(_touch ? TouchControls.Root : _bottomBar, false);
+            if (_touch) UiFactory.Place(_slotRow, 1f, 0f, wideSides ? -18f : -6f, wideSides ? 250f : 282f, 210f, 210f);
+            else _slotRow.SetSiblingIndex(_gaps[1].transform.GetSiblingIndex());
+            TouchControls.Arrange(side);
+            _chatLines = wideSides ? 4 : 2;
+
+            float foot = _touch ? 272f : 68f, wideChat = Mathf.Clamp(side - 24f, 230f, 330f);
+            UiFactory.Place(_chatButton, 0f, 0f, 12f, foot, 46f, 46f);
+            UiFactory.Place(_chatBar, 0f, 0f, 12f, foot, wideChat, 46f);
+            UiFactory.Place(_chatFeed, 0f, 0f, 12f, foot + 54f, wideChat, _chatFeed.sizeDelta.y);
+
+            _lastPlayers = _lastStats = long.MinValue;
+        }
+
+        // ---------------------------------------------------------------- the round
 
         public void SetHudVisible(bool visible)
         {
@@ -588,642 +335,575 @@ namespace Qqtang.UnityClient.UI
             if (!visible)
             {
                 PauseModal.gameObject.SetActive(false);
-                _miniChatInputRow.gameObject.SetActive(false);
+                _chatBar.gameObject.SetActive(false);
+                _chatFeed.gameObject.SetActive(false);
                 TouchControls.ResetInput();
+                return;
             }
-            else
+            _lastSecond = _lastRule = uint.MaxValue;
+            _lastMap = ushort.MaxValue;
+            _lastReady = _lastPing = int.MinValue;
+            _lastSpeech = null;
+            _lastPlayers = _lastStats = _lastItems = long.MinValue;
+            _lastChat = _ctx.Store.RoomChatRevision; // what was said before this round is not repeated here
+            UiFactory.ClearChildren(_chatText);
+            _chatHideAt = 0f;
+            _reported.Clear();
+            TouchControls.RefreshVisibility();
+            Arrange();
+        }
+
+        public void UpdateHud(Rule1BattleSimulation sim, ushort mapId)
+        {
+            if (sim == null) return;
+            if (!Mathf.Approximately(_width, HudRoot.rect.width) || _touch != TouchControls.Root.gameObject.activeSelf) Arrange();
+
+            uint second = sim.RoundDurationMs > sim.ElapsedMs ? (sim.RoundDurationMs - sim.ElapsedMs) / 1000 : 0;
+            if (second != _lastSecond)
             {
-                _lastTotalSec = uint.MaxValue;
-                _lastMapId = ushort.MaxValue;
-                _lastNativeRule = uint.MaxValue;
-                _lastReadyPhase = int.MinValue;
-                _lastBossSpeech = null;
-                _lastParticipantsHash = long.MinValue;
-                _lastLocalStatsHash = long.MinValue;
-                _lastHotbarHash = long.MinValue;
-                _lastPingKey = int.MinValue;
-                for (int i = 0; i < 6; i++) _itemSlots[i].LastCount = int.MinValue;
-                _reportedPids.Clear();
-                TouchControls.RefreshVisibility();
+                _lastSecond = second;
+                _sb.Clear();
+                if (second < 600) _sb.Append('0');
+                _sb.Append(second / 60).Append(':');
+                if (second % 60 < 10) _sb.Append('0');
+                _timerText.text = _sb.Append(second % 60).ToString();
             }
+
+            int ping = sim.IsOfflineSoloMode ? -1 : _ctx.Session.LastHelloRttMs;
+            if (ping != _lastPing)
+            {
+                _lastPing = ping;
+                _pingText.text = ping < 0 ? string.Empty : ping + " ms";
+                _pingText.color = ping <= 60 ? new Color(0.62f, 1f, 0.72f, 1f) : ping <= 140 ? UiFactory.GoldOnDark : new Color(1f, 0.62f, 0.54f, 1f);
+            }
+
+            if (mapId != _lastMap || sim.NativeRule != _lastRule || sim.IsOfflineSoloMode != _lastSolo)
+            {
+                _lastMap = mapId;
+                _lastRule = sim.NativeRule;
+                _lastSolo = sim.IsOfflineSoloMode;
+                _mapText.text = $"{UiFactory.MapName(_ctx.Catalogs, mapId)} · {(sim.IsOfflineSoloMode && sim.Bosses.Count > 0 ? "讨伐妖王" : RuleName(sim.NativeRule))}";
+            }
+
+            int ready = sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs ? (int)((Rule1BattleSimulation.RoundStartClockMs - sim.ElapsedMs + 999) / 1000)
+                : sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs + 800 ? 0 : -1;
+            if (ready != _lastReady)
+            {
+                _lastReady = ready;
+                _readyText.text = ready > 0 ? ready.ToString() : "开战！";
+                _readyText.gameObject.SetActive(ready >= 0);
+            }
+
+            UpdateSpeech(sim);
+            long players = HashPlayers(sim);
+            if (players != _lastPlayers)
+            {
+                _lastPlayers = players;
+                ShowPlayers(sim);
+                ShowGoal(sim);
+            }
+            if (sim.LocalActor != null) UpdateOwnBar(sim, sim.LocalActor);
+            UpdateChat(sim.IsOfflineSoloMode);
+        }
+
+        private void UpdateSpeech(Rule1BattleSimulation sim)
+        {
+            string speech = string.Empty;
+            for (int i = 0; i < sim.Bosses.Count; i++)
+            {
+                var boss = sim.Bosses[i];
+                if (boss.Alive && !string.IsNullOrEmpty(boss.SpeechText) && sim.ElapsedMs < boss.SpeechExpireMs) speech = boss.SpeechText;
+            }
+            bool cleared = !sim.IsOfflineSoloMode && _ctx.Store.GameType == RoomGameType.Adventure && sim.AllBossesDefeated;
+            if (cleared) speech = "妖怪都打跑了！走进传送门去下一关，最后一关会自己结算";
+            if (speech == _lastSpeech && cleared == _lastCleared) return;
+            _lastSpeech = speech;
+            _lastCleared = cleared;
+            _bannerText.text = cleared || speech.Length == 0 ? speech : "妖王：" + speech;
+            _banner.sizeDelta = new Vector2(Mathf.Clamp(_bannerText.preferredWidth + 76f, 220f, 640f), 44f);
+            _banner.gameObject.SetActive(speech.Length > 0);
+            _nextStage.gameObject.SetActive(cleared);
+        }
+
+        private static long HashPlayers(Rule1BattleSimulation sim)
+        {
+            long hash = 17L;
+            for (int i = 0; i < sim.Actors.Count; i++)
+            {
+                var a = sim.Actors[i];
+                hash = hash * 31 + a.TeamId;
+                hash = hash * 31 + a.PlayerId;
+                hash = hash * 31 + a.RoleId;
+                hash = hash * 31 + (int)a.State;
+                if (sim.NativeRule == 5) hash = hash * 31 + a.TreasureScore;
+            }
+            for (int i = 0; i < sim.Bosses.Count; i++)
+            {
+                var boss = sim.Bosses[i];
+                hash = hash * 31 + (boss.Alive ? 1 : 0);
+                hash = hash * 31 + boss.Hp;
+                hash = hash * 31 + boss.MaxHp;
+            }
+            hash = hash * 31 + sim.BunCarrierPlayerId;
+            foreach (var kv in sim.TeamBunScores) hash = hash * 31 + (kv.Key * 1009 + kv.Value);
+            foreach (var kv in sim.TankBaseHpByTeam) hash = hash * 31 + (kv.Key * 2027 + kv.Value);
+            return hash;
+        }
+
+        /// <summary>The player first, then the own team, then the others.</summary>
+        private int CompareForBar(BattleActor a, BattleActor b)
+        {
+            if (a.IsLocal != b.IsLocal) return a.IsLocal ? -1 : 1;
+            if ((a.TeamId == _myTeam) != (b.TeamId == _myTeam)) return a.TeamId == _myTeam ? -1 : 1;
+            return a.TeamId != b.TeamId ? a.TeamId.CompareTo(b.TeamId) : a.PlayerId.CompareTo(b.PlayerId);
+        }
+
+        private void ShowPlayers(Rule1BattleSimulation sim)
+        {
+            _order.Clear();
+            _order.AddRange(sim.Actors);
+            _myTeam = sim.LocalActor?.TeamId ?? 0;
+            _order.Sort(_byTeam);
+            int count = Mathf.Min(_order.Count, MaxPlayers), left = 0;
+            while (left < count && _order[left].TeamId == _myTeam) left++;
+            bool twoSides = left > 0 && left <= 4 && count - left is > 0 and <= 4 && _order[left].TeamId == _order[count - 1].TeamId;
+            if (!twoSides) left = (count + 1) / 2;
+
+            bool pearls = count <= 4;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                var badge = _badges[i];
+                int at = i < 4 ? i : left + i - 4;
+                bool used = i < 4 ? i < left : at < count;
+                badge.Root.SetActive(used);
+                if (!used) continue;
+
+                var actor = _order[at];
+                _roles[actor.PlayerId] = actor.RoleId;
+                badge.Pearls.SetActive(pearls);
+                badge.Team.gameObject.SetActive(!pearls);
+                bool free = actor.State == ActorLifeState.Active, trapped = actor.State == ActorLifeState.Trapped;
+                UiFactory.SetPicture(badge.Face, actor.IsLocal ? UiFactory.MyFace(actor.RoleId) : _ctx.Art.GetRoleAvatarSprite(actor.RoleId));
+                badge.Face.color = free ? Color.white : trapped ? new Color(0.50f, 0.82f, 1f, 1f) : new Color(0.42f, 0.42f, 0.42f, 1f);
+                Color team = Color.Lerp(UiFactory.TeamBadgeColor(actor.TeamId), Color.white, 0.15f);
+                badge.Team.color = team;
+                for (int p = 0; p < 3; p++) badge.Pearl[p].color = p < (free ? 3 : trapped ? 1 : 0) ? team : new Color(0.25f, 0.35f, 0.30f, 0.60f);
+            }
+
+            int onRight = count - left;
+            float room = _width / 2f - 112f - 104f - UiFactory.CornerRoom - 14f - onRight * ((pearls ? 116f : 45f) + 8f);
+            _mapPlate.gameObject.SetActive(room >= 130f);
+            UiFactory.Place(_mapPlate, 0.5f, 0.5f, 0f, 0f, Mathf.Min(room, 270f), 40f);
+            _mapPlate.anchoredPosition = new Vector2(112f + Mathf.Min(room, 270f) / 2f, 0f);
+        }
+
+        /// <summary>The state of play in the modes that are not about the last one standing.</summary>
+        private void ShowGoal(Rule1BattleSimulation sim)
+        {
+            _sb.Clear();
+            for (int i = 0; i < sim.Bosses.Count; i++)
+                if (sim.Bosses[i].Alive) _sb.Append("妖王 ").Append(sim.Bosses[i].Hp).Append('/').Append(sim.Bosses[i].MaxHp).Append('\n');
+            if (sim.TeamBunScores.Count > 0)
+            {
+                _sb.Append("抢到的包子\n");
+                foreach (var kv in sim.TeamBunScores) AppendTeam(kv.Key).Append(kv.Value).Append('\n');
+                if (sim.BunCarrierPlayerId > 0) _sb.Append("包子在").Append(UiFactory.Plain(NameOf(sim.BunCarrierPlayerId, sim.IsOfflineSoloMode))).Append("手里\n");
+            }
+            if (sim.TankBaseHpByTeam.Count > 0)
+            {
+                _sb.Append("基地耐久\n");
+                foreach (var kv in sim.TankBaseHpByTeam) AppendTeam(kv.Key).Append(kv.Value).Append('\n');
+            }
+            if (sim.NativeRule == 5)
+            {
+                _sb.Append("夺宝积分\n");
+                byte shown = 0;
+                foreach (var actor in _order) // sorted by team
+                {
+                    if (actor.TeamId == shown) continue;
+                    shown = actor.TeamId;
+                    AppendTeam(shown).Append(sim.GetTeamTreasureScore(shown)).Append('/').Append(sim.GetTeamTreasureTarget(shown)).Append('\n');
+                }
+            }
+            _goal.gameObject.SetActive(_sb.Length > 0);
+            if (_sb.Length == 0) return;
+            _sb.Length--;
+            _goalText.text = _sb.ToString();
+            UiFactory.Place(_goal, 0f, 1f, 10f, -58f, 142f, _goalText.preferredHeight + 26f);
+        }
+
+        private StringBuilder AppendTeam(byte team) =>
+            _sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGB(Color.Lerp(UiFactory.TeamBadgeColor(team), Color.white, 0.45f))).Append('>').Append(UiFactory.TeamName(team)).Append("</color> ");
+
+        private void UpdateOwnBar(Rule1BattleSimulation sim, BattleActor me)
+        {
+            uint changed = me.TransformationSceneId != 0 && me.TransformationExpiresAtMs > sim.ElapsedMs ? (me.TransformationExpiresAtMs - sim.ElapsedMs + 999) / 1000 : 0u;
+            long stats = 17L;
+            stats = stats * 31 + me.BombCapacity;
+            stats = stats * 31 + me.MaxBombCapacity;
+            stats = stats * 31 + me.BombPower;
+            stats = stats * 31 + me.SpeedRate;
+            stats = stats * 31 + me.KillCount;
+            stats = stats * 31 + me.RescueCount;
+            stats = stats * 31 + me.NativeHitPoints;
+            stats = stats * 31 + me.MaxNativeHitPoints;
+            stats = stats * 31 + me.TransformationSceneId;
+            stats = stats * 31 + changed;
+            if (stats != _lastStats)
+            {
+                _lastStats = stats;
+                _sb.Clear();
+                _bubbles.text = _sb.Append(_words ? "糖泡 " : "").Append(me.BombCapacity).Append('/').Append(me.MaxBombCapacity).ToString();
+                _sb.Clear();
+                _power.text = _sb.Append(_words ? "威力 " : "").Append(me.BombPower).ToString();
+                _sb.Clear();
+                _speed.text = _sb.Append(_words ? "速度 " : "").Append(me.SpeedRate).ToString();
+                _sb.Clear();
+                if (Rule1BattleSimulation.TryGetTransformation(me.TransformationSceneId, out var form)) _sb.Append(form.DisplayName).Append(' ').Append(changed).Append(" 秒");
+                else if (me.MaxNativeHitPoints > 0) _sb.Append("生命 ").Append(me.NativeHitPoints).Append('/').Append(me.MaxNativeHitPoints);
+                else
+                {
+                    _sb.Append("击倒 ").Append(me.KillCount);
+                    if (_words) _sb.Append(" · 救援 ").Append(me.RescueCount);
+                }
+                _score.text = _sb.ToString();
+            }
+
+            bool axe = me.AxeCount > 0;
+            int thrown = axe ? me.AxeCount : me.DartCount;
+            long items = 17L;
+            items = items * 31 + me.NeedleCount;
+            items = items * 31 + me.TrapCount;
+            items = items * 31 + me.BananaCount;
+            items = items * 31 + me.GlueCount;
+            items = items * 31 + (axe ? 1000 + thrown : thrown);
+            items = items * 31 + me.RemoteDetonatorCount;
+            if (items == _lastItems) return;
+            _lastItems = items;
+            _slots[4].Icon.sprite = axe ? _axeIcon : _dartIcon;
+            ShowSlot(_slots[0], me.NeedleCount);
+            ShowSlot(_slots[1], me.TrapCount);
+            ShowSlot(_slots[2], me.BananaCount);
+            ShowSlot(_slots[3], me.GlueCount);
+            ShowSlot(_slots[4], thrown);
+            ShowSlot(_slots[5], me.RemoteDetonatorCount);
+        }
+
+        private void ShowSlot(ItemSlot slot, int count)
+        {
+            if (slot.Shown == count) return;
+            slot.Shown = count;
+            slot.Frame.sprite = count > 0 ? _slotFull : _slotEmpty;
+            slot.Icon.color = count > 0 ? Color.white : new Color(1f, 1f, 1f, 0.45f);
+            _sb.Clear();
+            slot.Count.text = count > 0 ? _sb.Append('×').Append(count).ToString() : string.Empty;
+        }
+
+        // ---------------------------------------------------------------- chat, menu, treasure room
+
+        private void UpdateChat(bool solo)
+        {
+            bool typing = _chatBar.gameObject.activeSelf;
+            if (_chatButton.gameObject.activeSelf != (!solo && !typing)) _chatButton.gameObject.SetActive(!solo && !typing);
+            if (solo) return;
+            if (_lastChat != _ctx.Store.RoomChatRevision)
+            {
+                _lastChat = _ctx.Store.RoomChatRevision;
+                _chatHideAt = Time.unscaledTime + 8f;
+                UiFactory.ClearChildren(_chatText);
+                var chat = _ctx.Store.RoomChat;
+                for (int i = Math.Max(0, chat.Count - _chatLines); i < chat.Count; i++)
+                {
+                    var line = UiFactory.CreateText(_chatText, $"<color=#FFE085>{UiFactory.Plain(chat[i].Sender)}：</color>{UiFactory.Plain(chat[i].Content)}", 16, UiFactory.TextOnDark);
+                    line.supportRichText = true;
+                    line.verticalOverflow = VerticalWrapMode.Overflow;
+                }
+            }
+            bool show = (typing || Time.unscaledTime < _chatHideAt) && _chatText.childCount > 0;
+            if (_chatFeed.gameObject.activeSelf != show) _chatFeed.gameObject.SetActive(show);
+        }
+
+        /// <summary>Opens the line to type into; when it is open already, sends what is in it and closes it.</summary>
+        public void ToggleBattleChat()
+        {
+            if (!HudRoot.gameObject.activeSelf || IsPauseOpen) return;
+            if (_chatBar.gameObject.activeSelf)
+            {
+                SendChat();
+                return;
+            }
+            _chatBar.gameObject.SetActive(true);
+            _chatInput.text = string.Empty;
+            _chatInput.ActivateInputField();
+            _chatInput.Select();
+        }
+
+        private void SendChat()
+        {
+            string typed = _chatInput.text.Trim();
+            _chatInput.text = string.Empty;
+            _chatBar.gameObject.SetActive(false);
+            if (typed.Length > 0) _ctx.App.RequestSendRoomChat(typed);
+        }
+
+        private RectTransform BuildPauseMenu(Transform parent)
+        {
+            var root = UiFactory.CreateModal(parent, "PauseMenu", "对局菜单", 440f, 300f, out RectTransform body);
+            _pauseWindow = (RectTransform)body.parent;
+            UiFactory.AddVLayout(body.gameObject, 10f, 14, 4);
+            UiFactory.CreateButton(body, "继续对局", TogglePause, fontSize: 22, height: 54f);
+            var touch = UiFactory.CreateButton(body, string.Empty, () =>
+            {
+                _ctx.App.ToggleTouchControlsPreview();
+                _touchLabel.text = TouchControls.Root.gameObject.activeSelf ? "隐藏触屏按键" : "显示触屏按键";
+            }, UiFactory.AccentMuted, fontSize: 19, height: 46f);
+            _touchLabel = touch.GetComponentInChildren<Text>();
+            _pauseReports = UiFactory.CreateEmpty(body, "Reports");
+            var grid = _pauseReports.gameObject.AddComponent<GridLayoutGroup>();
+            grid.cellSize = new Vector2(169f, 42f);
+            grid.spacing = new Vector2(8f, 6f);
+            UiFactory.CreateButton(body, "退出这一局", () => UiDialogs.Confirm(_pauseWindow, "退出这一局", "现在退出，这一局就不算你的成绩了。确定退出吗？", "退出", () =>
+            {
+                PauseModal.gameObject.SetActive(false);
+                _ctx.App.RequestLeaveRoom();
+            }, danger: true), UiFactory.AccentDanger, fontSize: 19, height: 46f);
+            return root;
         }
 
         public void TogglePause()
         {
-            if (!HudRoot.gameObject.activeSelf) return;
-            bool next = !PauseModal.gameObject.activeSelf;
-            if (next) RefreshPauseReportButtons();
-            PauseModal.gameObject.SetActive(next);
-            if (next) TouchControls.ResetInput();
-        }
+            if (!HudRoot.gameObject.activeSelf || UiDialogs.CloseAll()) return; // one step back at a time
+            bool open = !IsPauseOpen;
+            PauseModal.gameObject.SetActive(open);
+            if (!open) return;
+            TouchControls.ResetInput();
+            _touchLabel.text = TouchControls.Root.gameObject.activeSelf ? "隐藏触屏按键" : "显示触屏按键";
 
-        private void RefreshPauseReportButtons()
-        {
-            UiFactory.ClearChildren(_pauseReportBox);
-            int count = 0;
+            UiFactory.ClearChildren(_pauseReports);
+            int others = 0;
             if (_ctx.App.CanReportPlayers)
-            {
-                ushort myPid = _ctx.Store.PlayerId;
-                foreach (var m in _ctx.Store.RoomMembers)
+                foreach (var member in _ctx.Store.RoomMembers)
                 {
-                    if (m.PlayerId == 0 || m.PlayerId == myPid) continue;
-                    ushort pid = m.PlayerId;
-                    bool already = _reportedPids.Contains(pid);
-                    string nick = string.IsNullOrEmpty(m.Nickname) ? $"玩家 #{pid}" : m.Nickname;
-                    Button btn = null;
-                    btn = UiFactory.CreateButton(_pauseReportBox, already ? $"已举报 {nick}" : $"举报 {nick}", () =>
-                    {
-                        if (!_reportedPids.Add(pid)) return;
-                        _ctx.App.RequestReportPlayer(pid);
-                        if (btn != null)
-                        {
-                            btn.interactable = false;
-                            var lbl = btn.GetComponentInChildren<Text>();
-                            if (lbl != null) lbl.text = $"已举报 {nick}";
-                        }
-                    }, UiFactory.AccentMuted, fontSize: 13, height: 32f);
-                    if (already) btn.interactable = false;
-                    count++;
+                    if (member.PlayerId == 0 || member.PlayerId == _ctx.Store.PlayerId) continue;
+                    CreateReportButton(_pauseReports, member.PlayerId, " " + NameOf(member.PlayerId, false), 169f, 42f);
+                    others++;
                 }
-            }
-            _pauseReportBox.gameObject.SetActive(count > 0);
-            _pauseCard.sizeDelta = new Vector2(360f, 270f + (count > 0 ? count * 38f + 6f : 0f));
+            int lines = (others + 1) / 2;
+            _pauseReports.gameObject.SetActive(lines > 0);
+            _pauseWindow.sizeDelta = new Vector2(_pauseWindow.sizeDelta.x, 268f + lines * 48f + (lines > 0 ? 4f : 0f));
         }
 
-        public void ToggleBattleChat()
+        private Button CreateReportButton(Transform parent, ushort playerId, string who, float width, float height)
         {
-            if (!HudRoot.gameObject.activeSelf || IsPauseOpen) return;
-            if (!_miniChatInputRow.gameObject.activeSelf)
+            Button button = null;
+            void ShowState()
             {
-                _miniChatInputRow.gameObject.SetActive(true);
-                _miniChatInput.text = string.Empty;
-                _miniChatInput.ActivateInputField();
-                _miniChatInput.Select();
+                bool done = _reported.Contains(playerId);
+                button.interactable = !done;
+                button.GetComponentInChildren<Text>().text = (done ? "已举报" : "举报") + who;
             }
-            else
+            button = UiFactory.CreateButton(parent, string.Empty, () =>
             {
-                SendMiniChat();
-            }
+                if (!_reported.Add(playerId)) return;
+                _ctx.App.RequestReportPlayer(playerId);
+                ShowState();
+            }, UiFactory.AccentMuted, fontSize: 16, width: width, height: height);
+            ShowState();
+            return button;
         }
 
-        private void SendMiniChat()
+        private RectTransform BuildTreasureRoom(Transform parent)
         {
-            string txt = (_miniChatInput.text ?? string.Empty).Trim();
-            _miniChatInput.text = string.Empty;
-            _miniChatInputRow.gameObject.SetActive(false);
-            if (!string.IsNullOrEmpty(txt))
-                _ctx.App.RequestSendRoomChat(txt);
+            var root = UiFactory.CreateModal(parent, "TreasureRoom", "隐藏藏宝室", 780f, 520f, out RectTransform body, () => _ctx.App.RequestLeaveTreasureRoom());
+            UiFactory.AddVLayout(body.gameObject, 10f, 0, 0);
+            _treasureNote = UiFactory.CreateLabel(body, string.Empty, 18, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(_treasureNote.gameObject, prefH: 28f);
+            var grid = UiFactory.CreateCardGrid(body, "Treasures", out _treasures, 150f, 158f);
+            UiFactory.SetLayout(grid.gameObject, flexW: 1f, flexH: 1f);
+            var foot = UiFactory.CreateRow(body, "Foot", 50f, 0f, TextAnchor.MiddleCenter);
+            UiFactory.CreateButton(foot, "离开藏宝室", () => _ctx.App.RequestLeaveTreasureRoom(), UiFactory.AccentMuted, fontSize: 20, width: 210f, height: 50f);
+            return root;
         }
 
         public void ShowTreasureRoom(TreasureRoomResponseData data)
         {
             if (data == null) return;
             TreasureModal.gameObject.SetActive(true);
-            _treasureTitle.text = $"隐藏藏宝室 (地图 #{data.MapId} · {data.Items.Count} 件宝物)";
-            UiFactory.ClearChildren(_treasureContent);
-            if (data.Items.Count == 0)
+            _treasureNote.text = data.Items.Count > 0 ? $"还有 {data.Items.Count} 件宝物，点一下就拿走" : "宝物都拿完了";
+            UiFactory.ClearChildren(_treasures);
+            foreach (var item in data.Items)
             {
-                var empty = UiFactory.CreateText(_treasureContent, "宝物已全部拾取完毕！", 14, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
-                UiFactory.SetLayout(empty.gameObject, prefH: 48f);
-                return;
-            }
-            foreach (var it in data.Items)
-            {
-                var row = UiFactory.CreatePanel(_treasureContent, $"Tr_{it.ItemId}", UiFactory.BgSlateLight);
-                UiFactory.SetLayout(row.gameObject, prefH: 42f);
-                UiFactory.AddHLayout(row.gameObject, 8f, 10, 4);
-                var iconGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
-                iconGo.transform.SetParent(row, false);
-                var img = iconGo.GetComponent<Image>();
-                img.sprite = _ctx.Art.GetItemIconSprite(it.ItemId);
-                img.preserveAspect = true;
-                UiFactory.SetLayout(iconGo, prefW: 28f, prefH: 28f);
-
-                var lbl = UiFactory.CreateText(row, $"#{it.ItemId} {_ctx.Catalogs.GetItemName(it.ItemId)} ×{it.Quantity}", 13, UiFactory.AccentGold, FontStyle.Bold);
-                UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 28f);
-                uint capturedId = it.ItemId;
-                UiFactory.CreateButton(row, "拾取", () => _ctx.App.RequestGetTreasureItem(capturedId), UiFactory.AccentVermilion, fontSize: 12, width: 64f, height: 28f);
+                ushort id = item.ItemId;
+                UiFactory.CreateItemCard(_treasures, _ctx.Art.GetItemIconSprite(id), _ctx.Catalogs.GetItemName(id), $"×{item.Quantity}", () => _ctx.App.RequestGetTreasureItem(id));
             }
         }
 
         public void HideTreasureRoom() => TreasureModal.gameObject.SetActive(false);
 
-        public void UpdateHud(Rule1BattleSimulation sim, ushort mapId)
+        // ---------------------------------------------------------------- the result
+
+        private RectTransform BuildSettlement(Transform parent)
         {
-            if (sim == null) return;
+            var root = UiFactory.CreatePanel(parent, "Settlement", new Color(0.03f, 0.08f, 0.08f, 0.74f));
+            UiFactory.Stretch(root);
+            var window = UiFactory.CreateSkinned(root, "Window", "window", UiFactory.BgSlateCard, blocksClicks: true);
+            window.anchorMin = new Vector2(0f, 0.5f);
+            window.anchorMax = new Vector2(1f, 0.5f);
+            window.sizeDelta = new Vector2(0f, 580f);
+            window.anchoredPosition = new Vector2(0f, -38f);
+            var fit = root.gameObject.AddComponent<PageFit>();
+            fit.Page = window;
+            fit.MaxWidth = 1140f;
+            fit.Fit();
+            UiFactory.Place(UiFactory.CreatePicture(window, "Tassel", UiFactory.Skin("tassel")), 0f, 1f, 3.5f, -58f, 17f, 50f);
+            UiFactory.Place(UiFactory.CreatePicture(window, "Tassel", UiFactory.Skin("tassel")), 1f, 1f, -3.5f, -58f, 17f, 50f);
+            _resultPlaque = UiFactory.CreatePicture(window, "Title", null);
+            UiFactory.Place(_resultPlaque, 0.5f, 1f, 0f, 92f, 740f, 164f);
+            _resultTitle = UiFactory.CreateTitle(_resultPlaque.transform, string.Empty, 58);
+            UiFactory.Stretch(_resultTitle.rectTransform, 190f, 22f, 190f, 52f);
 
-            // 1. Timer (dirty-checked by integer second -> ZERO per-frame allocation)
-            uint remainMs = sim.RoundDurationMs > sim.ElapsedMs ? sim.RoundDurationMs - sim.ElapsedMs : 0;
-            uint totalSec = remainMs / 1000;
-            if (totalSec != _lastTotalSec)
-            {
-                _lastTotalSec = totalSec;
-                _hudSb.Clear();
-                uint mins = totalSec / 60;
-                uint secs = totalSec % 60;
-                if (mins < 10) _hudSb.Append('0');
-                _hudSb.Append(mins).Append(':');
-                if (secs < 10) _hudSb.Append('0');
-                _hudSb.Append(secs);
-                _timerText.text = _hudSb.ToString();
-            }
+            var body = UiFactory.CreateEmpty(window, "Body");
+            UiFactory.Stretch(body, 32f, 28f, 32f, 74f);
+            UiFactory.AddHLayout(body.gameObject, 12f, 0, 0).childForceExpandHeight = true;
 
-            // 2. Live Network RTT / Peer Clock Lead telemetry
-            int rttMs = sim.IsOfflineSoloMode ? -2 : (_ctx.Session != null ? _ctx.Session.LastHelloRttMs : -1);
-            int leadRounded = int.MinValue;
-            if (!sim.IsOfflineSoloMode)
-            {
-                for (int i = 0; i < sim.Actors.Count; i++)
-                {
-                    var a = sim.Actors[i];
-                    if (!a.IsLocal && sim.TryGetPeerClockLeadMs(a.PlayerId, out float leadMs))
-                    {
-                        leadRounded = Mathf.RoundToInt(leadMs);
-                        break;
-                    }
-                }
-            }
-            int pingKey = (rttMs * 10007) ^ (leadRounded == int.MinValue ? 0x55AA : leadRounded);
-            if (pingKey != _lastPingKey && _pingText != null)
-            {
-                _lastPingKey = pingKey;
-                if (sim.IsOfflineSoloMode)
-                {
-                    _pingText.text = string.Empty;
-                }
-                else if (rttMs < 0)
-                {
-                    _pingText.text = leadRounded != int.MinValue ? $"{leadRounded:+#;-#;0}ms" : string.Empty;
-                }
-                else
-                {
-                    _hudSb.Clear();
-                    _hudSb.Append(rttMs).Append("ms");
-                    _pingText.text = _hudSb.ToString();
-                    _pingText.color = rttMs <= 60
-                        ? new Color(0.48f, 0.96f, 0.68f, 1f)
-                        : (rttMs <= 140 ? UiFactory.GoldOnDark : new Color(1.00f, 0.50f, 0.44f, 1f));
-                }
-            }
+            var hero = UiFactory.CreateSkinned(body, "Hero", "card", UiFactory.BgSlateLight);
+            UiFactory.SetLayout(hero.gameObject, prefW: 330f, minW: 262f);
+            UiFactory.AddVLayout(hero.gameObject, 5f, 16, 14, TextAnchor.UpperCenter);
+            var honour = UiFactory.CreateSkinned(UiFactory.CreateRow(hero, "Honour", 50f, 0f, TextAnchor.MiddleCenter), "Plate", "mvp", UiFactory.GoldOnDark);
+            UiFactory.SetLayout(honour.gameObject, 244f, 50f);
+            _resultHonour = UiFactory.CreateLabel(honour, string.Empty, 21, align: TextAnchor.MiddleCenter);
+            UiFactory.Stretch(_resultHonour.rectTransform, 46f, 2f, 46f, 2f);
+            _resultHero = UiFactory.CreateLabel(hero, string.Empty, 26, UiFactory.AccentCeladon, TextAnchor.MiddleCenter);
+            UiFactory.SetLayout(_resultHero.gameObject, prefH: 36f);
+            var stage = UiFactory.CreateEmpty(hero, "Stage");
+            UiFactory.SetLayout(stage.gameObject, flexW: 1f, flexH: 1f);
+            UiFactory.Place(UiFactory.CreatePicture(stage, "Pedestal", UiFactory.Skin("pedestal")), 0.5f, 0f, 0f, 0f, 240f, 94f);
+            _resultFigure = UiFactory.CreatePicture(stage, "Figure", null);
+            UiFactory.Stretch(_resultFigure.rectTransform, 0f, 36f, 0f, 0f);
+            _resultPoints = UiFactory.CreateCapsule(UiFactory.CreateRow(hero, "Points", 46f, 0f, TextAnchor.MiddleCenter), "trophy", string.Empty, 214f, 40f);
 
-            // 3. Map Scroll Plaque (`中国城01 · 经典竞技`)
-            if (mapId != _lastMapId || sim.NativeRule != _lastNativeRule || sim.IsOfflineSoloMode != _lastOfflineFlag)
-            {
-                _lastMapId = mapId;
-                _lastNativeRule = sim.NativeRule;
-                _lastOfflineFlag = sim.IsOfflineSoloMode;
-                string modeName = sim.NativeRule == 1 ? "经典竞技" : $"经典{RuleDisplayName(sim.NativeRule)}";
-                _mapAndArtText.text = $"{_ctx.Catalogs.GetMapName(mapId)} · {modeName}";
-            }
-
-            // 4. Ready/Go countdown banner
-            int readyPhase;
-            if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs)
-                readyPhase = (int)((Rule1BattleSimulation.RoundStartClockMs - sim.ElapsedMs + 999) / 1000);
-            else if (sim.ElapsedMs < Rule1BattleSimulation.RoundStartClockMs + 800)
-                readyPhase = 0;
-            else
-                readyPhase = -1;
-
-            if (readyPhase != _lastReadyPhase)
-            {
-                _lastReadyPhase = readyPhase;
-                if (readyPhase > 0)
-                {
-                    _readyBannerText.text = $"准备 {readyPhase}";
-                    _readyBannerText.gameObject.SetActive(true);
-                }
-                else if (readyPhase == 0)
-                {
-                    _readyBannerText.text = "开 战 !";
-                    _readyBannerText.gameObject.SetActive(true);
-                }
-                else
-                {
-                    _readyBannerText.gameObject.SetActive(false);
-                }
-            }
-
-            // 5. Top 4 Player Avatar Badges + Mode Objective Summary
-            long partHash = 17L;
-            for (int i = 0; i < sim.Actors.Count; i++)
-            {
-                var a = sim.Actors[i];
-                partHash = partHash * 31 + a.TeamId;
-                partHash = partHash * 31 + a.PlayerId;
-                partHash = partHash * 31 + a.RoleId;
-                partHash = partHash * 31 + (int)a.State;
-            }
-            string bossSpeech = string.Empty;
-            for (int i = 0; i < sim.Bosses.Count; i++)
-            {
-                var boss = sim.Bosses[i];
-                partHash = partHash * 31 + (boss.Alive ? 1 : 0);
-                if (boss.Alive)
-                {
-                    partHash = partHash * 31 + boss.Hp;
-                    partHash = partHash * 31 + boss.MaxHp;
-                    if (!string.IsNullOrEmpty(boss.SpeechText) && sim.ElapsedMs < boss.SpeechExpireMs)
-                        bossSpeech = boss.SpeechText;
-                }
-            }
-            partHash = partHash * 31 + sim.BunCarrierPlayerId;
-            foreach (var kv in sim.TeamBunScores)
-                partHash = partHash * 31 + (kv.Key * 1009 + kv.Value);
-            foreach (var kv in sim.TankBaseHpByTeam)
-                partHash = partHash * 31 + (kv.Key * 2027 + kv.Value);
-            if (sim.NativeRule == 5)
-            {
-                partHash = partHash * 31 + 5;
-                for (int i = 0; i < sim.Actors.Count; i++)
-                    partHash = partHash * 31 + (int)sim.Actors[i].TreasureScore;
-            }
-
-            bool advCleared = !sim.IsOfflineSoloMode && _ctx.Store.GameType == RoomGameType.Adventure && sim.AllBossesDefeated;
-            if (advCleared && string.IsNullOrEmpty(bossSpeech))
-                bossSpeech = "【探险清怪完成】走进金色传送门或点击下方按钮进入下一关（尾关将在 10 秒拾取保护后自动结算）";
-
-            if (bossSpeech != _lastBossSpeech || advCleared != _lastAdvCleared)
-            {
-                _lastBossSpeech = bossSpeech;
-                _lastAdvCleared = advCleared;
-                bool hasSpeech = !string.IsNullOrEmpty(bossSpeech);
-                if (hasSpeech)
-                    _bossTalkBanner.text = bossSpeech.StartsWith("【") ? bossSpeech : $"[BOSS] {bossSpeech}";
-                _bossTalkBanner.gameObject.SetActive(hasSpeech);
-                _nextStageBtn.gameObject.SetActive(advCleared);
-            }
-
-            if (partHash != _lastParticipantsHash)
-            {
-                _lastParticipantsHash = partHash;
-                string localMyth = _ctx.Art.LocalHeroSkinSlug ?? string.Empty;
-
-                for (int slot = 0; slot < 4; slot++)
-                {
-                    ref TopPlayerBadge badge = ref _playerBadges[slot];
-                    bool hasActor = slot < sim.Actors.Count;
-                    if (badge.Root.activeSelf != hasActor) badge.Root.SetActive(hasActor);
-                    if (!hasActor) continue;
-
-                    var a = sim.Actors[slot];
-                    _lastRoleByPid[a.PlayerId] = a.RoleId;
-                    string skin = a.IsLocal ? localMyth : string.Empty;
-
-                    if (badge.LastPid != a.PlayerId || badge.LastRoleId != a.RoleId || badge.LastTeamId != a.TeamId || badge.LastSkin != skin)
-                    {
-                        badge.LastPid = a.PlayerId;
-                        badge.LastRoleId = a.RoleId;
-                        badge.LastTeamId = a.TeamId;
-                        badge.LastSkin = skin;
-                        badge.Avatar.sprite = !string.IsNullOrEmpty(skin)
-                            ? (_ctx.Art.GetMythAvatarSprite(skin) ?? _ctx.Art.GetMythPortraitSprite(skin, Color.white) ?? _ctx.Art.GetRoleAvatarSprite(a.RoleId))
-                            : (_ctx.Art.GetRoleAvatarSprite(a.RoleId) ?? _ctx.Art.GetRolePortraitSprite(a.RoleId, Color.white));
-                    }
-
-                    Color teamCol = BadgePipColor(a.TeamId, slot);
-                    bool alive = a.State == ActorLifeState.Active;
-                    bool trapped = a.State == ActorLifeState.Trapped;
-                    badge.Avatar.color = alive ? Color.white : (trapped ? new Color(0.55f, 0.88f, 1f, 0.95f) : new Color(0.45f, 0.45f, 0.45f, 0.72f));
-                    int litPips = alive ? 3 : (trapped ? 1 : 0);
-                    for (int p = 0; p < 3; p++)
-                    {
-                        badge.Pips[p].color = p < litPips ? teamCol : new Color(0.20f, 0.28f, 0.25f, 0.45f);
-                    }
-                }
-
-                // Special mode objective readout (Boss HP / Bun / Tank / Treasure) only when active
-                _hudSb.Clear();
-                for (int i = 0; i < sim.Bosses.Count; i++)
-                {
-                    var boss = sim.Bosses[i];
-                    if (boss.Alive) _hudSb.Append("BOSS ").Append(boss.Hp).Append('/').Append(boss.MaxHp).Append("  ");
-                }
-                if (sim.BunCarrierPlayerId > 0)
-                {
-                    _hudSb.Append("包子携带: P").Append(sim.BunCarrierPlayerId).Append("  ");
-                }
-                else if (sim.TeamBunScores.Count > 0)
-                {
-                    _hudSb.Append("抢包得分: ");
-                    foreach (var kv in sim.TeamBunScores) _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
-                }
-                if (sim.TankBaseHpByTeam.Count > 0)
-                {
-                    _hudSb.Append("基地HP: ");
-                    foreach (var kv in sim.TankBaseHpByTeam) _hudSb.Append('队').Append(kv.Key).Append('=').Append(kv.Value).Append(' ');
-                }
-                if (sim.NativeRule == 5)
-                {
-                    _hudSb.Append("夺宝积分: ");
-                    uint seenTeamMask = 0;
-                    for (int i = 0; i < sim.Actors.Count; i++)
-                    {
-                        byte tid = sim.Actors[i].TeamId;
-                        uint bit = 1u << (tid & 31);
-                        if ((seenTeamMask & bit) != 0) continue;
-                        seenTeamMask |= bit;
-                        _hudSb.Append('队').Append(tid).Append('=').Append(sim.GetTeamTreasureScore(tid)).Append('/').Append(sim.GetTeamTreasureTarget(tid)).Append(' ');
-                    }
-                }
-                bool hasObj = _hudSb.Length > 0;
-                if (hasObj) _modeObjectiveText.text = _hudSb.ToString();
-                if (_modeObjectiveText.gameObject.activeSelf != hasObj)
-                    _modeObjectiveText.gameObject.SetActive(hasObj);
-            }
-
-            // 6. Bottom 4 Stat Pills & 6 Square Item Slots (dirty-hash checked -> ZERO per-frame allocation)
-            var local = sim.LocalActor;
-            if (local != null)
-            {
-                bool invuln = local.IsInvulnerable(sim.ElapsedMs);
-                uint transRemS = local.TransformationSceneId != 0 && local.TransformationExpiresAtMs > sim.ElapsedMs
-                    ? (local.TransformationExpiresAtMs - sim.ElapsedMs + 999) / 1000
-                    : 0u;
-                long statsHash = 17L;
-                statsHash = statsHash * 31 + local.BombCapacity;
-                statsHash = statsHash * 31 + local.MaxBombCapacity;
-                statsHash = statsHash * 31 + local.BombPower;
-                statsHash = statsHash * 31 + local.SpeedRate;
-                statsHash = statsHash * 31 + local.KillCount;
-                statsHash = statsHash * 31 + local.RescueCount;
-                statsHash = statsHash * 31 + local.NativeHitPoints;
-                statsHash = statsHash * 31 + local.MaxNativeHitPoints;
-                statsHash = statsHash * 31 + (invuln ? 1 : 0);
-                statsHash = statsHash * 31 + (long)local.TransformationSceneId;
-                statsHash = statsHash * 31 + transRemS;
-
-                if (statsHash != _lastLocalStatsHash)
-                {
-                    _lastLocalStatsHash = statsHash;
-                    _hudSb.Clear();
-                    _hudSb.Append("泡泡 ").Append(local.BombCapacity).Append('/').Append(local.MaxBombCapacity);
-                    _pillBubbleText.text = _hudSb.ToString();
-
-                    _hudSb.Clear();
-                    _hudSb.Append("威力 ").Append(local.BombPower);
-                    _pillPowerText.text = _hudSb.ToString();
-
-                    _hudSb.Clear();
-                    _hudSb.Append("速度 ").Append(local.SpeedRate);
-                    _pillSpeedText.text = _hudSb.ToString();
-
-                    _hudSb.Clear();
-                    if (Rule1BattleSimulation.TryGetTransformation(local.TransformationSceneId, out var td))
-                        _hudSb.Append(td.DisplayName).Append(' ').Append(transRemS).Append('s');
-                    else if (local.MaxNativeHitPoints > 0)
-                        _hudSb.Append("生命 ").Append(local.NativeHitPoints).Append('/').Append(local.MaxNativeHitPoints).Append(" · 击倒 ").Append(local.KillCount);
-                    else
-                        _hudSb.Append("击倒 ").Append(local.KillCount).Append(" · 救援 ").Append(local.RescueCount);
-                    _pillScoreText.text = _hudSb.ToString();
-                }
-
-                int projCount = local.AxeCount > 0 ? local.AxeCount : local.DartCount;
-                bool isAxe = local.AxeCount > 0;
-                long hotbarHash = 17L;
-                hotbarHash = hotbarHash * 31 + local.NeedleCount;
-                hotbarHash = hotbarHash * 31 + local.TrapCount;
-                hotbarHash = hotbarHash * 31 + local.BananaCount;
-                hotbarHash = hotbarHash * 31 + local.GlueCount;
-                hotbarHash = hotbarHash * 31 + projCount;
-                hotbarHash = hotbarHash * 31 + (isAxe ? 1 : 0);
-                hotbarHash = hotbarHash * 31 + local.RemoteDetonatorCount;
-
-                if (hotbarHash != _lastHotbarHash)
-                {
-                    _lastHotbarHash = hotbarHash;
-                    UpdateItemSlot(0, local.NeedleCount, false);
-                    UpdateItemSlot(1, local.TrapCount, false);
-                    UpdateItemSlot(2, local.BananaCount, false);
-                    UpdateItemSlot(3, local.GlueCount, false);
-                    UpdateItemSlot(4, projCount, isAxe);
-                    UpdateItemSlot(5, local.RemoteDetonatorCount, false);
-                }
-            }
-
-            // 7. Refresh mini chat feed only when revision changes
-            var chat = _ctx.Store.RoomChat;
-            int chatRev = _ctx.Store.RoomChatRevision;
-            if (!sim.IsOfflineSoloMode && chatRev != _lastMiniChatRevision)
-            {
-                _lastMiniChatRevision = chatRev;
-                UiFactory.ClearChildren(_miniChatFeed);
-                int start = Math.Max(0, chat.Count - 5);
-                for (int i = start; i < chat.Count; i++)
-                {
-                    var m = chat[i];
-                    var t = UiFactory.CreateText(_miniChatFeed, $"{m.Sender}: {m.Content}", 12, m.Highlight ? UiFactory.GoldOnDark : UiFactory.TextOnDark);
-                    UiFactory.SetLayout(t.gameObject, prefH: 18f);
-                }
-            }
-            bool showMiniChat = !sim.IsOfflineSoloMode && chat.Count > 0;
-            if (_miniChatFeed.gameObject.activeSelf != showMiniChat)
-                _miniChatFeed.gameObject.SetActive(showMiniChat);
-        }
-
-        private void UpdateItemSlot(int idx, int count, bool isAxe)
-        {
-            ref BottomItemSlot s = ref _itemSlots[idx];
-            if (idx == 4 && s.LastAlt != isAxe)
-            {
-                s.LastAlt = isAxe;
-                s.Icon.sprite = isAxe ? _spAxeIcon : _spDartIcon;
-            }
-            if (s.LastCount == count) return;
-            s.LastCount = count;
-            if (count > 0)
-            {
-                _hudSb.Clear();
-                _hudSb.Append('×').Append(count);
-                s.CountText.text = _hudSb.ToString();
-                s.Group.alpha = 1f;
-            }
-            else
-            {
-                s.CountText.text = string.Empty;
-                s.Group.alpha = 0.58f;
-            }
-        }
-
-        private static Color BadgePipColor(byte teamId, int fallbackSlot)
-        {
-            switch (teamId > 0 ? teamId : (byte)(fallbackSlot + 1))
-            {
-                case 1: return new Color(0.18f, 0.72f, 1.00f, 1f); // blue
-                case 2: return new Color(0.96f, 0.30f, 0.26f, 1f); // red
-                case 3: return new Color(0.24f, 0.88f, 0.48f, 1f); // green
-                default: return new Color(0.96f, 0.44f, 0.78f, 1f); // pink/gold
-            }
+            var right = UiFactory.CreateEmpty(body, "Right");
+            UiFactory.SetLayout(right.gameObject, flexW: 1f);
+            UiFactory.AddVLayout(right.gameObject, 10f, 0, 0);
+            _rows = UiFactory.CreateEmpty(right, "Rows");
+            UiFactory.SetLayout(_rows.gameObject, flexH: 1f);
+            UiFactory.AddVLayout(_rows.gameObject, 6f, 0, 0);
+            var foot = UiFactory.CreateRow(right, "Foot", 64f, 12f);
+            UiFactory.SetLayout(UiFactory.CreateCta(foot, "再来一局", PlayAgain, 28, "cta_jade").gameObject, prefH: 64f, flexW: 1f);
+            var back = UiFactory.CreateCta(foot, string.Empty, () => _ctx.App.ReturnToRoomAfterSettlement(), 28);
+            UiFactory.SetLayout(back.gameObject, prefH: 64f, flexW: 1f);
+            _backLabel = back.GetComponentInChildren<Text>();
+            root.gameObject.SetActive(false);
+            return root;
         }
 
         public void ShowSettlement(GameOverData over, bool isOfflineSolo = false)
         {
             SetHudVisible(false);
             SettlementRoot.gameObject.SetActive(true);
-            _settleOffline = isOfflineSolo;
-            _settleReturnLabel.text = isOfflineSolo ? "返回主界面" : "返回等待房间";
-            _settleAgainLabel.text = isOfflineSolo ? "再来一局" : "回房并准备";
-            UiFactory.ClearChildren(_settleRows);
+            _resultSolo = isOfflineSolo;
+            _backLabel.text = isOfflineSolo ? "返回" : "返回房间";
 
-            ushort myPid = isOfflineSolo ? (ushort)1 : _ctx.Store.PlayerId;
+            ushort myId = isOfflineSolo ? (ushort)1 : _ctx.Store.PlayerId;
             var results = over != null ? new List<GameResultEntry>(over.Results) : new List<GameResultEntry>();
-            GameResultEntry myRes = results.Find(r => r.PlayerId == myPid);
+            var mine = results.Find(r => r.PlayerId == myId);
 
-            // MVP: the winner with most knock-outs, then most points (pure display, no reward attached)
-            GameResultEntry mvp = null;
+            // The best player: the winner with most knock-outs, then most points (only shown, no reward attached).
+            GameResultEntry best = null;
             foreach (var r in results)
-            {
-                if (r.Result != GameResultCode.Win) continue;
-                if (mvp == null || Kills(r) > Kills(mvp) || (Kills(r) == Kills(mvp) && r.Point > mvp.Point)) mvp = r;
-            }
-            results.Sort((x, y) =>
-            {
-                if (x == mvp) return -1;
-                if (y == mvp) return 1;
-                int rx = x.Result == GameResultCode.Win ? 0 : (x.Result == GameResultCode.Draw ? 1 : 2);
-                int ry = y.Result == GameResultCode.Win ? 0 : (y.Result == GameResultCode.Draw ? 1 : 2);
-                return rx != ry ? rx.CompareTo(ry) : y.Point.CompareTo(x.Point);
-            });
+                if (r.Result == GameResultCode.Win && (best == null || Count(r, 0) > Count(best, 0) || (Count(r, 0) == Count(best, 0) && r.Point > best.Point))) best = r;
+            results.Sort((x, y) => x == y ? 0 : x == best ? -1 : y == best ? 1 : Place(x) != Place(y) ? Place(x).CompareTo(Place(y)) : y.Point.CompareTo(x.Point));
 
-            _settleTitle.text = myRes == null ? "对 局 结 算"
-                : myRes.Result == GameResultCode.Win ? "大 获 全 胜"
-                : myRes.Result == GameResultCode.Draw ? "平 分 秋 色" : "再 接 再 厉";
-            _settlePillText.text = myRes != null && myRes == mvp ? "全场最佳 MVP"
-                : myRes != null && myRes.Result == GameResultCode.Win ? "本局胜利"
-                : myRes != null && myRes.Result == GameResultCode.Draw ? "势均力敌" : "本局出战英雄";
-            _settleCoinText.text = myRes != null ? $"本局积分 +{myRes.Point}" : "本局积分 +0";
+            bool won = mine == null || mine.Result == GameResultCode.Win, draw = mine?.Result == GameResultCode.Draw;
+            UiFactory.SetPicture(_resultPlaque, UiFactory.Skin(won ? "title_win" : "title_lose"));
+            _resultTitle.text = mine == null ? "对局结算" : won ? "大获全胜" : draw ? "平分秋色" : "再接再厉";
+            _resultHonour.text = mine != null && mine == best ? "全场最佳" : mine == null ? "出战英雄" : won ? "本局获胜" : draw ? "势均力敌" : "虽败犹荣";
+            _resultPoints.text = $"本局积分 +{mine?.Point ?? 0}";
+            byte role = RoleOf(myId, isOfflineSolo);
+            string skin = _ctx.Art.LocalHeroSkinSlug;
+            _resultHero.text = HeroGalleryModalView.FullName(role, skin);
+            UiFactory.SetPicture(_resultFigure, (string.IsNullOrEmpty(skin) ? null : _ctx.Art.GetMythFigureSprite(skin)) ?? _ctx.Art.GetRoleFigureSprite(role));
 
-            // Left: the local player's own hero (myth cosmetic if worn)
-            byte myRole = RoleOf(myPid, isOfflineSolo);
-            string mySkin = _ctx.Art.LocalHeroSkinSlug ?? string.Empty;
-            MythHeroEntry myth = string.IsNullOrEmpty(mySkin) ? null : StaticCatalogs.GetMythHero(mySkin);
-            _settleHeroName.text = myth != null ? $"{myth.Series} · {myth.Name}" : $"经典 · {StaticCatalogs.GetRole(myRole).DaoistName}";
-            _settleFigure.sprite = myth != null
-                ? (_ctx.Art.GetMythFigureSprite(myth.Slug) ?? _ctx.Art.GetMythPortraitSprite(myth.Slug, Color.white))
-                : (_ctx.Art.GetRoleFigureSprite(myRole) ?? _ctx.Art.GetRolePortraitSprite(myRole, Color.white));
-            _settleFigure.gameObject.SetActive(_settleFigure.sprite != null);
-
-            var art = _ctx.Art;
-            foreach (var r in results)
-            {
-                bool isMvp = r == mvp;
-                bool isMe = r.PlayerId == myPid;
-                float h = isMvp ? 121f : 114f;
-                var row = MakeImage(_settleRows, $"Res_{r.PlayerId}", art.GetUiIconSprite(isMvp ? "ui/v6/settle_row_mvp" : "ui/v6/settle_row"), isMvp ? UiFactory.BgHudDark : UiFactory.BgSlateLight);
-                UiFactory.SetLayout(row.gameObject, prefH: h * S);
-
-                float cy = isMvp ? 60f : 56f;
-                var av = MakeImage(row, "Avatar", AvatarOf(r.PlayerId, isMe, isOfflineSolo, mySkin), Color.white);
-                av.GetComponent<Image>().preserveAspect = true;
-                Place1080(av, 46f, cy - 48f, 96f, 96f);
-                var ring = MakeImage(row, "Ring", art.GetUiIconSprite("ui/v6/settle_avatar_ring"), new Color(0, 0, 0, 0));
-                Place1080(ring, 32f, cy - 62f, 124f, 124f);
-
-                Color nameCol = isMvp ? new Color(1.00f, 0.95f, 0.80f, 1f) : new Color(0.14f, 0.10f, 0.05f, 1f);
-                Color detCol = isMvp ? new Color(0.98f, 0.90f, 0.66f, 1f) : new Color(0.30f, 0.22f, 0.10f, 1f);
-                var nTxt = UiFactory.CreateText(row, $"{NameOf(r.PlayerId, isMe, isOfflineSolo)}{(isMe ? " (你)" : $" (P{r.PlayerId})")}", 22, nameCol, TextAnchor.MiddleLeft, FontStyle.Bold);
-                nTxt.font = UiFactory.TitleFont;
-                Place1080(nTxt.rectTransform, 178f, cy - 48f, 360f, 46f);
-                string detail = r.Fields.Count >= 2
-                    ? $"击倒 {r.Fields[0].count} · 救援 {r.Fields[1].count} · 积分 +{r.Point}"
-                    : $"积分 +{r.Point}";
-                var dTxt = UiFactory.CreateText(row, detail, 18, detCol, TextAnchor.MiddleLeft, FontStyle.Bold);
-                dTxt.font = UiFactory.TitleFont;
-                Place1080(dTxt.rectTransform, 178f, cy + 2f, 520f, 42f);
-
-                string badgeKey = isMvp ? "ui/v6/settle_badge_mvp" : (r.Result == GameResultCode.Win ? "ui/v6/settle_badge_win" : "ui/v6/settle_badge_lose");
-                string badgeLbl = isMvp ? "胜利 · MVP" : (r.Result == GameResultCode.Win ? "胜利" : (r.Result == GameResultCode.Draw ? "平局" : "惜败"));
-                var badge = MakeImage(row, "Badge", art.GetUiIconSprite(badgeKey), UiFactory.AccentCeladon);
-                if (isMvp) Place1080(badge, 525f, 10f, 257f, 50f); else Place1080(badge, 532f, 14f, 136f, 38f);
-                var bTxt = UiFactory.CreateText(badge, badgeLbl, isMvp ? 18 : 17, isMvp ? new Color(0.34f, 0.18f, 0.03f, 1f) : new Color(1.00f, 0.96f, 0.86f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
-                bTxt.font = UiFactory.TitleFont;
-                UiFactory.Stretch(bTxt.rectTransform, isMvp ? 30f : 6f, 0f, isMvp ? 30f : 6f, 0f);
-
-                if (!isOfflineSolo && _ctx.App.CanReportPlayers && !isMe)
-                {
-                    ushort pid = r.PlayerId;
-                    bool already = _reportedPids.Contains(pid);
-                    Button rptBtn = null;
-                    rptBtn = UiFactory.CreateButton(row, already ? "已举报" : "举报", () =>
-                    {
-                        if (!_reportedPids.Add(pid)) return;
-                        _ctx.App.RequestReportPlayer(pid);
-                        if (rptBtn != null)
-                        {
-                            rptBtn.interactable = false;
-                            var lbl = rptBtn.GetComponentInChildren<Text>();
-                            if (lbl != null) lbl.text = "已举报";
-                        }
-                    }, UiFactory.AccentMuted, fontSize: 12, width: 64f, height: 26f);
-                    Place1080((RectTransform)rptBtn.transform, 692f, cy + 8f, 96f, 38f);
-                    if (already) rptBtn.interactable = false;
-                }
-            }
+            UiFactory.ClearChildren(_rows);
+            float height = Mathf.Clamp((404f - 6f * (results.Count - 1)) / Mathf.Max(1, results.Count), 45f, 82f);
+            foreach (var r in results) AddResult(r, r == best, r.PlayerId == myId, height);
         }
 
-        private static uint Kills(GameResultEntry r) => r.Fields.Count > 0 ? r.Fields[0].count : 0u;
-
-        private byte RoleOf(ushort pid, bool offline)
+        private void AddResult(GameResultEntry r, bool best, bool me, float height)
         {
-            if (!offline)
+            var row = UiFactory.CreateSkinned(_rows, "Result", best ? "row_on" : "row", best ? UiFactory.BgHudDark : UiFactory.BgSlateLight);
+            UiFactory.SetLayout(row.gameObject, prefH: height);
+            byte role = RoleOf(r.PlayerId, _resultSolo);
+            float face = height - 8f;
+            UiFactory.Place(UiFactory.CreateAvatar(row, me ? UiFactory.MyFace(role) : _ctx.Art.GetRoleAvatarSprite(role), face).transform.parent, 0f, 0.5f, 16f, 0f, face, face);
+
+            bool won = r.Result == GameResultCode.Win, draw = r.Result == GameResultCode.Draw;
+            float right = 18f;
+            if (best)
             {
-                var m = _ctx.Store.RoomMembers.Find(x => x.PlayerId == pid);
-                if (m?.GameInfo != null) return m.GameInfo.RoleId;
+                var plate = UiFactory.CreateSkinned(row, "Best", "mvp", UiFactory.GoldOnDark);
+                float plateHeight = Mathf.Min(height - 6f, 46f);
+                UiFactory.Place(plate, 1f, 0.5f, -right, 0f, 176f, plateHeight);
+                UiFactory.Stretch(UiFactory.CreateLabel(plate, "全场最佳", 19, align: TextAnchor.MiddleCenter).rectTransform, 40f, 2f, 40f, 2f);
+                right += 184f;
             }
-            return _lastRoleByPid.TryGetValue(pid, out byte rid) && rid > 0 ? rid : (byte)1;
-        }
-
-        private string NameOf(ushort pid, bool isMe, bool offline)
-        {
-            if (offline) return isMe ? "道友" : $"演武对手 {pid - 1}";
-            var m = _ctx.Store.RoomMembers.Find(x => x.PlayerId == pid);
-            return m != null && !string.IsNullOrEmpty(m.Nickname) ? m.Nickname : $"玩家 {pid}";
-        }
-
-        private Sprite AvatarOf(ushort pid, bool isMe, bool offline, string mySkin)
-        {
-            if (isMe && !string.IsNullOrEmpty(mySkin))
+            else
             {
-                Sprite s = _ctx.Art.GetMythAvatarSprite(mySkin) ?? _ctx.Art.GetMythPortraitSprite(mySkin, Color.white);
-                if (s != null) return s;
+                var tag = UiFactory.CreateTag(row, won ? "获胜" : draw ? "平局" : "惜败", won ? UiFactory.TagGreen : draw ? UiFactory.TagBlue : UiFactory.TagGrey, 17, 88f, 32f);
+                UiFactory.Place(tag.transform.parent, 1f, 0.5f, -right, 0f, 88f, 32f);
+                right += 96f;
             }
-            byte rid = RoleOf(pid, offline);
-            return _ctx.Art.GetRoleAvatarSprite(rid) ?? _ctx.Art.GetRolePortraitSprite(rid, Color.white);
+            if (!_resultSolo && !me && _ctx.App.CanReportPlayers)
+            {
+                UiFactory.Place(CreateReportButton(row, r.PlayerId, string.Empty, 84f, 34f), 1f, 0.5f, -right, 0f, 84f, 34f);
+                right += 92f;
+            }
+
+            float left = face + 30f;
+            var name = UiFactory.CreateLabel(row, NameOf(r.PlayerId, _resultSolo) + (me && !_resultSolo ? "（我）" : string.Empty), 22, best ? UiFactory.GoldOnDark : UiFactory.AccentCeladon, TextAnchor.LowerLeft);
+            UiFactory.Stretch(name.rectTransform, left, height * 0.48f, right, 2f);
+            var what = UiFactory.CreateLabel(row, r.Fields.Count >= 2 ? $"击倒 {Count(r, 0)} · 救援 {Count(r, 1)} · 积分 +{r.Point}" : $"积分 +{r.Point}", 17, best ? UiFactory.TextOnDark : UiFactory.TextInk, TextAnchor.UpperLeft, FontStyle.Normal);
+            UiFactory.Stretch(what.rectTransform, left, 3f, right, height * 0.52f);
         }
 
-        private void OnSettleAgain()
+        private static uint Count(GameResultEntry r, int field) => r.Fields.Count > field ? r.Fields[field].count : 0u;
+
+        private static int Place(GameResultEntry r) => r.Result == GameResultCode.Win ? 0 : r.Result == GameResultCode.Draw ? 1 : 2;
+
+        private byte RoleOf(ushort playerId, bool solo)
         {
-            if (_settleOffline)
+            var info = solo ? null : _ctx.Store.RoomMembers.Find(m => m.PlayerId == playerId)?.GameInfo;
+            return info != null ? info.RoleId : _roles.TryGetValue(playerId, out byte role) && role > 0 ? role : (byte)1;
+        }
+
+        public string NameOf(ushort playerId, bool solo)
+        {
+            if (_ctx.App.IsReplay) return $"P{playerId}"; // as the review tool calls them
+            if (solo) return playerId == 1 ? "我" : $"对手 {playerId - 1}";
+            string name = _ctx.Store.RoomMembers.Find(m => m.PlayerId == playerId)?.Nickname;
+            if (!string.IsNullOrEmpty(name)) return _names[playerId] = name;
+            return _names.TryGetValue(playerId, out name) ? name : $"玩家 {playerId}";
+        }
+
+        private void PlayAgain()
+        {
+            _ctx.App.ReturnToRoomAfterSettlement();
+            if (_resultSolo)
             {
-                _ctx.App.ReturnToRoomAfterSettlement();
                 SoloReplayMemory.Replay(_ctx);
                 return;
             }
-            _ctx.App.ReturnToRoomAfterSettlement();
-            if (_ctx.Store.InRoom && !_ctx.Store.IsRoomOwner)
-            {
-                var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
-                if (me == null || me.Status != 1) _ctx.App.RequestSetReady(true);
-            }
+            if (!_ctx.Store.InRoom || _ctx.Store.IsRoomOwner) return;
+            var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
+            if (me == null || me.Status != 1) _ctx.App.RequestSetReady(true);
         }
 
         public void HideSettlement() => SettlementRoot.gameObject.SetActive(false);
 
-        private static string RuleDisplayName(uint rule)
+        private static string RuleName(uint rule) => rule switch
         {
-            switch (rule)
-            {
-                case 2: return "踢泡";
-                case 3: return "抢包山";
-                case 4: return "比武";
-                case 5: return "夺宝";
-                case 6: return "雕像";
-                case 7: return "机械";
-                case 8: return "推箱";
-                case 13: return "坦克";
-                default: return "竞技";
-            }
-        }
+            2 => "踢泡大战", 3 => "抢包山", 4 => "英雄擂台", 5 => "夺宝", 6 => "雕塑攻防", 7 => "机械世界", 8 => "推箱大战", 13 => "坦克大战", _ => "经典竞技"
+        };
     }
 
     /// <summary>Dev-only: shows the result screen with sample results a moment after start-up, for 1:1 screenshot checks.</summary>
@@ -1254,9 +934,7 @@ namespace Qqtang.UnityClient.UI
         }
     }
 
-    /// <summary>
-    /// Renders the 1920x1080 koi-pond courtyard margin art (`ui/battle_arena_bg_spring`) behind the 2.5D BattleArena3DView board.
-    /// </summary>
+    /// <summary>The scenery behind the board: its own canvas at the far end of the battle camera, on and off with the HUD.</summary>
     internal sealed class BattleBackdropSync : MonoBehaviour
     {
         private Canvas _canvas;
@@ -1271,23 +949,7 @@ namespace Qqtang.UnityClient.UI
             _canvas.worldCamera = Camera.main;
             _canvas.planeDistance = 20f;
             _canvas.sortingOrder = -10000;
-
-            var scaler = _backdropGo.GetComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1920f, 1080f);
-            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            scaler.matchWidthOrHeight = 1f;
-
-            var imgGo = new GameObject("BgImage", typeof(RectTransform), typeof(Image));
-            imgGo.transform.SetParent(_backdropGo.transform, false);
-            var rt = imgGo.GetComponent<RectTransform>();
-            UiFactory.Stretch(rt);
-            var img = imgGo.GetComponent<Image>();
-            img.sprite = bgSprite;
-            img.preserveAspect = false;
-            img.color = Color.white;
-            img.raycastTarget = false;
-
+            UiFactory.AttachBackdropImage((RectTransform)_backdropGo.transform, bgSprite);
             _backdropGo.SetActive(gameObject.activeInHierarchy);
         }
 

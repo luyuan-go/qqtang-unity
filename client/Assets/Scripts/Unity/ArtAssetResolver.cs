@@ -15,7 +15,7 @@ namespace Qqtang.UnityClient
         public int FootH;
     }
 
-    /// <summary>One stretchable interface part of ui/v3 and how it is stretched (ui/v3/slices.txt).</summary>
+    /// <summary>One stretchable interface part of ui/v7 and how it is stretched (ui/v7/slices.txt).</summary>
     public struct UiSkin
     {
         public Sprite Sprite;
@@ -124,7 +124,7 @@ namespace Qqtang.UnityClient
         /// <summary>slices.txt: name,h|w|f,left,bottom,right,top,pixels per unit. Written next to the pictures by the script that cuts them.</summary>
         private void LoadUiSlices()
         {
-            string path = Path.Combine(_cacheRoot, "daoist", "ui", "v3", "slices.txt");
+            string path = Path.Combine(_cacheRoot, "daoist", "ui", "v7", "slices.txt");
             if (!File.Exists(path)) return;
             var number = System.Globalization.CultureInfo.InvariantCulture;
             foreach (string raw in File.ReadAllLines(path))
@@ -144,7 +144,7 @@ namespace Qqtang.UnityClient
         {
             skin = default;
             if (!_uiSlices.TryGetValue(name, out var cut)) return false;
-            Sprite sprite = GetSlicedUiSprite("ui/v3/" + name, cut.border);
+            Sprite sprite = GetSlicedUiSprite("ui/v7/" + name, cut.border);
             if (sprite == null) return false;
             skin = new UiSkin { Sprite = sprite, FitHeight = cut.fit == 'h', FitWidth = cut.fit == 'w', PixelsPerUnit = cut.pixelsPerUnit };
             return true;
@@ -156,35 +156,15 @@ namespace Qqtang.UnityClient
         public string GetResolvedSource(string key) =>
             _resolvedSources.TryGetValue(key, out var src) ? src : "procedural";
 
-        public (int daoist, int original, int procedural) GetLoadedSourceStats()
-        {
-            int d = 0, o = 0, p = 0;
-            foreach (var v in _resolvedSources.Values)
-            {
-                if (v == "daoist") d++;
-                else if (v == "original") o++;
-                else p++;
-            }
-            return (d, o, p);
-        }
-
         // --- UI Skins, 9-Slice Sprites & Painted Icons ---
 
-        public Sprite GetLogoSprite() => GetOptionalUiSprite("ui/logo");
+        public Sprite GetLogoSprite() => GetOptionalUiSprite("ui/v7/logo") ?? GetOptionalUiSprite("ui/logo");
         public Sprite GetUiIconSprite(string key) => GetOptionalUiSprite(key);
-        public Sprite GetLoginBgSprite() => GetOptionalUiSprite("ui/login_bg_spring");
-        public Sprite GetBattleArenaBgSprite() => GetOptionalUiSprite("ui/battle_arena_bg_spring");
+        public Sprite GetLoginBgSprite() => GetOptionalUiSprite("ui/v7/bg_title") ?? GetOptionalUiSprite("ui/login_bg_spring");
+        public Sprite GetBattleArenaBgSprite() => GetOptionalUiSprite("ui/v7/bg_arena") ?? GetOptionalUiSprite("ui/battle_arena_bg_spring");
         public Sprite GetLobbyBgSprite() => GetOptionalUiSprite("ui/v3/bg_lobby") ?? GetOptionalUiSprite("ui/lobby_room_bg_spring");
         public Sprite GetRoomBgSprite() => GetOptionalUiSprite("ui/v3/bg_room") ?? GetOptionalUiSprite("ui/lobby_room_bg_spring");
         public Sprite GetLobbyRoomBgSprite() => GetLobbyBgSprite();
-        public Sprite GetResultBannerSprite(string kind) => GetOptionalUiSprite($"ui/v3/result_{kind}"); // win | draw | lose
-        public Sprite GetResultCrestSprite(string kind) =>
-            GetResultBannerSprite(kind == "victory" ? "win" : (kind == "defeat" ? "lose" : kind))
-            ?? GetOptionalUiSprite($"ui/{kind}");
-        public Sprite GetSpringWindowFrameSprite() => GetOptionalUiSprite("ui/window_frame_spring");
-        public Sprite GetHudBarSpringSprite() => GetSlicedUiSprite("ui/hud_bar_spring", new Vector4(42f, 14f, 42f, 14f));
-        public Sprite GetPrimarySpringButtonSprite() => GetSlicedUiSprite("ui/primary_btn_spring", new Vector4(26f, 18f, 26f, 18f));
-        public Sprite GetSeatCardSpringSprite() => GetSlicedUiSprite("ui/seat_card_spring", new Vector4(108f, 108f, 108f, 108f));
 
         /// <summary>A painted scene for each family of maps (town, water, snow ...).</summary>
         public Sprite GetMapFamilySprite(string family) =>
@@ -205,10 +185,10 @@ namespace Qqtang.UnityClient
             if (tex == null) return null;
 
             Vector4 clamped = new Vector4(
-                Mathf.Min(borderPx.x, tex.width * 0.45f),
-                Mathf.Min(borderPx.y, tex.height * 0.45f),
-                Mathf.Min(borderPx.z, tex.width * 0.45f),
-                Mathf.Min(borderPx.w, tex.height * 0.45f));
+                Mathf.Min(borderPx.x, tex.width * 0.5f),
+                Mathf.Min(borderPx.y, tex.height * 0.5f),
+                Mathf.Min(borderPx.z, tex.width * 0.5f),
+                Mathf.Min(borderPx.w, tex.height * 0.5f));
 
             Sprite sp = Sprite.Create(
                 tex,
@@ -524,17 +504,20 @@ namespace Qqtang.UnityClient
             return GetCenteredSprite($"maps/elem_{elementId}", fallbackColor, circleMask: false);
         }
 
-        public Sprite GetMapThumbSprite(ushort mapId)
+        /// <summary>The whole board seen from above; big is for one map at a time, the small one for lists.</summary>
+        public Sprite GetMapThumbSprite(ushort mapId, bool big = false)
         {
-            string key = $"maps/thumb_{mapId}";
+            string key = $"maps/thumb_big_{mapId}";
+            if (!big || !HasCachedAsset(key)) key = $"maps/thumb_{mapId}";
             if (!HasCachedAsset(key)) return null;
             return GetCenteredSprite(key, new Color(0.22f, 0.30f, 0.36f), circleMask: false);
         }
 
         public Sprite GetItemIconSprite(ushort itemId)
         {
-            Color fallback = Color.HSVToRGB((itemId * 0.137f) % 1f, 0.45f, 0.78f);
-            return GetCenteredSprite($"items/item_{itemId}", fallback, circleMask: false);
+            string key = $"items/item_{itemId}";
+            Sprite parcel = HasCachedAsset(key) ? null : GetUiIconSprite("ui/v7/parcel"); // a few numbers have no picture
+            return parcel != null ? parcel : GetCenteredSprite(key, Color.HSVToRGB((itemId * 0.137f) % 1f, 0.45f, 0.78f), circleMask: false);
         }
 
         public Sprite GetPickupSprite(uint sceneId, Color fallbackColor)
@@ -558,10 +541,13 @@ namespace Qqtang.UnityClient
 
         public Sprite GetBubbleSprite(uint bubbleStyleId) => GetAnimatedBubbleSprite(bubbleStyleId, 0);
 
-        public Sprite GetPetSprite(uint petTypeId)
+        /// <summary>A pet; big is the picture for the page where it is looked at.</summary>
+        public Sprite GetPetSprite(uint petTypeId, bool big = false)
         {
             if (petTypeId > 0)
             {
+                if (big && HasCachedAsset($"pets/pet_big_{petTypeId}"))
+                    return GetCenteredSprite($"pets/pet_big_{petTypeId}", new Color(0.45f, 0.95f, 0.82f), circleMask: true);
                 string petKey = $"pets/pet_{petTypeId}";
                 if (HasCachedAsset(petKey))
                     return GetCenteredSprite(petKey, new Color(0.45f, 0.95f, 0.82f), circleMask: true);

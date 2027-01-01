@@ -6,16 +6,16 @@ using UnityEngine.UI;
 
 namespace Qqtang.UnityClient.UI
 {
-    /// <summary>
-    /// Three-platform (Android / iOS / WeChat & Douyin MiniGame / PC touch-preview) battle touch HUD:
-    ///   - Bottom-left: Daoist jade-arrow D-Pad / smooth drag thumbpad (uses ui/touch/up,down,left,right)
-    ///   - Bottom-right: Tactile Daoist bubble Drop-Bomb medallion + quick Needle / Skill / Prop buttons
-    /// </summary>
+    /// <summary>The controls for playing by touch: the pad on the left, the round buttons on the right. Shown on phones, or on a PC from the battle menu.</summary>
     public sealed class BattleTouchControlsView
     {
         public readonly RectTransform Root;
 
+        /// <summary>As much room beside the board as the widest arrangement of the controls takes.</summary>
+        public const float WideSide = 232f;
+
         private readonly DaoistTouchPad _pad;
+        private readonly Transform _bomb, _skill, _smile;
         private bool _bombQueued;
         private int _mode; // 0 = Auto (mobile/touch), 1 = Always On, 2 = Always Off
 
@@ -35,151 +35,65 @@ namespace Qqtang.UnityClient.UI
             UiFactory.Stretch(Root);
             Root.gameObject.AddComponent<SafeAreaFitter>();
 
-            // --- Bottom-Left Daoist 4-Direction Touch Pad ---
-            var padRoot = new GameObject("TouchDPad", typeof(RectTransform), typeof(Image), typeof(DaoistTouchPad));
-            padRoot.transform.SetParent(Root, false);
-            var padRt = padRoot.GetComponent<RectTransform>();
-            padRt.anchorMin = new Vector2(0f, 0f);
-            padRt.anchorMax = new Vector2(0f, 0f);
-            padRt.pivot = new Vector2(0f, 0f);
-            padRt.anchoredPosition = new Vector2(26f, 74f);
-            padRt.sizeDelta = new Vector2(186f, 186f);
+            // Lower left: the pad for the left thumb. Its place and size decide how walking by touch feels; they are not a matter of looks.
+            var pad = UiFactory.CreatePicture(Root, "TouchDPad", UiFactory.Skin("tier_on"));
+            pad.raycastTarget = true;
+            pad.color = new Color(1f, 1f, 1f, 0.50f);
+            UiFactory.KeepSolid(pad, UiFactory.BgHudDark);
+            UiFactory.Place(pad, 0f, 0f, 0f, 0f, 186f, 186f);
+            var up = CreateArrow(pad, "up", 0f, 62f);
+            var down = CreateArrow(pad, "down", 0f, -62f);
+            var left = CreateArrow(pad, "left", -62f, 0f);
+            var right = CreateArrow(pad, "right", 62f, 0f);
+            var knob = UiFactory.CreatePicture(pad.transform, "Knob", UiFactory.Skin("knob"));
+            UiFactory.Place(knob, 0.5f, 0.5f, 0f, 0f, 62f, 62f);
+            _pad = pad.gameObject.AddComponent<DaoistTouchPad>();
+            _pad.Configure(knob.rectTransform, up, down, left, right);
 
-            var padBg = padRoot.GetComponent<Image>();
-            padBg.sprite = ctx.Art.GetSoftRingSprite();
-            padBg.color = new Color(0.14f, 0.42f, 0.34f, 0.46f);
-
-            _pad = padRoot.GetComponent<DaoistTouchPad>();
-
-            // Four jade directional arrow indicators around the pad
-            var upImg = CreateArrow(padRt, "Up", ctx.Art.GetUiIconSprite("ui/touch/up"), new Vector2(0f, 56f));
-            var downImg = CreateArrow(padRt, "Down", ctx.Art.GetUiIconSprite("ui/touch/down"), new Vector2(0f, -56f));
-            var leftImg = CreateArrow(padRt, "Left", ctx.Art.GetUiIconSprite("ui/touch/left"), new Vector2(-56f, 0f));
-            var rightImg = CreateArrow(padRt, "Right", ctx.Art.GetUiIconSprite("ui/touch/right"), new Vector2(56f, 0f));
-
-            // Center thumb nub
-            var knobGo = new GameObject("Knob", typeof(RectTransform), typeof(Image));
-            knobGo.transform.SetParent(padRt, false);
-            var knobRt = knobGo.GetComponent<RectTransform>();
-            knobRt.anchorMin = knobRt.anchorMax = new Vector2(0.5f, 0.5f);
-            knobRt.sizeDelta = new Vector2(52f, 52f);
-            var knobImg = knobGo.GetComponent<Image>();
-            knobImg.sprite = ctx.Art.GetSoftGlowSprite();
-            knobImg.color = new Color(0.95f, 0.84f, 0.42f, 0.72f);
-            knobImg.raycastTarget = false;
-
-            _pad.Configure(knobRt, upImg, downImg, leftImg, rightImg);
-
-            // --- Bottom-Right Action Cluster (Big Drop-Bomb Medallion + Satellite Quick Buttons) ---
-            var rightRoot = UiFactory.CreateEmpty(Root, "TouchActionCluster");
-            rightRoot.anchorMin = new Vector2(1f, 0f);
-            rightRoot.anchorMax = new Vector2(1f, 0f);
-            rightRoot.pivot = new Vector2(1f, 0f);
-            rightRoot.anchoredPosition = new Vector2(-24f, 72f);
-            rightRoot.sizeDelta = new Vector2(210f, 196f);
-
-            // Primary Bomb Button (96x96 jade medallion + Daoist Taiji bubble icon)
-            CreateTouchActionButton(
-                rightRoot,
-                "TouchBombBtn",
-                new Vector2(-58f, 58f),
-                96f,
-                ctx.Art.GetAnimatedBubbleSprite(0, 0),
-                "放泡",
-                new Color(0.14f, 0.50f, 0.42f, 0.86f),
-                () => _bombQueued = true);
-
-            // Satellite 1: Needle self-rescue (top-left of bomb)
-            CreateTouchActionButton(
-                rightRoot,
-                "TouchNeedleBtn",
-                new Vector2(-148f, 92f),
-                60f,
-                ctx.Art.GetPickupSprite(63, UiFactory.GoldOnDark),
-                "扎针",
-                new Color(0.18f, 0.42f, 0.48f, 0.84f),
-                () => ctx.App.TriggerBattleWorldItem(63));
-
-            // Satellite 2: Mode Skill / Prepared Prop (above bomb)
-            CreateTouchActionButton(
-                rightRoot,
-                "TouchSkillBtn",
-                new Vector2(-92f, 152f),
-                60f,
-                ctx.Art.GetUiIconSprite("ui/actions/play") ?? ctx.Art.GetSoftGlowSprite(),
-                "绝技",
-                new Color(0.68f, 0.28f, 0.18f, 0.86f),
-                () => ctx.App.TriggerBattleModeSkill());
-
-            // Satellite 3: Projectile / Dart / Axe (left of bomb)
-            CreateTouchActionButton(
-                rightRoot,
-                "TouchProjBtn",
-                new Vector2(-152f, 24f),
-                56f,
-                ctx.Art.GetPickupSprite(44, UiFactory.GoldOnDark),
-                "飞镖",
-                new Color(0.24f, 0.36f, 0.42f, 0.84f),
-                () => ctx.App.TriggerBattleProjectileItem());
+            // Lower right: the bubble under the right thumb, skill and smile around it. The items stand above them, put there by the HUD.
+            _bomb = CreateRoundButton("skill_jade", 124f, ctx.Art.GetAnimatedBubbleSprite(0, 0), "放泡", () => _bombQueued = true);
+            _skill = CreateRoundButton("skill_red", 80f, UiFactory.Icon("swords"), "绝技", () => ctx.App.TriggerBattleModeSkill());
+            _smile = CreateRoundButton("skill_jade", 70f, UiFactory.Icon("smile"), "表情", () => ctx.App.TriggerBattleEmotion(1));
 
             SetMode(0);
         }
 
-        private static Image CreateArrow(RectTransform parent, string name, Sprite sprite, Vector2 pos)
+        private static Image CreateArrow(Image pad, string side, float x, float y)
         {
-            var go = new GameObject("Arrow_" + name, typeof(RectTransform), typeof(Image));
-            go.transform.SetParent(parent, false);
-            var rt = go.GetComponent<RectTransform>();
-            rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
-            rt.anchoredPosition = pos;
-            rt.sizeDelta = new Vector2(54f, 54f);
-            var img = go.GetComponent<Image>();
-            img.sprite = sprite;
-            img.preserveAspect = true;
-            img.color = new Color(1f, 1f, 1f, 0.82f);
-            img.raycastTarget = false;
-            return img;
+            var arrow = UiFactory.CreatePicture(pad.transform, "Arrow_" + side, UiFactory.Art.GetUiIconSprite("ui/touch/" + side));
+            UiFactory.Place(arrow, 0.5f, 0.5f, x, y, 50f, 50f);
+            return arrow;
         }
 
-        private static void CreateTouchActionButton(
-            RectTransform parent, string name, Vector2 anchoredPos, float size,
-            Sprite icon, string label, Color bgTint, Action onPress)
+        /// <summary>Beside the board where there is room for it. On a squarer screen everything moves together and gets a little smaller, so that the corners of the board stay free.</summary>
+        public void Arrange(float side)
         {
-            var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(DaoistTouchButton));
-            go.transform.SetParent(parent, false);
-            var rt = go.GetComponent<RectTransform>();
-            rt.anchorMin = new Vector2(1f, 0f);
-            rt.anchorMax = new Vector2(1f, 0f);
-            rt.pivot = new Vector2(0.5f, 0.5f);
-            rt.anchoredPosition = anchoredPos;
-            rt.sizeDelta = new Vector2(size, size);
+            bool wide = side >= WideSide;
+            Put(_pad.transform, wide ? 26f : 3f, 74f, wide ? 1f : Mathf.Clamp((side - 6f) / 186f, 0.7f, 1f));
+            Put(_bomb, wide ? -20f : -10f, 74f, 1f);
+            Put(_skill, wide ? -152f : -76f, wide ? 70f : 208f, wide ? 1f : 0.82f);
+            Put(_smile, wide ? -140f : -8f, wide ? 158f : 208f, wide ? 1f : 0.92f);
+        }
 
-            var bg = go.GetComponent<Image>();
-            bg.sprite = UiFactory.Art != null ? UiFactory.Art.GetSoftRingSprite() : null;
-            bg.color = bgTint;
+        private static void Put(Transform control, float x, float y, float scale)
+        {
+            ((RectTransform)control).anchoredPosition = new Vector2(x, y);
+            control.localScale = Vector3.one * scale;
+        }
 
-            if (icon != null)
-            {
-                var iconGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
-                iconGo.transform.SetParent(rt, false);
-                var irt = iconGo.GetComponent<RectTransform>();
-                irt.anchorMin = irt.anchorMax = new Vector2(0.5f, 0.5f);
-                irt.anchoredPosition = new Vector2(0f, 5f);
-                irt.sizeDelta = new Vector2(size * 0.58f, size * 0.58f);
-                var iImg = iconGo.GetComponent<Image>();
-                iImg.sprite = icon;
-                iImg.preserveAspect = true;
-                iImg.raycastTarget = false;
-            }
-
-            var txt = UiFactory.CreateText(rt, label, size >= 80f ? 14 : 11, UiFactory.TextOnDark, TextAnchor.LowerCenter, FontStyle.Bold);
-            UiFactory.Stretch(txt.rectTransform, 2f, 4f, 2f, 2f);
-            var sh = txt.gameObject.AddComponent<Shadow>();
-            sh.effectColor = new Color(0f, 0f, 0f, 0.75f);
-            sh.effectDistance = new Vector2(1f, -1f);
-
-            var btn = go.GetComponent<DaoistTouchButton>();
-            btn.OnPress = onPress;
+        private Transform CreateRoundButton(string skin, float size, Sprite icon, string label, Action onPress)
+        {
+            var button = UiFactory.CreatePicture(Root, label, UiFactory.Skin(skin));
+            button.raycastTarget = true;
+            button.color = new Color(1f, 1f, 1f, 0.92f);
+            UiFactory.KeepSolid(button, UiFactory.BgHudDark);
+            UiFactory.Place(button, 1f, 0f, 0f, 0f, size, size);
+            button.gameObject.AddComponent<DaoistTouchButton>().OnPress = onPress;
+            UiFactory.Place(UiFactory.CreatePicture(button.transform, "Icon", icon), 0.5f, 0.5f, 0f, size * 0.09f, size * 0.46f, size * 0.46f);
+            var text = UiFactory.CreateText(button.transform, label, size > 100f ? 21 : 15, UiFactory.TextOnDark, TextAnchor.LowerCenter, FontStyle.Bold);
+            UiFactory.AddTextOutlineAndShadow(text, UiFactory.TextInk, UiFactory.TextInk);
+            UiFactory.Stretch(text.rectTransform, 0f, size * 0.14f, 0f, 0f);
+            return button.transform;
         }
 
         public void SetMode(int mode)

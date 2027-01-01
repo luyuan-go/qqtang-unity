@@ -8,806 +8,478 @@ using UnityEngine.UI;
 namespace Qqtang.UnityClient.UI
 {
     /// <summary>
-    /// Waiting Room screen: 8 seat cards, role picker, team bar, map picker modal (326 maps), room settings modal, special cards, and room chat.
+    /// The waiting room: eight seats with the whole figure of everyone, and beside them the map, the teams, the hero, the
+    /// chat and the button that starts the match.
     /// </summary>
     public sealed class RoomPanelView
     {
         private readonly UiContext _ctx;
         public readonly RectTransform Root;
 
-        private readonly Text _roomTitleText;
-        private readonly Text _mapLabelText;
-        private readonly Image _mapThumbPreview;
-        private readonly Button _selectMapBtn;
-        private readonly Button _settingsBtn;
-        private readonly Button _modeCycleBtn;
-        private readonly Button _bgBtn;
-        private readonly Button _primaryActionBtn;
-        private readonly Text _primaryActionLabel;
-
-        private readonly RectTransform _seatsGrid;
-        private readonly SeatSlotView[] _seatSlots = new SeatSlotView[8];
-        private readonly RectTransform _rolesRow;
-        private readonly RectTransform _chatContent;
-        private readonly InputField _chatInput;
-        private readonly Text _cardsStatusText;
-        private int _lastRoomChatRevision = -1;
-
-        // Room theme: the room owner's worn background, shown to everyone behind the seat cards
-        private readonly RectTransform _theme;
-        private readonly Image _themeArt;
-        private readonly Text _themeCaption;
-        private readonly LayoutElement _seatsLayout;
-        private readonly LayoutElement _controlsLayout;
-
-        private sealed class SeatSlotView
+        private sealed class Seat
         {
-            public byte SeatId;
-            public RectTransform Card;
-            public Image CardBg;
-            public Outline CardOutline;
-            public Image NameCard;
-            public GameObject OccupiedGroup;
-            public Text TeamTag;
-            public Text StateText;
-            public Image Portrait;
-            public Text NameText;
-            public Text RoleText;
-            public Text EmptyText;
-            public Button ActionButton;
-            public Text ActionLabel;
-            public Image ActionBg;
-
-            // Cached action state to avoid delegate/closure allocations on Refresh
-            public bool IsKickAction;
-            public ushort TargetPlayerId;
-            public uint TargetUin;
-            public bool NextLockState;
-            public byte LastPortraitRoleId = 255;
-            public byte LastPortraitTeamId = 255;
+            public byte Id;
+            public Image Card, NameCard, Ribbon, Crown, Ready, Pedestal, Figure, Plate, Padlock;
+            public Text RibbonText, NameText, EmptyText;
+            public Button Kick, Lock;
+            public RoomMemberData Member;
+            public bool Closed;
         }
 
-        // Map picker modal
-        private readonly RectTransform _mapModal;
-        private readonly Text _mapModalTitle;
-        private readonly InputField _mapSearchInput;
-        private readonly RectTransform _mapFilterRow;
-        private readonly RectTransform _mapListContent;
-        private readonly Image _chatBgBanner;
-        private string _mapFamilyFilter = string.Empty;
+        private readonly Seat[] _seats = new Seat[8];
+        private Text _titleText, _modeTag, _mapCaption, _ctaText, _cardsText;
+        private Button _backgroundButton, _settingsButton, _mapButton, _modeButton, _cta;
+        private WeddingConfirmNotifyData _askedWedding;
+        private Image _ctaImage, _mapDice;
+        private CoverPicture _mapPicture;
+        private RectTransform _ownerRow, _chatLog;
+        private readonly Button[] _teamButtons = new Button[8];
+        private int _shownChatRevision = -1;
 
-        // Room settings modal
-        private readonly RectTransform _settingsModal;
-        private readonly InputField _setNameInput;
-        private readonly InputField _setPwdInput;
-        private readonly Toggle _setFreeToggle;
+        // Room theme: the background the owner wears, seen by everyone behind the seats
+        private RectTransform _seatField;
+        private CoverPicture _theme;
+        private Text _themeCaption;
+
+        private readonly MapPickerDialog _mapPicker;
+        private RectTransform _settingsModal, _cardsModal;
+        private InputField _nameInput, _passwordInput;
+        private Toggle _freeToggle;
+        private readonly List<(ushort item, Button button)> _cardButtons = new List<(ushort, Button)>();
 
         public RoomPanelView(Transform parent, UiContext ctx)
         {
             _ctx = ctx;
             Root = UiFactory.CreatePanel(parent, "RoomPanel", UiFactory.BgInkDeep);
             UiFactory.Stretch(Root);
-            UiFactory.AttachBackdropImage(Root, _ctx.Art.GetLobbyRoomBgSprite(), scrimAlpha: 0.14f);
+            UiFactory.AttachBackdropImage(Root, _ctx.Art.GetRoomBgSprite());
 
-            var safeWrap = UiFactory.CreateEmpty(Root, "SafeWrap");
-            UiFactory.Stretch(safeWrap);
-            safeWrap.gameObject.AddComponent<SafeAreaFitter>();
-            UiFactory.AddVLayout(safeWrap.gameObject, 10f, 14, 12);
+            var safe = UiFactory.CreateEmpty(Root, "SafeWrap");
+            UiFactory.Stretch(safe);
+            safe.gameObject.AddComponent<SafeAreaFitter>();
 
-            // Header bar
-            var header = UiFactory.CreatePanel(safeWrap, "RoomHeader", UiFactory.BgSlateCard, UiFactory.BorderGold);
-            UiFactory.SetLayout(header.gameObject, prefH: 56f);
-            UiFactory.AddHLayout(header.gameObject, 8f, 14, 8);
+            var page = UiFactory.CreatePage(safe, "Room", top: 74f);
+            BuildSeats(page);
+            BuildSide(page);
+            BuildHeader(safe);
 
-            _roomTitleText = UiFactory.CreateText(header, "房间 #0", 18, UiFactory.AccentGold, TextAnchor.MiddleLeft, FontStyle.Bold);
-            UiFactory.SetLayout(_roomTitleText.gameObject, flexW: 1f, prefH: 36f);
-
-            _mapLabelText = UiFactory.CreateText(header, "地图: 中国城01 (201)", 14, UiFactory.TextLight, TextAnchor.MiddleRight);
-            UiFactory.SetLayout(_mapLabelText.gameObject, prefW: 170f, prefH: 36f);
-            var mtGo = new GameObject("MapThumb", typeof(RectTransform), typeof(Image));
-            mtGo.transform.SetParent(header, false);
-            _mapThumbPreview = mtGo.GetComponent<Image>();
-            _mapThumbPreview.preserveAspect = true;
-            UiFactory.SetLayout(mtGo, prefW: 48f, prefH: 38f);
-            mtGo.SetActive(false);
-
-            _selectMapBtn = UiFactory.CreateButton(header, "选地图", OpenMapModal, UiFactory.AccentCeladon, fontSize: 13, width: 76f, height: 34f);
-            _modeCycleBtn = UiFactory.CreateButton(header, "切模式", CycleRoomMode, UiFactory.AccentMuted, fontSize: 13, width: 76f, height: 34f);
-            _bgBtn = UiFactory.CreateButton(header, "换背景", () => _ctx.App.RequestCycleChatBackground(), UiFactory.AccentMuted, fontSize: 13, width: 76f, height: 34f);
-            UiFactory.CreateButton(header, "庆典活动", () => ActivityWorkshopModalView.Open(_ctx, inRoom: true), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 13, width: 76f, height: 34f);
-            UiFactory.CreateButton(header, "藏宝室", () => _ctx.App.RequestEnterTreasureRoom(), UiFactory.AccentGold, UiFactory.TextInk, fontSize: 13, width: 72f, height: 34f);
-            _settingsBtn = UiFactory.CreateButton(header, "设置", OpenSettingsModal, UiFactory.AccentMuted, fontSize: 13, width: 64f, height: 34f);
-            UiFactory.CreateButton(header, "离开房间", () => _ctx.App.RequestLeaveRoom(), UiFactory.AccentDanger, fontSize: 13, width: 86f, height: 34f);
-
-            // Middle content (Left = 8 seats + team/role/cards, Right = Room Chat)
-            var body = UiFactory.CreateEmpty(safeWrap, "Body");
-            UiFactory.SetLayout(body.gameObject, flexW: 1f, flexH: 1f);
-            UiFactory.AddHLayout(body.gameObject, 10f, 0, 0);
-
-            var left = UiFactory.CreateEmpty(body, "Left");
-            UiFactory.SetLayout(left.gameObject, flexW: 2.1f, flexH: 1f);
-            UiFactory.AddVLayout(left.gameObject, 10f, 0, 0);
-
-            // 8 Seats Grid (4 cols x 2 rows)
-            var seatsWrap = UiFactory.CreatePanel(left, "SeatsWrap", UiFactory.BgSlateCard, UiFactory.BorderSubtle);
-            _seatsLayout = UiFactory.SetLayout(seatsWrap.gameObject, flexW: 1f, prefH: 300f);
-            _seatsGrid = seatsWrap;
-            var grid = seatsWrap.gameObject.AddComponent<GridLayoutGroup>();
-            grid.cellSize = new Vector2(182f, 132f);
-            grid.spacing = new Vector2(10f, 10f);
-            grid.padding = new RectOffset(12, 12, 12, 12);
-            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-            grid.constraintCount = 4;
-            BuildSeatSlotPool();
-
-            // The theme picture fills the seat area inside its paper edge, cropped to fit. Most of what is cropped
-            // comes off the bottom: the top strip is the part no seat card covers.
-            _theme = UiFactory.CreateEmpty(seatsWrap, "RoomTheme");
-            _theme.SetAsFirstSibling();
-            _theme.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
-            _theme.gameObject.AddComponent<RectMask2D>();
-            UiFactory.Stretch(_theme, 8f, 8f, 8f, 8f);
-            var themeGo = new GameObject("Art", typeof(RectTransform), typeof(Image), typeof(AspectRatioFitter));
-            themeGo.transform.SetParent(_theme, false);
-            ((RectTransform)themeGo.transform).pivot = new Vector2(0.5f, 0.93f);
-            _themeArt = themeGo.GetComponent<Image>();
-            _themeArt.raycastTarget = false;
-            var themeTag = UiFactory.CreatePanel(_theme, "Caption", UiFactory.BgHudDark);
-            themeTag.anchorMin = themeTag.anchorMax = themeTag.pivot = new Vector2(0f, 1f);
-            themeTag.anchoredPosition = new Vector2(8f, -8f);
-            UiFactory.AddHLayout(themeTag.gameObject, 0f, 10, 3);
-            var tagFit = themeTag.gameObject.AddComponent<ContentSizeFitter>();
-            tagFit.horizontalFit = tagFit.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            _themeCaption = UiFactory.CreateText(themeTag, "", 12, UiFactory.TextOnDark);
-            _theme.gameObject.SetActive(false);
-
-            // Team + Special Cards bar
-            var controlsCard = UiFactory.CreatePanel(left, "ControlsCard", UiFactory.BgSlateCard, UiFactory.BorderSubtle);
-            _controlsLayout = UiFactory.SetLayout(controlsCard.gameObject, flexW: 1f, flexH: 1f);
-            UiFactory.AddVLayout(controlsCard.gameObject, 8f, 12, 10);
-
-            var teamRow = UiFactory.CreateEmpty(controlsCard, "TeamRow");
-            UiFactory.AddHLayout(teamRow.gameObject, 6f, 0, 0);
-            UiFactory.SetLayout(teamRow.gameObject, prefH: 32f);
-            var tLbl = UiFactory.CreateText(teamRow, "队伍:", 14, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(tLbl.gameObject, prefW: 48f, prefH: 30f);
-            for (byte t = 1; t <= 8; t++)
-            {
-                byte team = t;
-                UiFactory.CreateButton(teamRow, $"队{t}", () => _ctx.App.RequestChangeTeam(team), UiFactory.TeamBadgeColor(team), fontSize: 12, width: 46f, height: 28f);
-            }
-
-            // Role selector scroll
-            var roleLbl = UiFactory.CreateText(controlsCard, "切换角色:", 13, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(roleLbl.gameObject, prefH: 20f);
-            var roleScrollRoot = UiFactory.CreatePanel(controlsCard, "RoleScroll", new Color(0.92f, 0.88f, 0.78f, 0.82f));
-            UiFactory.SetLayout(roleScrollRoot.gameObject, flexW: 1f, prefH: 52f);
-            var sr = roleScrollRoot.gameObject.AddComponent<ScrollRect>();
-            sr.horizontal = true;
-            sr.vertical = false;
-            var rViewport = UiFactory.CreatePanel(roleScrollRoot, "VP", new Color(1, 1, 1, 0.01f));
-            UiFactory.Stretch(rViewport, 4, 4, 4, 4);
-            rViewport.gameObject.AddComponent<RectMask2D>();
-            var rContent = UiFactory.CreateEmpty(rViewport, "Roles");
-            rContent.anchorMin = new Vector2(0, 0);
-            rContent.anchorMax = new Vector2(0, 1);
-            rContent.pivot = new Vector2(0, 0.5f);
-            UiFactory.AddHLayout(rContent.gameObject, 6f, 4, 4);
-            var csf = rContent.gameObject.AddComponent<ContentSizeFitter>();
-            csf.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
-            sr.viewport = rViewport;
-            sr.content = rContent;
-            _rolesRow = rContent;
-            BuildRoleButtons();
-
-            // Special cards row
-            var cardRow = UiFactory.CreateEmpty(controlsCard, "SpecialCards");
-            UiFactory.AddHLayout(cardRow.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(cardRow.gameObject, prefH: 34f);
-            _cardsStatusText = UiFactory.CreateText(cardRow, "功能卡:", 13, UiFactory.TextSubtle);
-            UiFactory.SetLayout(_cardsStatusText.gameObject, prefW: 110f, prefH: 30f);
-            UiFactory.CreateButton(cardRow, "AI对战卡", () => _ctx.App.RequestToggleSpecialCard(SpecialItemIds.CompetitiveAiCard), UiFactory.AccentCeladon, fontSize: 12, width: 94f, height: 30f);
-            UiFactory.CreateButton(cardRow, "单人BOSS卡", () => _ctx.App.RequestToggleSpecialCard(SpecialItemIds.SinglePlayerBossCard), UiFactory.AccentCeladon, fontSize: 12, width: 100f, height: 30f);
-            UiFactory.CreateButton(cardRow, "单人探险卡", () => _ctx.App.RequestToggleSpecialCard(SpecialItemIds.SinglePlayerAdventureCard), UiFactory.AccentCeladon, fontSize: 12, width: 100f, height: 30f);
-
-            // Right column: Room Chat + Primary Start/Ready button
-            var right = UiFactory.CreatePanel(body, "RoomChatCard", UiFactory.BgSlateCard, UiFactory.BorderSubtle);
-            UiFactory.SetLayout(right.gameObject, flexW: 1f, flexH: 1f);
-            UiFactory.AddVLayout(right.gameObject, 8f, 10, 10);
-
-            var cHdr = UiFactory.CreateText(right, "房间聊天", 15, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(cHdr.gameObject, prefH: 24f);
-            var bgGo = new GameObject("ChatBgBanner", typeof(RectTransform), typeof(Image));
-            bgGo.transform.SetParent(right, false);
-            _chatBgBanner = bgGo.GetComponent<Image>();
-            _chatBgBanner.preserveAspect = true;
-            UiFactory.SetLayout(bgGo, flexW: 1f, prefH: 72f);
-            bgGo.SetActive(false);
-            var cScroll = UiFactory.CreateScrollView(right, "RoomChatScroll", out _chatContent, spacing: 3f);
-            UiFactory.SetLayout(cScroll.gameObject, flexW: 1f, flexH: 1f);
-
-            var cInputRow = UiFactory.CreateEmpty(right, "ChatInput");
-            UiFactory.AddHLayout(cInputRow.gameObject, 6f, 0, 0);
-            UiFactory.SetLayout(cInputRow.gameObject, prefH: 34f);
-            _chatInput = UiFactory.CreateInputField(cInputRow, "输入房间聊天...", height: 32f);
-            UiFactory.CreateButton(cInputRow, "发送", SendRoomChat, UiFactory.AccentCeladon, fontSize: 13, width: 64f, height: 32f);
-
-            _primaryActionBtn = UiFactory.CreateButton(right, "开始对局", OnPrimaryAction, UiFactory.AccentVermilion, fontSize: 18, height: 48f);
-            UiFactory.SetLayout(_primaryActionBtn.gameObject, flexW: 1f, prefH: 48f);
-            _primaryActionLabel = _primaryActionBtn.GetComponentInChildren<Text>();
-
-            // Map Picker Modal
-            _mapModal = UiFactory.CreatePanel(Root, "MapPickerModal", UiFactory.BgModalBackdrop);
-            UiFactory.Stretch(_mapModal);
-            var mCard = UiFactory.CreateWindowFrame(_mapModal, "Card");
-            mCard.anchorMin = mCard.anchorMax = mCard.pivot = new Vector2(0.5f, 0.5f);
-            mCard.sizeDelta = new Vector2(680f, 560f);
-            UiFactory.AddVLayout(mCard.gameObject, 8f, 28, 22);
-            var mTop = UiFactory.CreateEmpty(mCard, "Top");
-            UiFactory.AddHLayout(mTop.gameObject, 8f, 0, 0);
-            UiFactory.SetLayout(mTop.gameObject, prefH: 34f);
-            _mapModalTitle = UiFactory.CreateText(mTop, "选择地图", 16, UiFactory.AccentGold, FontStyle.Bold);
-            UiFactory.SetLayout(_mapModalTitle.gameObject, flexW: 1f, prefH: 32f);
-            UiFactory.CreateButton(mTop, "关闭", () => _mapModal.gameObject.SetActive(false), UiFactory.AccentMuted, width: 68f, height: 30f);
-
-            _mapSearchInput = UiFactory.CreateInputField(mCard, "按地图名称或ID搜索（如：抢包子、中国城、水面、801）...", "");
-            _mapSearchInput.onValueChanged.AddListener(_ => PopulateMapList());
-
-            _mapFilterRow = UiFactory.CreateEmpty(mCard, "MapFilterRow");
-            UiFactory.AddHLayout(_mapFilterRow.gameObject, 4f, 0, 0);
-            UiFactory.SetLayout(_mapFilterRow.gameObject, prefH: 28f);
-            BuildMapFilterButtons();
-
-            var mScroll = UiFactory.CreateScrollView(mCard, "Maps", out _mapListContent, spacing: 4f);
-            UiFactory.SetLayout(mScroll.gameObject, flexW: 1f, flexH: 1f);
-            _mapModal.gameObject.SetActive(false);
-
-            // Settings Modal
-            _settingsModal = UiFactory.CreatePanel(Root, "SettingsModal", UiFactory.BgModalBackdrop);
-            UiFactory.Stretch(_settingsModal);
-            var sCard = UiFactory.CreateWindowFrame(_settingsModal, "Card");
-            sCard.anchorMin = sCard.anchorMax = sCard.pivot = new Vector2(0.5f, 0.5f);
-            sCard.sizeDelta = new Vector2(430f, 270f);
-            UiFactory.AddVLayout(sCard.gameObject, 10f, 28, 24);
-            var sTitle = UiFactory.CreateText(sCard, "修改房间设置", 17, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(sTitle.gameObject, prefH: 26f);
-            _setNameInput = UiFactory.CreateInputField(sCard, "房间名", "");
-            _setPwdInput = UiFactory.CreateInputField(sCard, "密码（留空则移除密码）", "");
-            _setFreeToggle = UiFactory.CreateToggle(sCard, "自由组队 (Free Rule)", false);
-            var sBtns = UiFactory.CreateEmpty(sCard, "Btns");
-            UiFactory.AddHLayout(sBtns.gameObject, 10f, 0, 0, TextAnchor.MiddleCenter);
-            UiFactory.SetLayout(sBtns.gameObject, prefH: 36f);
-            UiFactory.CreateButton(sBtns, "取消", () => _settingsModal.gameObject.SetActive(false), UiFactory.AccentMuted, width: 100f, height: 34f);
-            UiFactory.CreateButton(sBtns, "保存设置", SaveSettings, UiFactory.AccentCeladon, width: 120f, height: 34f);
-            _settingsModal.gameObject.SetActive(false);
-        }
-
-        private void BuildRoleButtons()
-        {
-            UiFactory.ClearChildren(_rolesRow);
-            UiFactory.CreateButton(_rolesRow, "45英雄全图鉴 ▸", () =>
-            {
-                var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
-                byte curRole = me?.GameInfo != null ? me.GameInfo.RoleId : (byte)1;
-                HeroGalleryModalView.Open(_ctx, curRole, (rid, slug) =>
-                {
-                    _ctx.Art.LocalHeroSkinSlug = slug;
-                    _ctx.App.RequestChangeRole(rid);
-                    Refresh();
-                });
-            }, UiFactory.AccentCeladon, UiFactory.TextOnDark, fontSize: 13, width: 136f, height: 38f);
-
-            foreach (var role in StaticCatalogs.Roles)
-            {
-                byte rid = role.RoleId;
-                UiFactory.CreateButton(_rolesRow, $"{role.DaoistName}({rid})", () =>
-                {
-                    _ctx.Art.LocalHeroSkinSlug = string.Empty;
-                    _ctx.App.RequestChangeRole(rid);
-                },
-                    role.PurpleDiamondOnly ? new Color(0.42f, 0.24f, 0.52f, 1f) : UiFactory.AccentMuted,
-                    fontSize: 12, width: 104f, height: 38f);
-            }
+            _mapPicker = new MapPickerDialog(Root, ctx);
+            BuildSettingsDialog();
+            BuildCardsDialog();
         }
 
         public void SetVisible(bool visible) => Root.gameObject.SetActive(visible);
 
-        public void Refresh()
+        // ---------------------------------------------------------------- header
+
+        private void BuildHeader(Transform safe)
         {
-            var s = _ctx.Store;
-            bool isOwner = s.IsRoomOwner;
-            string modeName = LobbyAndNavView.ModeLabel(s.GameType);
-            _roomTitleText.text = $"房间 #{s.RoomId} · {s.RoomName}  [{modeName}]" + (isOwner ? " (房主)" : "");
-            _mapLabelText.text = s.MapId == 0 ? "地图: 随机地图" : $"地图: {_ctx.Catalogs.GetMapName(s.MapId)} ({s.MapId})";
-            if (_mapThumbPreview != null)
+            var wrap = UiFactory.CreateEmpty(safe, "HeaderWrap");
+            wrap.anchorMin = new Vector2(0f, 1f);
+            wrap.anchorMax = wrap.pivot = Vector2.one;
+            wrap.sizeDelta = new Vector2(0f, 70f);
+            var header = UiFactory.CreateSkinned(wrap, "Header", "top_bar", UiFactory.BgHudDark, blocksClicks: true);
+            UiFactory.Stretch(header, 0f, 4f, 0f, 8f);
+            var fit = wrap.gameObject.AddComponent<PageFit>();
+            fit.Page = header;
+            fit.Fit();
+            UiFactory.AddHLayout(header.gameObject, 8f, 52, 6).padding.right += (int)UiFactory.CornerRoom;
+
+            _titleText = UiFactory.CreateTitle(header, string.Empty, 25);
+            _titleText.alignment = TextAnchor.MiddleLeft;
+            UiFactory.SetLayout(_titleText.gameObject, prefH: 40f, flexW: 1f);
+            _modeTag = UiFactory.CreateTag(header, string.Empty, UiFactory.TagGreen, 17, 92f, 32f);
+            _backgroundButton = AddHeaderButton(header, "换背景", UiFactory.AccentMuted, _ctx.App.RequestCycleChatBackground);
+            AddHeaderButton(header, "活动", UiFactory.AccentGold, () => ActivityWorkshopModalView.Open(_ctx, inRoom: true, PickHero));
+            AddHeaderButton(header, "藏宝室", UiFactory.AccentMuted, _ctx.App.RequestEnterTreasureRoom);
+            _settingsButton = AddHeaderButton(header, "房间设置", UiFactory.AccentMuted, OpenSettings);
+            AddHeaderButton(header, "离开房间", UiFactory.AccentVermilion, _ctx.App.RequestLeaveRoom);
+        }
+
+        private static Button AddHeaderButton(Transform header, string label, Color look, Action onClick)
+        {
+            float width = 52f + label.Length * 18f;
+            var btn = UiFactory.CreateButton(header, label, onClick, look, fontSize: 18, width: width, height: 38f);
+            btn.GetComponent<LayoutElement>().minWidth = width - 22f;
+            return btn;
+        }
+
+        // ---------------------------------------------------------------- seats
+
+        private void BuildSeats(Transform page)
+        {
+            _seatField = UiFactory.CreateEmpty(page, "Seats");
+            UiFactory.SetLayout(_seatField.gameObject, flexW: 1f);
+            UiFactory.AddVLayout(_seatField.gameObject, 6f, 0, 0);
+
+            // Most of what is cut off a theme picture comes off its foot: its scenery is at the top.
+            _theme = UiFactory.CreateFramedPicture(_seatField, "Theme", null);
+            _theme.FocusY = 1f;
+            var place = (RectTransform)_theme.transform.parent;
+            place.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+            UiFactory.Stretch(place);
+            var strip = UiFactory.CreateSkinned(place, "Caption", "capsule_dark", UiFactory.BgHudDark);
+            UiFactory.Place(strip, 0.5f, 1f, 0f, -7f, 430f, 30f);
+            _themeCaption = UiFactory.CreateLabel(strip, string.Empty, 16, UiFactory.TextOnDark, TextAnchor.MiddleCenter);
+            UiFactory.Stretch(_themeCaption.rectTransform, 18f, 2f, 18f, 2f);
+
+            for (int row = 0; row < 2; row++)
             {
-                Sprite thumb = s.MapId > 0 ? _ctx.Art.GetMapThumbSprite(s.MapId) : null;
-                _mapThumbPreview.sprite = thumb;
-                _mapThumbPreview.gameObject.SetActive(thumb != null);
-            }
-            _selectMapBtn.interactable = isOwner && s.GameType != RoomGameType.Chat;
-            _settingsBtn.interactable = isOwner;
-            _modeCycleBtn.interactable = isOwner;
-            _bgBtn.gameObject.SetActive(s.GameType == RoomGameType.Chat && isOwner);
-            if (_chatBgBanner != null)
-            {
-                Sprite bgSprite = s.GameType == RoomGameType.Chat ? _ctx.Art.GetChatBgSprite(s.RoomBackgroundId % 10u) : null;
-                _chatBgBanner.sprite = bgSprite;
-                _chatBgBanner.gameObject.SetActive(bgSprite != null);
-            }
-
-            // Cards summary
-            string activeCards = string.Empty;
-            if (s.HasActiveItem(SpecialItemIds.CompetitiveAiCard)) activeCards += "AI ";
-            if (s.HasActiveItem(SpecialItemIds.SinglePlayerBossCard)) activeCards += "BOSS ";
-            if (s.HasActiveItem(SpecialItemIds.SinglePlayerAdventureCard)) activeCards += "单人探险 ";
-            _cardsStatusText.text = string.IsNullOrEmpty(activeCards) ? "功能卡: 未启用" : $"已启: {activeCards.Trim()}";
-
-            // Primary action button (uses native cinnabar-gold primary_btn_spring for Start Match)
-            var primImg = _primaryActionBtn.GetComponent<Image>();
-            if (isOwner)
-            {
-                _primaryActionLabel.text = "开始对局";
-                if (primImg != null)
-                {
-                    Sprite sp = _ctx.Art?.GetPrimarySpringButtonSprite();
-                    if (sp != null) { primImg.sprite = sp; primImg.pixelsPerUnitMultiplier = 1.8f; primImg.color = Color.white; }
-                    else primImg.color = new Color(1.00f, 0.74f, 0.62f, 1f);
-                }
-            }
-            else
-            {
-                var me = s.RoomMembers.Find(m => m.PlayerId == s.PlayerId);
-                bool ready = me != null && me.Status == 1;
-                _primaryActionLabel.text = ready ? "取消准备" : "准备就绪";
-                if (primImg != null)
-                {
-                    Sprite jade = _ctx.Art?.GetSlicedUiSprite("ui/primary_normal", new Vector4(24f, 18f, 24f, 18f));
-                    if (jade != null) { primImg.sprite = jade; primImg.pixelsPerUnitMultiplier = 1.8f; }
-                    primImg.color = ready ? new Color(0.76f, 0.78f, 0.74f, 1f) : Color.white;
-                }
-            }
-
-            bool themed = RefreshTheme();
-
-            // 8 Fixed Pooled Seat Cards (ZERO destroy/recreate thrashing on Refresh)
-            for (byte seat = 1; seat <= 8; seat++)
-            {
-                var slot = _seatSlots[seat - 1];
-                if (slot == null) continue;
-                var member = s.RoomMembers.Find(m => m.SeatId == seat);
-                var status = s.SeatStatus[seat - 1];
-
-                bool isSelf = member != null && member.PlayerId == s.PlayerId;
-                if (slot.CardBg != null && slot.CardBg.sprite == null)
-                    slot.CardBg.color = member != null ? UiFactory.BgSlateLight : new Color(0.90f, 0.86f, 0.77f, 0.78f);
-                else if (slot.CardBg != null)
-                    slot.CardBg.color = member != null ? (isSelf ? new Color(1.00f, 0.98f, 0.88f, 1f) : Color.white)
-                        : themed ? new Color(1f, 1f, 1f, 0.55f) : new Color(0.92f, 0.89f, 0.82f, 0.80f);
-                if (slot.CardOutline != null)
-                    slot.CardOutline.effectColor = isSelf ? UiFactory.AccentGold : UiFactory.BorderSubtle;
-
-                if (member != null)
-                {
-                    slot.OccupiedGroup.SetActive(true);
-                    slot.EmptyText.gameObject.SetActive(false);
-                    ShowArt(slot.NameCard, WornArt(member, "namecard", out _));
-
-                    slot.TeamTag.text = $"队{member.TeamId}";
-                    slot.TeamTag.color = UiFactory.TeamBadgeColor(member.TeamId);
-                    bool highlight = member.Status == 1 || member.PlayerId == s.RoomOwnerId;
-                    slot.StateText.text = member.PlayerId == s.RoomOwnerId ? "房主" : (member.Status == 1 ? "已准备" : "未准备");
-                    slot.StateText.color = highlight ? UiFactory.AccentGold : UiFactory.TextSubtle;
-
-                    byte rId = member.GameInfo != null ? member.GameInfo.RoleId : (byte)1;
-                    string selfMyth = isSelf ? _ctx.Art.LocalHeroSkinSlug : string.Empty;
-                    MythHeroEntry mh = !string.IsNullOrEmpty(selfMyth)
-                        ? Array.Find(StaticCatalogs.MythHeroes, m => string.Equals(m.Slug, selfMyth, StringComparison.OrdinalIgnoreCase))
-                        : null;
-                    if (mh != null)
-                    {
-                        slot.LastPortraitRoleId = 254;
-                        slot.Portrait.sprite = _ctx.Art.GetMythPortraitSprite(mh.Slug, Color.white)
-                            ?? _ctx.Art.GetRolePortraitSprite(rId, UiFactory.TeamBadgeColor(member.TeamId));
-                        slot.RoleText.text = mh.Name;
-                    }
-                    else
-                    {
-                        if (slot.LastPortraitRoleId != rId || slot.LastPortraitTeamId != member.TeamId)
-                        {
-                            slot.LastPortraitRoleId = rId;
-                            slot.LastPortraitTeamId = member.TeamId;
-                            slot.Portrait.sprite = _ctx.Art.GetRolePortraitSprite(rId, UiFactory.TeamBadgeColor(member.TeamId));
-                        }
-                        slot.RoleText.text = StaticCatalogs.GetRole(rId).DaoistName;
-                    }
-                    slot.NameText.text = member.Nickname;
-
-                    bool showKick = isOwner && member.PlayerId != s.PlayerId;
-                    slot.ActionButton.gameObject.SetActive(showKick);
-                    if (showKick)
-                    {
-                        slot.IsKickAction = true;
-                        slot.TargetPlayerId = member.PlayerId;
-                        slot.TargetUin = member.Uin;
-                        slot.ActionLabel.text = "踢出房间";
-                        if (slot.ActionBg != null)
-                            slot.ActionBg.color = new Color(0.95f, 0.56f, 0.54f, 1f);
-                    }
-                }
-                else
-                {
-                    slot.OccupiedGroup.SetActive(false);
-                    slot.EmptyText.gameObject.SetActive(true);
-                    ShowArt(slot.NameCard, null);
-
-                    bool locked = status == EnterRoomSeatStatus.Locked;
-                    slot.EmptyText.text = locked ? $"座位 {seat}\n[已锁定]" : $"座位 {seat}\n[空位]";
-                    slot.EmptyText.color = locked ? UiFactory.AccentVermilion : themed ? UiFactory.TextLight : UiFactory.TextSubtle;
-
-                    slot.ActionButton.gameObject.SetActive(isOwner);
-                    if (isOwner)
-                    {
-                        slot.IsKickAction = false;
-                        slot.NextLockState = !locked;
-                        slot.ActionLabel.text = locked ? "解锁座位" : "锁定座位";
-                        if (slot.ActionBg != null)
-                            slot.ActionBg.color = Color.white;
-                    }
-                }
-            }
-
-            // Room chat (update only when revision changes to avoid GC, scroll reset, and 120-cap freeze)
-            if (s.RoomChatRevision != _lastRoomChatRevision)
-            {
-                _lastRoomChatRevision = s.RoomChatRevision;
-                UiFactory.ClearChildren(_chatContent);
-                foreach (var msg in s.RoomChat)
-                {
-                    var line = UiFactory.CreateText(_chatContent,
-                        $"[{msg.Timestamp}] {msg.Sender}: {msg.Content}",
-                        13, msg.Highlight ? UiFactory.AccentGold : UiFactory.TextLight);
-                    UiFactory.SetLayout(line.gameObject, prefH: 20f);
-                }
+                var line = UiFactory.CreateEmpty(_seatField, "Row");
+                UiFactory.SetLayout(line.gameObject, prefH: 100f, flexH: 1f);
+                UiFactory.AddHLayout(line.gameObject, 6f, 0, 0).childForceExpandHeight = true;
+                for (int i = 0; i < 4; i++) _seats[row * 4 + i] = BuildSeat(line, (byte)(row * 4 + i + 1));
             }
         }
 
+        private Seat BuildSeat(Transform row, byte id)
+        {
+            var card = UiFactory.CreateSkinned(row, $"Seat_{id}", "seat", UiFactory.BgSlateLight, blocksClicks: true);
+            UiFactory.SetLayout(card.gameObject, prefW: 0f, flexW: 1f);
+            var seat = new Seat { Id = id, Card = card.GetComponent<Image>() };
+
+            // The worn name card fills the paper: its drawing keeps its shape at the foot, the plain sky above it is stretched.
+            seat.NameCard = UiFactory.CreatePicture(card, "NameCard", null);
+            seat.NameCard.preserveAspect = false;
+            seat.NameCard.type = Image.Type.Sliced;
+            seat.NameCard.gameObject.AddComponent<SliceFitter>().ByWidth = true;
+            UiFactory.Stretch(seat.NameCard.rectTransform, 9f, 48f, 9f, 9f);
+
+            seat.Pedestal = UiFactory.CreatePicture(card, "Pedestal", UiFactory.Skin("pedestal"));
+            UiFactory.Place(seat.Pedestal, 0.5f, 0f, 0f, 54f, 138f, 54f);
+            seat.Figure = UiFactory.CreatePicture(card, "Figure", null);
+            UiFactory.Stretch(seat.Figure.rectTransform, 4f, 72f, 4f, 36f);
+
+            var ribbon = UiFactory.CreateSkinned(card, "Ribbon", "ribbon_red", UiFactory.AccentVermilion);
+            seat.Ribbon = ribbon.GetComponent<Image>();
+            ribbon.anchorMin = new Vector2(0f, 1f);
+            ribbon.anchorMax = Vector2.one;
+            ribbon.pivot = new Vector2(0.5f, 1f);
+            ribbon.offsetMin = new Vector2(7f, -42f);
+            ribbon.offsetMax = new Vector2(-7f, -7f);
+            seat.RibbonText = UiFactory.CreateLabel(ribbon, string.Empty, 18, UiFactory.TextOnDark, TextAnchor.MiddleCenter);
+            UiFactory.AddTextShadow(seat.RibbonText.gameObject, new Color(0f, 0f, 0f, 0.55f));
+            UiFactory.Stretch(seat.RibbonText.rectTransform, 26f, 1f, 26f, 1f);
+            seat.Crown = UiFactory.CreatePicture(ribbon, "Crown", UiFactory.Skin("crown"));
+            UiFactory.Place(seat.Crown, 0f, 0.5f, 2f, 4f, 38f, 34f);
+            seat.Ready = UiFactory.CreatePicture(ribbon, "Ready", UiFactory.Skin("disc_check"));
+            UiFactory.Place(seat.Ready, 1f, 0.5f, 3f, 0f, 36f, 36f);
+
+            var plate = UiFactory.CreateSkinned(card, "Plate", "nameplate", UiFactory.AccentMuted);
+            seat.Plate = plate.GetComponent<Image>();
+            plate.anchorMin = Vector2.zero;
+            plate.anchorMax = new Vector2(1f, 0f);
+            plate.offsetMin = new Vector2(10f, 15f);
+            plate.offsetMax = new Vector2(-10f, 53f);
+            seat.NameText = UiFactory.CreateLabel(plate, string.Empty, 19, align: TextAnchor.MiddleCenter);
+            UiFactory.Stretch(seat.NameText.rectTransform, 22f, 1f, 22f, 1f);
+
+            seat.Kick = UiFactory.CreateDisc(card, "disc_close", () => AskKick(seat), 38f);
+            UiFactory.Place(seat.Kick, 1f, 1f, -9f, -48f, 38f, 38f);
+
+            seat.Padlock = UiFactory.CreatePicture(card, "Padlock", UiFactory.Icon("lock"));
+            UiFactory.Place(seat.Padlock, 0.5f, 0.5f, 0f, 26f, 84f, 84f);
+            seat.EmptyText = UiFactory.CreateLabel(card, string.Empty, 20, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
+            UiFactory.Place(seat.EmptyText, 0.5f, 0.5f, 0f, -36f, 150f, 30f);
+            seat.Lock = UiFactory.CreateButton(card, "关闭席位", () => _ctx.App.RequestSetSeatStatus(seat.Id, !seat.Closed), UiFactory.AccentMuted, fontSize: 17, width: 132f, height: 38f);
+            UiFactory.Place(seat.Lock, 0.5f, 0f, 0f, 24f, 132f, 38f);
+            return seat;
+        }
+
+        private void AskKick(Seat seat)
+        {
+            var who = seat.Member;
+            if (who == null) return;
+            UiDialogs.Confirm(Root, "请出房间", $"要把「{who.Nickname}」请出房间吗？", "请出", () => _ctx.App.RequestKickPlayer(who.PlayerId, who.Uin), danger: true);
+        }
+
+        private void RefreshSeat(Seat seat, bool themed)
+        {
+            var s = _ctx.Store;
+            var member = s.RoomMembers.Find(m => m.SeatId == seat.Id);
+            seat.Member = member;
+            seat.Closed = member == null && s.SeatStatus[seat.Id - 1] == EnterRoomSeatStatus.Locked;
+            bool taken = member != null, me = taken && member.PlayerId == s.PlayerId, owner = taken && member.PlayerId == s.RoomOwnerId;
+
+            // In front of a theme the figures stand in the scenery itself, the paper behind them is only a veil.
+            seat.Card.color = themed ? new Color(1f, 1f, 1f, taken ? 0.34f : 0.55f) : taken ? Color.white : new Color(0.93f, 0.90f, 0.86f, 0.94f);
+            foreach (var part in new Component[] { seat.Ribbon, seat.Pedestal, seat.Figure, seat.Plate }) part.gameObject.SetActive(taken);
+            seat.Kick.gameObject.SetActive(taken && s.IsRoomOwner && !me);
+            seat.Lock.gameObject.SetActive(!taken && s.IsRoomOwner);
+            seat.EmptyText.gameObject.SetActive(!taken);
+            seat.Padlock.gameObject.SetActive(seat.Closed);
+            UiFactory.SetPicture(seat.NameCard, taken ? NameCardArt(member) : null);
+            if (!taken)
+            {
+                seat.EmptyText.text = seat.Closed ? "席位已关闭" : "空席位";
+                seat.Lock.GetComponentInChildren<Text>().text = seat.Closed ? "打开席位" : "关闭席位";
+                return;
+            }
+
+            seat.NameCard.GetComponent<SliceFitter>().Fit();
+            bool ready = member.Status == 1;
+            UiFactory.Dress(seat.Ribbon, UiFactory.TeamRibbon(member.TeamId), UiFactory.TeamBadgeColor(member.TeamId));
+            string team = UiFactory.TeamName(member.TeamId); // on a narrow seat the crown and the check mark say the rest
+            seat.RibbonText.text = UiFactory.IsNarrow ? team : $"{team} · {(owner ? "房主" : ready ? "已准备" : "未准备")}";
+            seat.Crown.gameObject.SetActive(owner);
+            seat.Ready.gameObject.SetActive(ready && !owner);
+
+            byte role = member.GameInfo != null && member.GameInfo.RoleId > 0 ? member.GameInfo.RoleId : (byte)1;
+            string slug = me ? _ctx.Art.LocalHeroSkinSlug : null;
+            Sprite figure = string.IsNullOrEmpty(slug) ? null : _ctx.Art.GetMythFigureSprite(slug);
+            UiFactory.SetPicture(seat.Figure, figure != null ? figure : _ctx.Art.GetRoleFigureSprite(role));
+
+            UiFactory.Dress(seat.Plate, me ? "row_on" : "nameplate", UiFactory.AccentMuted);
+            seat.NameText.text = member.Nickname;
+            seat.NameText.color = me ? UiFactory.GoldOnDark : UiFactory.TextInk;
+        }
+
         /// <summary>
-        /// Puts the room owner's theme behind the seats, for everyone in the room. The seat area then takes the height
-        /// the controls below leave unused, as a strip above the cards; without a theme the layout is the plain one.
+        /// What a member wears in a waiting-room slot, 0 for nothing. The local player is read from the live inventory,
+        /// everyone else from the snapshot the server sent.
         /// </summary>
+        private ushort WornItem(RoomMemberData member, string slot)
+        {
+            if (member == null) return 0;
+            var items = member.PlayerId == _ctx.Store.PlayerId ? _ctx.Store.Inventory : member.Items;
+            return _ctx.Catalogs.WornRoomItem(items, member.GameInfo != null ? member.GameInfo.RoleId : (byte)1, slot);
+        }
+
+        private Sprite NameCardArt(RoomMemberData member)
+        {
+            ushort item = WornItem(member, "namecard");
+            return item == 0 || _ctx.Art.GetCosmeticSprite("namecard", item) == null ? null
+                : _ctx.Art.GetSlicedUiSprite($"skins/namecard_{item}", new Vector4(0f, 200f, 0f, 90f));
+        }
+
         private bool RefreshTheme()
         {
             var owner = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.RoomOwnerId);
-            Sprite art = WornArt(owner, "background", out ushort itemId);
+            ushort item = WornItem(owner, "background");
+            Sprite art = item != 0 ? _ctx.Art.GetCosmeticSprite("background", item) : null;
             bool themed = art != null;
-            _theme.gameObject.SetActive(themed);
-            _seatsLayout.flexibleHeight = themed ? 1f : 0f;
-            _controlsLayout.flexibleHeight = themed ? 0f : 1f;
-            _seatsGrid.GetComponent<GridLayoutGroup>().childAlignment = themed ? TextAnchor.LowerCenter : TextAnchor.UpperLeft;
+            _theme.transform.parent.gameObject.SetActive(themed);
+            _seatField.GetComponent<VerticalLayoutGroup>().padding = themed ? new RectOffset(8, 8, 42, 8) : new RectOffset(0, 0, 0, 0);
             if (!themed) return false;
-            _themeArt.sprite = art;
-            var fitter = _themeArt.GetComponent<AspectRatioFitter>();
-            fitter.aspectRatio = art.rect.width / art.rect.height;
-            fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
-            _themeCaption.text = $"房间主题「{_ctx.Catalogs.GetItemName(itemId)}」 · 房主 {owner.Nickname}";
+            _theme.Show(art);
+            _themeCaption.text = $"房间主题「{_ctx.Catalogs.GetItemName(item)}」 · 房主 {owner.Nickname}";
             return true;
         }
 
-        /// <summary>
-        /// The art of what a member wears in a waiting-room slot; null when they wear nothing there or it has no art of
-        /// ours. The local player is read from the live inventory, everyone else from the snapshot the server sent.
-        /// </summary>
-        private Sprite WornArt(RoomMemberData member, string slot, out ushort itemId)
-        {
-            itemId = 0;
-            if (member == null) return null;
-            var items = member.PlayerId == _ctx.Store.PlayerId ? _ctx.Store.Inventory : member.Items;
-            itemId = _ctx.Catalogs.WornRoomItem(items, member.GameInfo != null ? member.GameInfo.RoleId : (byte)1, slot);
-            return itemId != 0 ? _ctx.Art.GetCosmeticSprite(slot, itemId) : null;
-        }
+        // ---------------------------------------------------------------- side
 
-        private static void ShowArt(Image image, Sprite art)
+        private void BuildSide(Transform page)
         {
-            image.sprite = art;
-            image.gameObject.SetActive(art != null);
-        }
+            var side = UiFactory.CreateSkinned(page, "Side", "panel", UiFactory.BgSlateCard, blocksClicks: true);
+            UiFactory.SetLayout(side.gameObject, prefW: 336f, minW: 300f);
+            UiFactory.AddVLayout(side.gameObject, 7f, 15, 15);
 
-        private void BuildSeatSlotPool()
-        {
-            UiFactory.ClearChildren(_seatsGrid);
-            for (byte seat = 1; seat <= 8; seat++)
+            _mapPicture = UiFactory.CreateFramedPicture(side, "Map", null);
+            var place = (RectTransform)_mapPicture.transform.parent;
+            UiFactory.SetLayout(place.gameObject, prefH: 178f);
+            _mapDice = UiFactory.CreatePicture(place, "Dice", UiFactory.Skin("dice"));
+            UiFactory.Stretch(_mapDice.rectTransform, 30f, 34f, 30f, 18f);
+            _mapCaption = UiFactory.CreateTag(place, string.Empty, UiFactory.TagGreen, 17, 206f, 32f);
+            UiFactory.Place(_mapCaption.transform.parent, 0.5f, 0f, 0f, 1f, 206f, 32f);
+
+            _ownerRow = UiFactory.CreateRow(side, "OwnerRow", 42f, 7f);
+            _mapButton = AddHalf(_ownerRow, "选择地图", UiFactory.AccentMuted, () => _mapPicker.Open());
+            _modeButton = AddHalf(_ownerRow, "切换模式", UiFactory.AccentMuted, PickMode);
+
+            for (int row = 0; row < 2; row++)
             {
-                var card = UiFactory.CreateSpringSeatCard(_seatsGrid, $"Seat_{seat}");
-                UiFactory.AddVLayout(card.gameObject, 3f, 12, 9);
-
-                // Name card: fills the paper inside the seat frame, under everything else on the card
-                var ncGo = new GameObject("NameCard", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
-                ncGo.transform.SetParent(card, false);
-                ncGo.GetComponent<LayoutElement>().ignoreLayout = true;
-                ncGo.GetComponent<Image>().raycastTarget = false;
-                UiFactory.Stretch((RectTransform)ncGo.transform, 7f, 7f, 7f, 7f);
-                ncGo.SetActive(false);
-
-                var occupied = UiFactory.CreateEmpty(card, "Occupied");
-                UiFactory.SetLayout(occupied.gameObject, flexW: 1f, flexH: 1f);
-                UiFactory.AddVLayout(occupied.gameObject, 4f, 0, 0);
-
-                var top = UiFactory.CreateEmpty(occupied, "Top");
-                UiFactory.AddHLayout(top.gameObject, 4f, 0, 0);
-                UiFactory.SetLayout(top.gameObject, prefH: 20f);
-                var teamTag = UiFactory.CreateText(top, "队1", 11, UiFactory.TeamBadgeColor(1), FontStyle.Bold);
-                UiFactory.SetLayout(teamTag.gameObject, prefW: 34f, prefH: 18f);
-                var stTxt = UiFactory.CreateText(top, "未准备", 11, UiFactory.TextSubtle, TextAnchor.MiddleRight);
-                UiFactory.SetLayout(stTxt.gameObject, flexW: 1f, prefH: 18f);
-
-                var mid = UiFactory.CreateEmpty(occupied, "Mid");
-                UiFactory.AddHLayout(mid.gameObject, 6f, 0, 0);
-                UiFactory.SetLayout(mid.gameObject, prefH: 52f);
-                var pGo = new GameObject("Portrait", typeof(RectTransform), typeof(Image));
-                pGo.transform.SetParent(mid, false);
-                var pImg = pGo.GetComponent<Image>();
-                pImg.preserveAspect = true;
-                UiFactory.SetLayout(pGo, prefW: 48f, prefH: 48f);
-
-                var nameCol = UiFactory.CreateEmpty(mid, "Names");
-                UiFactory.SetLayout(nameCol.gameObject, flexW: 1f, prefH: 48f);
-                UiFactory.AddVLayout(nameCol.gameObject, 2f, 0, 0);
-                var nTxt = UiFactory.CreateText(nameCol, "", 13, UiFactory.TextLight, FontStyle.Bold);
-                UiFactory.SetLayout(nTxt.gameObject, prefH: 20f);
-                var rTxt = UiFactory.CreateText(nameCol, "", 11, UiFactory.TextSubtle);
-                UiFactory.SetLayout(rTxt.gameObject, prefH: 18f);
-
-                var emptyTxt = UiFactory.CreateText(card, $"座位 {seat}\n[空位]", 13, UiFactory.TextSubtle, TextAnchor.MiddleCenter);
-                UiFactory.SetLayout(emptyTxt.gameObject, flexH: 1f);
-
-                var slot = new SeatSlotView
+                var line = UiFactory.CreateRow(side, "Teams", 36f, 5f);
+                for (int i = 0; i < 4; i++)
                 {
-                    SeatId = seat,
-                    Card = card,
-                    CardBg = card.GetComponent<Image>(),
-                    CardOutline = card.GetComponent<Outline>(),
-                    NameCard = ncGo.GetComponent<Image>(),
-                    OccupiedGroup = occupied.gameObject,
-                    TeamTag = teamTag,
-                    StateText = stTxt,
-                    Portrait = pImg,
-                    NameText = nTxt,
-                    RoleText = rTxt,
-                    EmptyText = emptyTxt
-                };
-
-                var actionBtn = UiFactory.CreateButton(card, "锁定座位", () => OnSeatActionClicked(slot), UiFactory.AccentMuted, fontSize: 11, height: 24f);
-                slot.ActionButton = actionBtn;
-                slot.ActionLabel = actionBtn.GetComponentInChildren<Text>();
-                slot.ActionBg = actionBtn.GetComponent<Image>();
-                slot.OccupiedGroup.SetActive(false);
-                slot.ActionButton.gameObject.SetActive(false);
-
-                _seatSlots[seat - 1] = slot;
+                    byte team = (byte)(row * 4 + i + 1);
+                    _teamButtons[team - 1] = UiFactory.CreateRibbonButton(line, UiFactory.TeamName(team), UiFactory.TeamRibbon(team), () => _ctx.App.RequestChangeTeam(team), 17, 36f);
+                    var mark = UiFactory.CreatePicture(_teamButtons[team - 1].transform, "Mark", UiFactory.Skin("disc_check"));
+                    UiFactory.Place(mark, 1f, 1f, 3f, 6f, 20f, 20f);
+                }
             }
+
+            var mine = UiFactory.CreateRow(side, "Mine", 42f, 7f);
+            AddHalf(mine, "更换英雄", UiFactory.AccentCeladon, PickHero);
+            _cardsText = AddHalf(mine, "功能卡", UiFactory.AccentMuted, () => { _cardsModal.gameObject.SetActive(true); RefreshCards(); }).GetComponentInChildren<Text>();
+
+            var log = UiFactory.CreateChatLog(side, "Log", out _chatLog);
+            UiFactory.Dress(log.GetComponent<Image>(), "well", UiFactory.BgSlateLight);
+            UiFactory.Stretch((RectTransform)_chatLog.parent, 9f, 6f, 9f, 6f);
+            UiFactory.SetLayout(log.gameObject, prefH: 60f, flexW: 1f, flexH: 1f);
+            UiFactory.CreateChatBar(side, "和大家说点什么…", _ctx.App.RequestSendRoomChat, out _);
+
+            _cta = UiFactory.CreateCta(side, "开始对战", OnCta, 31);
+            UiFactory.SetLayout(_cta.gameObject, prefH: 68f);
+            _ctaImage = _cta.GetComponent<Image>();
+            _ctaText = _cta.GetComponentInChildren<Text>();
         }
 
-        private void OnSeatActionClicked(SeatSlotView slot)
+        private static Button AddHalf(Transform row, string label, Color look, Action onClick)
         {
-            if (slot == null) return;
-            if (slot.IsKickAction)
-                _ctx.App.RequestKickPlayer(slot.TargetPlayerId, slot.TargetUin);
-            else
-                _ctx.App.RequestSetSeatStatus(slot.SeatId, slot.NextLockState);
+            var btn = UiFactory.CreateButton(row, label, onClick, look, fontSize: 18, height: 42f);
+            UiFactory.SetLayout(btn.gameObject, prefW: 0f, flexW: 1f);
+            return btn;
         }
 
-        private void OnPrimaryAction()
+        private void PickMode()
         {
-            if (_ctx.Store.IsRoomOwner)
+            var choices = new List<(Sprite, string, string, Action)>();
+            foreach (var (type, cover, note) in new[]
             {
-                _ctx.App.RequestStartGame();
-            }
-            else
-            {
-                var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
-                bool ready = me != null && me.Status == 1;
-                _ctx.App.RequestSetReady(!ready);
-            }
+                (RoomGameType.CompetitiveNoItem, "town", "比走位和放泡"), (RoomGameType.CompetitiveItem, "bomb", "多了道具更热闹"),
+                (RoomGameType.Adventure, "pve", "最多 4 人闯关"), (RoomGameType.Chat, "water", "只聊天，不对战")
+            })
+                choices.Add((_ctx.Art.GetMapFamilySprite(cover), LobbyAndNavView.ModeLabel(type), note, () => _ctx.App.RequestChangeRoomType(type)));
+            UiDialogs.Pick(Root, "切换模式", string.Empty, choices);
         }
 
-        private void CycleRoomMode()
+        private void PickHero()
         {
-            var cur = _ctx.Store.GameType;
-            RoomGameType next;
-            switch (cur)
+            var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
+            HeroGalleryModalView.Open(_ctx, me?.GameInfo?.RoleId ?? 1, (role, slug) =>
             {
-                case RoomGameType.CompetitiveNoItem: next = RoomGameType.CompetitiveItem; break;
-                case RoomGameType.CompetitiveItem: next = RoomGameType.Adventure; break;
-                case RoomGameType.Adventure: next = RoomGameType.Chat; break;
-                default: next = RoomGameType.CompetitiveNoItem; break;
-            }
-            _ctx.App.RequestChangeRoomType(next);
-        }
-
-        private void BuildMapFilterButtons()
-        {
-            if (_mapFilterRow == null) return;
-            UiFactory.ClearChildren(_mapFilterRow);
-            var quickFilters = new (string label, string family)[]
-            {
-                ("全部", ""),
-                ("抢包子", "bun"),
-                ("中国城", "town"),
-                ("水面", "water"),
-                ("野外", "field"),
-                ("沙漠", "desert"),
-                ("踢炸弹", "bomb"),
-                ("比武", "match"),
-                ("雕塑", "sculpture"),
-                ("推箱", "box"),
-                ("机械", "machine")
-            };
-            foreach (var qf in quickFilters)
-            {
-                string capturedFam = qf.family;
-                bool active = string.Equals(_mapFamilyFilter, capturedFam, StringComparison.OrdinalIgnoreCase);
-                Color bg = active
-                    ? UiFactory.AccentCeladon
-                    : (qf.family == "bun" ? UiFactory.AccentGold : UiFactory.AccentMuted);
-                UiFactory.CreateButton(_mapFilterRow, qf.label, () =>
-                {
-                    _mapFamilyFilter = capturedFam;
-                    BuildMapFilterButtons();
-                    PopulateMapList();
-                }, bg, fontSize: 11, width: 52f, height: 26f);
-            }
-        }
-
-        private void OpenMapModal()
-        {
-            _mapFamilyFilter = string.Empty;
-            BuildMapFilterButtons();
-            _mapModal.gameObject.SetActive(true);
-            PopulateMapList();
-        }
-
-        private void PopulateMapList()
-        {
-            UiFactory.ClearChildren(_mapListContent);
-            bool isAdv = _ctx.Store.GameType == RoomGameType.Adventure;
-            bool isItemField = _ctx.Store.GameType == RoomGameType.CompetitiveItem;
-            uint myPoints = _ctx.Store.GameInfo != null ? _ctx.Store.GameInfo.Point : 0u;
-            bool hasVip = _ctx.Store.HasActiveItem(StaticCatalogs.VipCardItemId);
-            int memberCount = Math.Max(1, _ctx.Store.RoomMembers.Count);
-
-            if (_mapFilterRow != null)
-                _mapFilterRow.gameObject.SetActive(!isAdv);
-
-            var sourceMaps = _ctx.Catalogs.GetMapsForRoomType(_ctx.Store.GameType);
-            if (_mapModalTitle != null)
-            {
-                _mapModalTitle.text = isAdv
-                    ? $"选择探险关卡 ({sourceMaps.Count} 关)"
-                    : $"选择{(isItemField ? "道具场" : "无道具")}地图 ({sourceMaps.Count} 张 · 我的积分 {myPoints})";
-            }
-
-            string q = (_mapSearchInput.text ?? string.Empty).Trim();
-            var matching = new List<MapCatalogEntry>(sourceMaps.Count);
-            foreach (var m in sourceMaps)
-            {
-                if (!isAdv && !string.IsNullOrEmpty(_mapFamilyFilter) &&
-                    !string.Equals(m.Family, _mapFamilyFilter, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                string famLabel = StaticCatalogs.GetFamilyLabel(m.Family);
-                if (!string.IsNullOrEmpty(q) &&
-                    m.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    (string.IsNullOrEmpty(m.Family) || m.Family.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
-                    (string.IsNullOrEmpty(famLabel) || famLabel.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) &&
-                    !m.MapId.ToString().Contains(q))
-                    continue;
-                matching.Add(m);
-            }
-
-            // Sort unlocked & playable maps ahead of locked maps so valid choices (e.g. 抢包子01~03) always appear first
-            matching.Sort((a, b) =>
-            {
-                bool aOk = isAdv || ((hasVip || myPoints >= a.MinPoints) && memberCount <= a.PlayerLimit);
-                bool bOk = isAdv || ((hasVip || myPoints >= b.MinPoints) && memberCount <= b.PlayerLimit);
-                if (aOk != bOk) return aOk ? -1 : 1;
-                return a.MapId.CompareTo(b.MapId);
+                _ctx.App.ChooseHero(role);
+                Refresh();
             });
+        }
 
-            // Optional random map entry at top when not filtering
-            if (string.IsNullOrEmpty(q) && string.IsNullOrEmpty(_mapFamilyFilter))
+        private bool AmReady()
+        {
+            var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
+            return me != null && me.Status == 1;
+        }
+
+        private void OnCta()
+        {
+            if (_ctx.Store.GameType == RoomGameType.Chat) PickWedding();
+            else if (_ctx.Store.IsRoomOwner) _ctx.App.RequestStartGame();
+            else _ctx.App.RequestSetReady(!AmReady());
+        }
+
+        // A wedding is held in a chat room, by its owner, with the partner present.
+        private bool MayWed(ClientStateStore s) => s.GameType == RoomGameType.Chat && s.IsRoomOwner && s.Marriage != null && s.Marriage.IsMarried
+            && s.RoomMembers.Exists(m => m.Uin == s.Marriage.MarriageUin);
+
+        private void PickWedding() => UiDialogs.Pick(Root, "举办婚礼", string.Empty, new List<(Sprite, string, string, Action)>
+        {
+            (_ctx.Art.GetMapFamilySprite("town"), "中式婚礼", "在中式礼堂", () => _ctx.App.RequestStartWedding(1)),
+            (_ctx.Art.GetMapFamilySprite("water"), "西式婚礼", "在西式教堂", () => _ctx.App.RequestStartWedding(0))
+        });
+
+        public void Refresh()
+        {
+            var s = _ctx.Store;
+            bool owner = s.IsRoomOwner, chat = s.GameType == RoomGameType.Chat;
+            _titleText.text = $"房间 #{s.RoomId} · {s.RoomName}";
+            UiFactory.SetTag(_modeTag, LobbyAndNavView.ModeLabel(s.GameType), LobbyAndNavView.ModeColor(s.GameType));
+            _backgroundButton.gameObject.SetActive(chat && owner);
+            _settingsButton.gameObject.SetActive(owner);
+
+            _ownerRow.gameObject.SetActive(owner);
+            _mapButton.gameObject.SetActive(!chat);
+            Sprite picture = chat ? _ctx.Art.GetChatBgSprite(s.RoomBackgroundId % 10u) : s.MapId == 0 ? null : _ctx.Art.GetMapThumbSprite(s.MapId, big: true);
+            _mapPicture.Show(picture);
+            _mapDice.gameObject.SetActive(!chat && s.MapId == 0);
+            _mapCaption.text = chat ? "聊天室" : UiFactory.MapName(_ctx.Catalogs, s.MapId);
+
+            for (byte team = 1; team <= 8; team++)
+                _teamButtons[team - 1].transform.Find("Mark").gameObject.SetActive(team == s.LocalTeamId);
+
+            bool themed = RefreshTheme();
+            foreach (var seat in _seats) RefreshSeat(seat, themed);
+
+            _cta.gameObject.SetActive(!chat || MayWed(s));
+            bool ready = !owner && AmReady();
+            UiFactory.Dress(_ctaImage, ready ? "cta_cream" : "cta_red", UiFactory.AccentVermilion);
+            _ctaText.text = chat ? "举办婚礼" : owner ? "开始对战" : ready ? "取消准备" : "准备";
+            if (s.PendingWeddings.Count > 0 && s.PendingWeddings[0] != _askedWedding)
             {
-                var randRow = UiFactory.CreatePanel(_mapListContent, "Map_0", UiFactory.BgSlateLight);
-                UiFactory.SetLayout(randRow.gameObject, prefH: 38f);
-                UiFactory.AddHLayout(randRow.gameObject, 8f, 10, 4);
-                var rLbl = UiFactory.CreateText(randRow, "#0  随机地图（由服务端从可用地图中随机抽取）", 13,
-                    _ctx.Store.MapId == 0 ? UiFactory.AccentGold : UiFactory.TextLight);
-                UiFactory.SetLayout(rLbl.gameObject, flexW: 1f, prefH: 28f);
-                UiFactory.CreateButton(randRow, "选用", () =>
-                {
-                    _mapModal.gameObject.SetActive(false);
-                    _ctx.App.RequestSelectMap(0);
-                }, UiFactory.AccentCeladon, fontSize: 12, width: 72f, height: 26f);
+                var asked = _askedWedding = s.PendingWeddings[0];
+                UiDialogs.Confirm(Root, "婚礼邀请", $"{asked.Nickname} 邀请你现在举行婚礼", "同意", () => _ctx.App.RequestAnswerWedding(asked.ProposerUin, true),
+                    no: "婉拒", onNo: () => _ctx.App.RequestAnswerWedding(asked.ProposerUin, false));
             }
 
-            int shown = 0;
-            foreach (var m in matching)
+            int on = 0;
+            foreach (var (item, _) in _cardButtons) if (s.HasActiveItem(item)) on++;
+            _cardsText.text = on > 0 ? $"功能卡 · {on}" : "功能卡";
+            if (_cardsModal.gameObject.activeSelf) RefreshCards();
+
+            if (s.RoomChatRevision != _shownChatRevision)
             {
-                ushort id = m.MapId;
-                bool unlocked = _ctx.Catalogs.ValidateCompetitiveMapSelection(
-                    id, _ctx.Store.GameType, memberCount, myPoints, hasVip, out string lockReason);
-
-                var row = UiFactory.CreatePanel(_mapListContent, $"Map_{id}",
-                    unlocked ? UiFactory.BgSlateLight : new Color(0.86f, 0.82f, 0.74f, 0.65f));
-                UiFactory.SetLayout(row.gameObject, prefH: 42f);
-                UiFactory.AddHLayout(row.gameObject, 8f, 10, 4);
-                Sprite thumb = _ctx.Art.GetMapThumbSprite(id);
-                if (thumb != null)
-                {
-                    var tGo = new GameObject("Thumb", typeof(RectTransform), typeof(Image));
-                    tGo.transform.SetParent(row, false);
-                    var tImg = tGo.GetComponent<Image>();
-                    tImg.sprite = thumb;
-                    tImg.preserveAspect = true;
-                    tImg.color = unlocked ? Color.white : new Color(0.7f, 0.7f, 0.7f, 0.75f);
-                    UiFactory.SetLayout(tGo, prefW: 44f, prefH: 34f);
-                }
-
-                string ptsTag = !isAdv && m.MinPoints > 0 ? $" · 需{m.MinPoints}分" : string.Empty;
-                string limitTag = !isAdv ? $" · {m.PlayerLimit}人" : string.Empty;
-                string famZh = StaticCatalogs.GetFamilyLabel(m.Family);
-                string famTag = !string.IsNullOrEmpty(famZh) ? $" [{famZh}]" : string.Empty;
-                Color textCol = id == _ctx.Store.MapId
-                    ? UiFactory.AccentGold
-                    : (unlocked ? UiFactory.TextLight : UiFactory.TextSubtle);
-                var lbl = UiFactory.CreateText(row, $"#{id}  {m.Name}{famTag}{limitTag}{ptsTag}", 13, textCol);
-                UiFactory.SetLayout(lbl.gameObject, flexW: 1f, prefH: 30f);
-
-                if (unlocked)
-                {
-                    UiFactory.CreateButton(row, id == _ctx.Store.MapId ? "当前" : "选用", () =>
-                    {
-                        _mapModal.gameObject.SetActive(false);
-                        _ctx.App.RequestSelectMap(id);
-                    }, id == _ctx.Store.MapId ? UiFactory.AccentGold : UiFactory.AccentCeladon,
-                        fontSize: 12, width: 72f, height: 26f);
-                }
-                else
-                {
-                    string btnLabel = memberCount > m.PlayerLimit ? "人数超限" : "积分不足";
-                    string capturedReason = lockReason;
-                    UiFactory.CreateButton(row, btnLabel, () => _ctx.Store.PushToast(capturedReason),
-                        UiFactory.AccentMuted, fontSize: 11, width: 72f, height: 26f);
-                }
-
-                if (++shown >= 120) break; // Keep scroll smooth; users narrow with category chips or search box
+                _shownChatRevision = s.RoomChatRevision;
+                UiFactory.FillChatLog(_chatLog, s.RoomChat);
             }
         }
 
-        private void OpenSettingsModal()
+        // ---------------------------------------------------------------- dialogs
+
+        private void BuildCardsDialog()
         {
-            _setNameInput.text = _ctx.Store.RoomName;
-            _setPwdInput.text = string.Empty;
-            _setFreeToggle.isOn = (_ctx.Store.RoomFlag & (byte)RoomPropertyFlag.FreeRule) != 0;
+            _cardsModal = UiFactory.CreateModal(Root, "CardsModal", "功能卡", 620f, 410f, out RectTransform body);
+            UiFactory.AddVLayout(body.gameObject, 9f, 2, 4);
+            foreach (var (item, name, note) in new[]
+            {
+                (SpecialItemIds.CompetitiveAiCard, "AI 对战卡", "人不够的时候，电脑来当对手"),
+                (SpecialItemIds.SinglePlayerAdventureCard, "单人探险卡", "一个人也能出发探险"),
+                (SpecialItemIds.SinglePlayerBossCard, "单人首领卡", $"一个人也能挑战首领，比如在「{UiFactory.MapName(_ctx.Catalogs, 11)}」")
+            })
+            {
+                var row = UiFactory.CreateSkinned(body, "Card_" + item, "card", UiFactory.BgSlateLight);
+                UiFactory.SetLayout(row.gameObject, prefH: 88f);
+                UiFactory.AddHLayout(row.gameObject, 12f, 16, 10);
+                var slot = UiFactory.CreateEmpty(row, "Slot");
+                UiFactory.SetLayout(slot.gameObject, prefW: 66f, prefH: 66f);
+                UiFactory.CreateItemPicture(slot, _ctx.Art.GetItemIconSprite(item), 66f);
+                var words = UiFactory.CreateEmpty(row, "Words");
+                UiFactory.SetLayout(words.gameObject, prefH: 62f, flexW: 1f);
+                UiFactory.Stretch(UiFactory.CreateLabel(words, name, 21).rectTransform, 0f, 29f, 0f, 2f);
+                UiFactory.Stretch(UiFactory.CreateLabel(words, note, 16, UiFactory.TextSubtle, style: FontStyle.Normal).rectTransform, 0f, 3f, 0f, 35f);
+                var button = UiFactory.CreateChip(row, string.Empty, () => _ctx.App.RequestToggleSpecialCard(item), 124f, 44f, 18);
+                _cardButtons.Add((item, button));
+            }
+        }
+
+        private void RefreshCards()
+        {
+            foreach (var (item, button) in _cardButtons)
+            {
+                bool owned = _ctx.Store.OwnsItem(item), always = item == SpecialItemIds.SinglePlayerAdventureCard; // that one counts even in the cabinet
+                bool on = owned && (always || _ctx.Store.HasActiveItem(item));
+                UiFactory.SetChip(button, on);
+                button.interactable = owned && !always;
+                button.GetComponentInChildren<Text>().text = on ? "已启用" : owned ? "启用" : "商城有售";
+            }
+        }
+
+        private void BuildSettingsDialog()
+        {
+            _settingsModal = UiFactory.CreateModal(Root, "SettingsModal", "房间设置", 520f, 330f, out RectTransform body);
+            UiFactory.AddVLayout(body.gameObject, 12f, 6, 4);
+            _nameInput = UiFactory.CreateInputField(body, "房间名", height: 46f);
+            _passwordInput = UiFactory.CreateInputField(body, "密码，不填就是公开房间", height: 46f);
+            _freeToggle = UiFactory.CreateToggle(body, "自由组队：大家可以自己选队伍", false);
+            var foot = UiFactory.CreateRow(body, "Foot", 46f, 18f, TextAnchor.MiddleCenter);
+            UiFactory.CreateButton(foot, "取消", () => _settingsModal.gameObject.SetActive(false), UiFactory.AccentMuted, width: 140f, height: 46f);
+            UiFactory.CreateButton(foot, "保存", SaveSettings, width: 160f, height: 46f);
+        }
+
+        private void OpenSettings()
+        {
+            _nameInput.text = _ctx.Store.RoomName;
+            _passwordInput.text = string.Empty;
+            _freeToggle.isOn = (_ctx.Store.RoomFlag & (byte)RoomPropertyFlag.FreeRule) != 0;
             _settingsModal.gameObject.SetActive(true);
         }
 
         private void SaveSettings()
         {
-            string name = string.IsNullOrWhiteSpace(_setNameInput.text) ? _ctx.Store.RoomName : _setNameInput.text.Trim();
-            string pwd = _setPwdInput.text.Trim();
+            string name = string.IsNullOrWhiteSpace(_nameInput.text) ? _ctx.Store.RoomName : _nameInput.text.Trim();
+            string password = _passwordInput.text.Trim();
             RoomPropertyFlag flag = RoomPropertyFlag.Standard;
-            if (!string.IsNullOrEmpty(pwd)) flag |= RoomPropertyFlag.Password;
-            if (_setFreeToggle.isOn) flag |= RoomPropertyFlag.FreeRule;
+            if (!string.IsNullOrEmpty(password)) flag |= RoomPropertyFlag.Password;
+            if (_freeToggle.isOn) flag |= RoomPropertyFlag.FreeRule;
             _settingsModal.gameObject.SetActive(false);
-            _ctx.App.RequestModifyRoom(name, flag, pwd);
-        }
-
-        private void SendRoomChat()
-        {
-            string text = _chatInput.text.Trim();
-            if (string.IsNullOrEmpty(text)) return;
-            _chatInput.text = string.Empty;
-            _ctx.App.RequestSendRoomChat(text);
+            _ctx.App.RequestModifyRoom(name, flag, password);
         }
     }
 }
