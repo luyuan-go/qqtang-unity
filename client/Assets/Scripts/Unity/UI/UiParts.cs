@@ -80,4 +80,26 @@ namespace Qqtang.UnityClient.UI
 
         private void OnDisable() => transform.localScale = Vector3.one;
     }
+
+    /// <summary>Runs one action a moment after start-up, once (dev-only screenshot checks).</summary>
+    public sealed class DelayedAction : MonoBehaviour
+    {
+        [System.NonSerialized] public System.Action Run;
+        [System.NonSerialized] public float Delay = 2f;
+
+        public static void After(float seconds, System.Action run)
+        {
+            var d = new GameObject("DelayedAction").AddComponent<DelayedAction>();
+            d.Delay = seconds;
+            d.Run = run;
+        }
+
+        private void Update()
+        {
+            Delay -= Time.unscaledDeltaTime;
+            if (Delay > 0f) return;
+            Run?.Invoke();
+            Destroy(gameObject);
+        }
+    }
 }

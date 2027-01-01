@@ -297,6 +297,11 @@ namespace Qqtang.UnityClient.UI
             var mScroll = UiFactory.CreateScrollView(mCard, "Maps", out _offlineMapListContent, spacing: 6f);
             UiFactory.SetLayout(mScroll.gameObject, flexW: 1f, flexH: 1f);
             _soloModal.gameObject.SetActive(false);
+#if UNITY_EDITOR || UNITY_STANDALONE
+            // Dev-only 1:1 screenshot check of the 45-hero gallery: -open-gallery
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-open-gallery") >= 0)
+                DelayedAction.After(2f, OpenHeroGallery);
+#endif
         }
 
         private static void PlaceDockChild(RectTransform rt, float x1080, float y1080, float w1080, float h1080)
@@ -434,6 +439,7 @@ namespace Qqtang.UnityClient.UI
         private void StartSolo(OfflinePracticeMode mode, int bots)
         {
             _soloModal.gameObject.SetActive(false);
+            SoloReplayMemory.Remember(_selectedRoleId, bots, mode, _selectedOfflineMapId);
             _ctx.App.StartOfflineSoloMatch(_selectedRoleId, bots, mode, _selectedOfflineMapId);
         }
 
@@ -538,5 +544,25 @@ namespace Qqtang.UnityClient.UI
         }
 
         public void SetVisible(bool visible) => Root.gameObject.SetActive(visible);
+    }
+
+    /// <summary>The last offline practice started from a menu, so the result screen can offer "one more round" with the same setup.</summary>
+    public static class SoloReplayMemory
+    {
+        private static bool _has;
+        private static byte _role = 1;
+        private static int _bots = 3;
+        private static OfflinePracticeMode _mode = OfflinePracticeMode.Classic;
+        private static ushort _map = 201;
+
+        public static void Remember(byte role, int bots, OfflinePracticeMode mode, ushort map)
+        {
+            _has = true; _role = role; _bots = bots; _mode = mode; _map = map;
+        }
+
+        public static void Replay(UiContext ctx)
+        {
+            if (_has) ctx.App.StartOfflineSoloMatch(_role, _bots, _mode, _map);
+        }
     }
 }

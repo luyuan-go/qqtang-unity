@@ -164,11 +164,11 @@ namespace Qqtang.UnityClient.UI
             // Left Showcase Widgets (exact coordinates from layout_v6.json)
             _showcaseTitle = UiFactory.CreateText(shellRt, "", 32, new Color(0.05f, 0.25f, 0.18f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
             _showcaseTitle.font = UiFactory.TitleFont;
-            PlaceTopLeft(_showcaseTitle.rectTransform, 160f, 276f, 466f, 48f);
+            PlaceTopLeft(_showcaseTitle.rectTransform, 160f, 262f, 466f, 46f);
 
             var tagGo = new GameObject("TagPill", typeof(RectTransform), typeof(Image));
             tagGo.transform.SetParent(shellRt, false);
-            PlaceTopLeft(tagGo.GetComponent<RectTransform>(), 249f, 329f, 297f, 39f);
+            PlaceTopLeft(tagGo.GetComponent<RectTransform>(), 252f, 312f, 294f, 45f);
             var tagImg = tagGo.GetComponent<Image>();
             tagImg.sprite = art.GetUiIconSprite("ui/v6/gallery_tag_pill");
             tagImg.color = tagImg.sprite != null ? Color.white : UiFactory.AccentCeladon;
@@ -186,9 +186,9 @@ namespace Qqtang.UnityClient.UI
             _showcaseFigure.preserveAspect = true;
             _showcaseFigure.raycastTarget = false;
 
-            _statSpeedText = CreateShowcaseStatPill(shellRt, art.GetUiIconSprite("ui/v6/gallery_stat_speed"), 169f, 742f, 142f, 41f);
-            _statBubbleText = CreateShowcaseStatPill(shellRt, art.GetUiIconSprite("ui/v6/gallery_stat_bubble"), 334f, 742f, 142f, 41f);
-            _statPowerText = CreateShowcaseStatPill(shellRt, art.GetUiIconSprite("ui/v6/gallery_stat_power"), 497f, 742f, 142f, 41f);
+            _statSpeedText = CreateShowcaseStatPill(shellRt, art.GetUiIconSprite("ui/v6/gallery_stat_speed"), 169f, 733f, 142f, 43f);
+            _statBubbleText = CreateShowcaseStatPill(shellRt, art.GetUiIconSprite("ui/v6/gallery_stat_bubble"), 334f, 733f, 142f, 43f);
+            _statPowerText = CreateShowcaseStatPill(shellRt, art.GetUiIconSprite("ui/v6/gallery_stat_power"), 497f, 733f, 142f, 43f);
 
             var confirmGo = new GameObject("ConfirmBtn", typeof(RectTransform), typeof(Image), typeof(Button), typeof(PressFeel));
             confirmGo.transform.SetParent(shellRt, false);

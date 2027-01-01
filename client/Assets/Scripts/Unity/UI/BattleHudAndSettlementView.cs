@@ -89,10 +89,17 @@ namespace Qqtang.UnityClient.UI
         private readonly Text _treasureTitle;
         private readonly RectTransform _treasureContent;
 
-        private readonly Text _settlementTitle;
-        private readonly Image _settlementCrestImage;
-        private readonly Text _settlementReturnLabel;
-        private readonly RectTransform _scoreboardContent;
+        // Settlement modal (1:1 same-source preview-06, ui/v6/settle_*)
+        private readonly Text _settleTitle;
+        private readonly Text _settlePillText;
+        private readonly Text _settleHeroName;
+        private readonly Image _settleFigure;
+        private readonly Text _settleCoinText;
+        private readonly Text _settleAgainLabel;
+        private readonly Text _settleReturnLabel;
+        private readonly RectTransform _settleRows;
+        private bool _settleOffline;
+        private readonly Dictionary<ushort, byte> _lastRoleByPid = new Dictionary<ushort, byte>();
         private readonly RectTransform _pauseCard;
         private readonly RectTransform _pauseReportBox;
         private readonly HashSet<ushort> _reportedPids = new HashSet<ushort>();
@@ -296,27 +303,78 @@ namespace Qqtang.UnityClient.UI
             }, UiFactory.AccentDanger, fontSize: 14, height: 42f);
             PauseModal.gameObject.SetActive(false);
 
-            // --- SETTLEMENT OVERLAY ---
-            SettlementRoot = UiFactory.CreatePanel(parent, "SettlementOverlay", UiFactory.BgModalBackdrop);
+            // --- SETTLEMENT MODAL (1:1 preview-06: 1680x944 shell at native pixels on 1080p) ---
+            SettlementRoot = UiFactory.CreatePanel(parent, "SettlementOverlay", new Color(0.03f, 0.07f, 0.07f, 0.85f));
             UiFactory.Stretch(SettlementRoot);
-            var sCard = UiFactory.CreateSpringShellFrame(SettlementRoot, "SettlementCard", new Vector2(760f, 520f), "对 局 结 算", out _);
-            UiFactory.AddVLayout(sCard.gameObject, 8f, 12, 8);
+            var sShell = MakeImage(SettlementRoot, "SettleShell", art.GetUiIconSprite("ui/v6/settle_shell_empty"), UiFactory.BgSlateCard);
+            sShell.anchorMin = sShell.anchorMax = sShell.pivot = new Vector2(0.5f, 0.5f);
+            sShell.sizeDelta = new Vector2(1680f * S, 944f * S);
 
-            var crestGo = new GameObject("ResultCrest", typeof(RectTransform), typeof(Image));
-            crestGo.transform.SetParent(sCard, false);
-            _settlementCrestImage = crestGo.GetComponent<Image>();
-            _settlementCrestImage.preserveAspect = true;
-            UiFactory.SetLayout(crestGo, prefH: 92f);
-            crestGo.SetActive(false);
+            _settleTitle = UiFactory.CreateText(sShell, "大 获 全 胜", 50, new Color(1.00f, 0.86f, 0.42f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            _settleTitle.font = UiFactory.TitleFont;
+            UiFactory.AddTextShadow(_settleTitle.gameObject, new Color(0.30f, 0.04f, 0.02f, 0.9f));
+            Place1080(_settleTitle.rectTransform, 600f, 120f, 490f, 90f);
 
-            _settlementTitle = UiFactory.CreateText(sCard, "对 局 结 算", 28, UiFactory.AccentGold, TextAnchor.MiddleCenter, FontStyle.Bold);
-            UiFactory.SetLayout(_settlementTitle.gameObject, prefH: 38f);
+            var pill = MakeImage(sShell, "MvpPill", art.GetUiIconSprite("ui/v6/settle_mvp_pill"), UiFactory.GoldOnDark);
+            Place1080(pill, 228f, 250f, 378f, 56f);
+            _settlePillText = UiFactory.CreateText(pill, "", 20, new Color(0.30f, 0.16f, 0.04f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            _settlePillText.font = UiFactory.TitleFont;
+            UiFactory.Stretch(_settlePillText.rectTransform, 40f, 0f, 40f, 0f);
 
-            var sbScroll = UiFactory.CreateScrollView(sCard, "Scoreboard", out _scoreboardContent, spacing: 6f);
-            UiFactory.SetLayout(sbScroll.gameObject, flexW: 1f, flexH: 1f);
+            _settleHeroName = UiFactory.CreateText(sShell, "", 26, new Color(0.06f, 0.24f, 0.16f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            _settleHeroName.font = UiFactory.TitleFont;
+            Place1080(_settleHeroName.rectTransform, 190f, 310f, 450f, 52f);
 
-            var retBtn = UiFactory.CreateButton(sCard, "返回等待房间", () => _ctx.App.ReturnToRoomAfterSettlement(), UiFactory.AccentVermilion, fontSize: 17, height: 46f);
-            _settlementReturnLabel = retBtn.GetComponentInChildren<Text>();
+            _settleFigure = MakeImage(sShell, "HeroFigure", null, Color.white).GetComponent<Image>();
+            _settleFigure.preserveAspect = true;
+            _settleFigure.raycastTarget = false;
+            Place1080(_settleFigure.rectTransform, 250f, 364f, 350f, 340f);
+
+            var coin = MakeImage(sShell, "CoinPill", art.GetUiIconSprite("ui/v6/settle_coin_pill"), UiFactory.AccentCeladon);
+            Place1080(coin, 238f, 724f, 357f, 49f);
+            _settleCoinText = UiFactory.CreateText(coin, "", 17, new Color(1.00f, 0.94f, 0.74f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            _settleCoinText.font = UiFactory.TitleFont;
+            UiFactory.Stretch(_settleCoinText.rectTransform, 64f, 0f, 14f, 0f);
+
+            var note = MakeImage(sShell, "NotePill", art.GetUiIconSprite("ui/v6/settle_note_pill"), UiFactory.BgSlateCard);
+            Place1080(note, 208f, 781f, 417f, 47f);
+            var noteTxt = UiFactory.CreateText(note, "零数值公平竞技 · 随时开黑", 15, new Color(0.30f, 0.20f, 0.08f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            noteTxt.font = UiFactory.TitleFont;
+            UiFactory.Stretch(noteTxt.rectTransform, 12f, 0f, 12f, 0f);
+
+            var rowsVp = new GameObject("RowsViewport", typeof(RectTransform), typeof(Image), typeof(RectMask2D), typeof(ScrollRect));
+            rowsVp.transform.SetParent(sShell, false);
+            var rowsVpRt = rowsVp.GetComponent<RectTransform>();
+            Place1080(rowsVpRt, 678f, 250f, 816f, 478f);
+            rowsVp.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.004f);
+            var rowsGo = new GameObject("Rows", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+            rowsGo.transform.SetParent(rowsVpRt, false);
+            _settleRows = rowsGo.GetComponent<RectTransform>();
+            _settleRows.anchorMin = new Vector2(0f, 1f);
+            _settleRows.anchorMax = new Vector2(1f, 1f);
+            _settleRows.pivot = new Vector2(0.5f, 1f);
+            _settleRows.sizeDelta = Vector2.zero;
+            var vl = rowsGo.GetComponent<VerticalLayoutGroup>();
+            vl.spacing = 4f * S;
+            vl.padding = new RectOffset(2, 2, 2, 2);
+            vl.childControlWidth = true;
+            vl.childControlHeight = true;
+            vl.childForceExpandWidth = true;
+            vl.childForceExpandHeight = false;
+            rowsGo.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            var rowsScroll = rowsVp.GetComponent<ScrollRect>();
+            rowsScroll.viewport = rowsVpRt;
+            rowsScroll.content = _settleRows;
+            rowsScroll.horizontal = false;
+            rowsScroll.movementType = ScrollRect.MovementType.Clamped;
+            rowsScroll.scrollSensitivity = 24f;
+
+            var againBtn = MakeButton(sShell, "AgainBtn", art.GetUiIconSprite("ui/v6/settle_btn_again"), UiFactory.AccentCeladon, OnSettleAgain);
+            Place1080(againBtn, 697f, 744f, 380f, 82f);
+            _settleAgainLabel = MakeButtonLabel(againBtn, "再来一局", 26);
+            var returnBtn = MakeButton(sShell, "ReturnBtn", art.GetUiIconSprite("ui/v6/settle_btn_return"), UiFactory.AccentVermilion, () => _ctx.App.ReturnToRoomAfterSettlement());
+            Place1080(returnBtn, 1098f, 744f, 394f, 82f);
+            _settleReturnLabel = MakeButtonLabel(returnBtn, "返回等待房间", 26);
 
             // --- HIDDEN TREASURE ROOM MODAL ---
             TreasureModal = UiFactory.CreatePanel(parent, "TreasureRoomModal", UiFactory.BgModalBackdrop);
@@ -337,6 +395,43 @@ namespace Qqtang.UnityClient.UI
 
             HudRoot.gameObject.SetActive(false);
             SettlementRoot.gameObject.SetActive(false);
+#if UNITY_EDITOR || UNITY_STANDALONE
+            // Dev-only 1:1 screenshot check of the result screen: -preview-settlement
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-preview-settlement") >= 0)
+                new GameObject("SettlementPreviewHook").AddComponent<SettlementPreviewHook>().View = this;
+#endif
+        }
+
+        private static RectTransform MakeImage(Transform parent, string name, Sprite sprite, Color fallback)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(parent, false);
+            var img = go.GetComponent<Image>();
+            img.sprite = sprite;
+            img.color = sprite != null ? Color.white : fallback;
+            img.raycastTarget = false;
+            return go.GetComponent<RectTransform>();
+        }
+
+        private static RectTransform MakeButton(Transform parent, string name, Sprite sprite, Color fallback, Action onClick)
+        {
+            var rt = MakeImage(parent, name, sprite, fallback);
+            rt.GetComponent<Image>().raycastTarget = true;
+            rt.gameObject.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
+            rt.gameObject.AddComponent<PressFeel>();
+            return rt;
+        }
+
+        private static Text MakeButtonLabel(RectTransform btn, string label, int size)
+        {
+            var t = UiFactory.CreateText(btn, label, size, new Color(1.00f, 0.95f, 0.80f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+            t.font = UiFactory.TitleFont;
+            UiFactory.AddTextShadow(t.gameObject, new Color(0f, 0f, 0f, 0.75f));
+            t.rectTransform.anchorMin = Vector2.zero;
+            t.rectTransform.anchorMax = Vector2.one;
+            t.rectTransform.offsetMin = new Vector2(40f, 4f);
+            t.rectTransform.offsetMax = new Vector2(-40f, 0f);
+            return t;
         }
 
         private static void Place1080(RectTransform rt, float x, float y, float w, float h)
@@ -772,8 +867,8 @@ namespace Qqtang.UnityClient.UI
                     if (!hasActor) continue;
 
                     var a = sim.Actors[slot];
-                    string skin = a.IsLocal ? localMyth
-                        : (sim.IsOfflineSoloMode ? OfflineBotShowcaseSlug(a.PlayerId, localMyth) : string.Empty);
+                    _lastRoleByPid[a.PlayerId] = a.RoleId;
+                    string skin = a.IsLocal ? localMyth : string.Empty;
 
                     if (badge.LastPid != a.PlayerId || badge.LastRoleId != a.RoleId || badge.LastTeamId != a.TeamId || badge.LastSkin != skin)
                     {
@@ -950,13 +1045,6 @@ namespace Qqtang.UnityClient.UI
             }
         }
 
-        private static string OfflineBotShowcaseSlug(ushort playerId, string localMythSlug)
-        {
-            if (playerId == 2) return string.Equals(localMythSlug, "wukong", StringComparison.OrdinalIgnoreCase) ? "yangjian" : "wukong";
-            if (playerId == 3) return string.Equals(localMythSlug, "guanyu", StringComparison.OrdinalIgnoreCase) ? "zhaoyun" : "guanyu";
-            return string.Empty;
-        }
-
         private static Color BadgePipColor(byte teamId, int fallbackSlot)
         {
             switch (teamId > 0 ? teamId : (byte)(fallbackSlot + 1))
@@ -972,80 +1060,150 @@ namespace Qqtang.UnityClient.UI
         {
             SetHudVisible(false);
             SettlementRoot.gameObject.SetActive(true);
-            if (_settlementReturnLabel != null)
-                _settlementReturnLabel.text = isOfflineSolo ? "返回登录界面" : "返回等待房间";
-            UiFactory.ClearChildren(_scoreboardContent);
+            _settleOffline = isOfflineSolo;
+            _settleReturnLabel.text = isOfflineSolo ? "返回主界面" : "返回等待房间";
+            _settleAgainLabel.text = isOfflineSolo ? "再来一局" : "回房并准备";
+            UiFactory.ClearChildren(_settleRows);
 
             ushort myPid = isOfflineSolo ? (ushort)1 : _ctx.Store.PlayerId;
-            var myRes = over?.Results.Find(r => r.PlayerId == myPid);
-            if (myRes != null)
-            {
-                _settlementTitle.text = myRes.Result == GameResultCode.Win ? "大 获 全 胜"
-                    : (myRes.Result == GameResultCode.Draw ? "平 分 秋 色" : "再 接 再 厉");
-                _settlementTitle.color = myRes.Result == GameResultCode.Win ? UiFactory.AccentGold
-                    : (myRes.Result == GameResultCode.Draw ? UiFactory.AccentCeladon : UiFactory.AccentVermilion);
-                string crestKey = myRes.Result == GameResultCode.Win ? "victory" : (myRes.Result == GameResultCode.Draw ? "draw" : "defeat");
-                Sprite crest = _ctx.Art.GetResultCrestSprite(crestKey);
-                _settlementCrestImage.sprite = crest;
-                _settlementCrestImage.gameObject.SetActive(crest != null);
-            }
-            else
-            {
-                _settlementTitle.text = "对 局 结 算";
-                _settlementCrestImage.gameObject.SetActive(false);
-            }
+            var results = over != null ? new List<GameResultEntry>(over.Results) : new List<GameResultEntry>();
+            GameResultEntry myRes = results.Find(r => r.PlayerId == myPid);
 
-            if (over != null)
+            // MVP: the winner with most knock-outs, then most points (pure display, no reward attached)
+            GameResultEntry mvp = null;
+            foreach (var r in results)
             {
-                foreach (var r in over.Results)
+                if (r.Result != GameResultCode.Win) continue;
+                if (mvp == null || Kills(r) > Kills(mvp) || (Kills(r) == Kills(mvp) && r.Point > mvp.Point)) mvp = r;
+            }
+            results.Sort((x, y) =>
+            {
+                if (x == mvp) return -1;
+                if (y == mvp) return 1;
+                int rx = x.Result == GameResultCode.Win ? 0 : (x.Result == GameResultCode.Draw ? 1 : 2);
+                int ry = y.Result == GameResultCode.Win ? 0 : (y.Result == GameResultCode.Draw ? 1 : 2);
+                return rx != ry ? rx.CompareTo(ry) : y.Point.CompareTo(x.Point);
+            });
+
+            _settleTitle.text = myRes == null ? "对 局 结 算"
+                : myRes.Result == GameResultCode.Win ? "大 获 全 胜"
+                : myRes.Result == GameResultCode.Draw ? "平 分 秋 色" : "再 接 再 厉";
+            _settlePillText.text = myRes != null && myRes == mvp ? "全场最佳 MVP"
+                : myRes != null && myRes.Result == GameResultCode.Win ? "本局胜利"
+                : myRes != null && myRes.Result == GameResultCode.Draw ? "势均力敌" : "本局出战英雄";
+            _settleCoinText.text = myRes != null ? $"本局积分 +{myRes.Point}" : "本局积分 +0";
+
+            // Left: the local player's own hero (myth cosmetic if worn)
+            byte myRole = RoleOf(myPid, isOfflineSolo);
+            string mySkin = _ctx.Art.LocalHeroSkinSlug ?? string.Empty;
+            MythHeroEntry myth = string.IsNullOrEmpty(mySkin) ? null : StaticCatalogs.GetMythHero(mySkin);
+            _settleHeroName.text = myth != null ? $"{myth.Series} · {myth.Name}" : $"经典 · {StaticCatalogs.GetRole(myRole).DaoistName}";
+            _settleFigure.sprite = myth != null
+                ? (_ctx.Art.GetMythFigureSprite(myth.Slug) ?? _ctx.Art.GetMythPortraitSprite(myth.Slug, Color.white))
+                : (_ctx.Art.GetRoleFigureSprite(myRole) ?? _ctx.Art.GetRolePortraitSprite(myRole, Color.white));
+            _settleFigure.gameObject.SetActive(_settleFigure.sprite != null);
+
+            var art = _ctx.Art;
+            foreach (var r in results)
+            {
+                bool isMvp = r == mvp;
+                bool isMe = r.PlayerId == myPid;
+                float h = isMvp ? 121f : 114f;
+                var row = MakeImage(_settleRows, $"Res_{r.PlayerId}", art.GetUiIconSprite(isMvp ? "ui/v6/settle_row_mvp" : "ui/v6/settle_row"), isMvp ? UiFactory.BgHudDark : UiFactory.BgSlateLight);
+                UiFactory.SetLayout(row.gameObject, prefH: h * S);
+
+                float cy = isMvp ? 60f : 56f;
+                var av = MakeImage(row, "Avatar", AvatarOf(r.PlayerId, isMe, isOfflineSolo, mySkin), Color.white);
+                av.GetComponent<Image>().preserveAspect = true;
+                Place1080(av, 46f, cy - 48f, 96f, 96f);
+                var ring = MakeImage(row, "Ring", art.GetUiIconSprite("ui/v6/settle_avatar_ring"), new Color(0, 0, 0, 0));
+                Place1080(ring, 32f, cy - 62f, 124f, 124f);
+
+                Color nameCol = isMvp ? new Color(1.00f, 0.95f, 0.80f, 1f) : new Color(0.14f, 0.10f, 0.05f, 1f);
+                Color detCol = isMvp ? new Color(0.98f, 0.90f, 0.66f, 1f) : new Color(0.30f, 0.22f, 0.10f, 1f);
+                var nTxt = UiFactory.CreateText(row, $"{NameOf(r.PlayerId, isMe, isOfflineSolo)}{(isMe ? " (你)" : $" (P{r.PlayerId})")}", 22, nameCol, TextAnchor.MiddleLeft, FontStyle.Bold);
+                nTxt.font = UiFactory.TitleFont;
+                Place1080(nTxt.rectTransform, 178f, cy - 48f, 360f, 46f);
+                string detail = r.Fields.Count >= 2
+                    ? $"击倒 {r.Fields[0].count} · 救援 {r.Fields[1].count} · 积分 +{r.Point}"
+                    : $"积分 +{r.Point}";
+                var dTxt = UiFactory.CreateText(row, detail, 18, detCol, TextAnchor.MiddleLeft, FontStyle.Bold);
+                dTxt.font = UiFactory.TitleFont;
+                Place1080(dTxt.rectTransform, 178f, cy + 2f, 520f, 42f);
+
+                string badgeKey = isMvp ? "ui/v6/settle_badge_mvp" : (r.Result == GameResultCode.Win ? "ui/v6/settle_badge_win" : "ui/v6/settle_badge_lose");
+                string badgeLbl = isMvp ? "胜利 · MVP" : (r.Result == GameResultCode.Win ? "胜利" : (r.Result == GameResultCode.Draw ? "平局" : "惜败"));
+                var badge = MakeImage(row, "Badge", art.GetUiIconSprite(badgeKey), UiFactory.AccentCeladon);
+                if (isMvp) Place1080(badge, 525f, 10f, 257f, 50f); else Place1080(badge, 532f, 14f, 136f, 38f);
+                var bTxt = UiFactory.CreateText(badge, badgeLbl, isMvp ? 18 : 17, isMvp ? new Color(0.34f, 0.18f, 0.03f, 1f) : new Color(1.00f, 0.96f, 0.86f, 1f), TextAnchor.MiddleCenter, FontStyle.Bold);
+                bTxt.font = UiFactory.TitleFont;
+                UiFactory.Stretch(bTxt.rectTransform, isMvp ? 30f : 6f, 0f, isMvp ? 30f : 6f, 0f);
+
+                if (!isOfflineSolo && _ctx.App.CanReportPlayers && !isMe)
                 {
-                    string name;
-                    if (isOfflineSolo)
+                    ushort pid = r.PlayerId;
+                    bool already = _reportedPids.Contains(pid);
+                    Button rptBtn = null;
+                    rptBtn = UiFactory.CreateButton(row, already ? "已举报" : "举报", () =>
                     {
-                        name = r.PlayerId == 1 ? "道友 (你)" : $"演武对手 #{r.PlayerId - 1}";
-                    }
-                    else
-                    {
-                        var member = _ctx.Store.RoomMembers.Find(m => m.PlayerId == r.PlayerId);
-                        name = member != null ? member.Nickname : $"玩家 #{r.PlayerId}";
-                    }
-                    string outcome = r.Result == GameResultCode.Win ? "胜利" : (r.Result == GameResultCode.Draw ? "平局" : "失败");
-
-                    var row = UiFactory.CreatePanel(_scoreboardContent, $"Res_{r.PlayerId}", UiFactory.BgSlateLight,
-                        r.PlayerId == myPid ? UiFactory.AccentGold : UiFactory.BorderSubtle);
-                    UiFactory.SetLayout(row.gameObject, prefH: 44f);
-                    UiFactory.AddHLayout(row.gameObject, 10f, 14, 6);
-
-                    var nTxt = UiFactory.CreateText(row, $"{name} (P{r.PlayerId})", 15, UiFactory.TextLight, FontStyle.Bold);
-                    UiFactory.SetLayout(nTxt.gameObject, flexW: 1f, prefH: 32f);
-                    var oTxt = UiFactory.CreateText(row, outcome, 15,
-                        r.Result == GameResultCode.Win ? UiFactory.AccentGold : UiFactory.TextSubtle, TextAnchor.MiddleCenter, FontStyle.Bold);
-                    UiFactory.SetLayout(oTxt.gameObject, prefW: 80f, prefH: 32f);
-                    string detail = $"积分 +{r.Point}  战绩:{r.Remark}";
-                    if (r.Fields.Count >= 3)
-                        detail = $"积分+{r.Point} | 杀:{r.Fields[0].count} 救:{r.Fields[1].count} 奖:{r.Fields[2].score}";
-                    var pTxt = UiFactory.CreateText(row, detail, 12, UiFactory.AccentCeladon, TextAnchor.MiddleRight, FontStyle.Bold);
-                    UiFactory.SetLayout(pTxt.gameObject, prefW: 220f, prefH: 32f);
-
-                    if (_ctx.App.CanReportPlayers && r.PlayerId != myPid)
-                    {
-                        ushort pid = r.PlayerId;
-                        bool already = _reportedPids.Contains(pid);
-                        Button rptBtn = null;
-                        rptBtn = UiFactory.CreateButton(row, already ? "已举报" : "举报", () =>
+                        if (!_reportedPids.Add(pid)) return;
+                        _ctx.App.RequestReportPlayer(pid);
+                        if (rptBtn != null)
                         {
-                            if (!_reportedPids.Add(pid)) return;
-                            _ctx.App.RequestReportPlayer(pid);
-                            if (rptBtn != null)
-                            {
-                                rptBtn.interactable = false;
-                                var lbl = rptBtn.GetComponentInChildren<Text>();
-                                if (lbl != null) lbl.text = "已举报";
-                            }
-                        }, UiFactory.AccentMuted, fontSize: 12, width: 64f, height: 30f);
-                        if (already) rptBtn.interactable = false;
-                    }
+                            rptBtn.interactable = false;
+                            var lbl = rptBtn.GetComponentInChildren<Text>();
+                            if (lbl != null) lbl.text = "已举报";
+                        }
+                    }, UiFactory.AccentMuted, fontSize: 12, width: 64f, height: 26f);
+                    Place1080((RectTransform)rptBtn.transform, 692f, cy + 8f, 96f, 38f);
+                    if (already) rptBtn.interactable = false;
                 }
+            }
+        }
+
+        private static uint Kills(GameResultEntry r) => r.Fields.Count > 0 ? r.Fields[0].count : 0u;
+
+        private byte RoleOf(ushort pid, bool offline)
+        {
+            if (!offline)
+            {
+                var m = _ctx.Store.RoomMembers.Find(x => x.PlayerId == pid);
+                if (m?.GameInfo != null) return m.GameInfo.RoleId;
+            }
+            return _lastRoleByPid.TryGetValue(pid, out byte rid) && rid > 0 ? rid : (byte)1;
+        }
+
+        private string NameOf(ushort pid, bool isMe, bool offline)
+        {
+            if (offline) return isMe ? "道友" : $"演武对手 {pid - 1}";
+            var m = _ctx.Store.RoomMembers.Find(x => x.PlayerId == pid);
+            return m != null && !string.IsNullOrEmpty(m.Nickname) ? m.Nickname : $"玩家 {pid}";
+        }
+
+        private Sprite AvatarOf(ushort pid, bool isMe, bool offline, string mySkin)
+        {
+            if (isMe && !string.IsNullOrEmpty(mySkin))
+            {
+                Sprite s = _ctx.Art.GetMythAvatarSprite(mySkin) ?? _ctx.Art.GetMythPortraitSprite(mySkin, Color.white);
+                if (s != null) return s;
+            }
+            byte rid = RoleOf(pid, offline);
+            return _ctx.Art.GetRoleAvatarSprite(rid) ?? _ctx.Art.GetRolePortraitSprite(rid, Color.white);
+        }
+
+        private void OnSettleAgain()
+        {
+            if (_settleOffline)
+            {
+                _ctx.App.ReturnToRoomAfterSettlement();
+                SoloReplayMemory.Replay(_ctx);
+                return;
+            }
+            _ctx.App.ReturnToRoomAfterSettlement();
+            if (_ctx.Store.InRoom && !_ctx.Store.IsRoomOwner)
+            {
+                var me = _ctx.Store.RoomMembers.Find(m => m.PlayerId == _ctx.Store.PlayerId);
+                if (me == null || me.Status != 1) _ctx.App.RequestSetReady(true);
             }
         }
 
@@ -1065,6 +1223,34 @@ namespace Qqtang.UnityClient.UI
                 case 13: return "坦克";
                 default: return "竞技";
             }
+        }
+    }
+
+    /// <summary>Dev-only: shows the result screen with sample results a moment after start-up, for 1:1 screenshot checks.</summary>
+    internal sealed class SettlementPreviewHook : MonoBehaviour
+    {
+        [NonSerialized] public BattleHudAndSettlementView View;
+        private float _t;
+
+        private void Update()
+        {
+            _t += Time.unscaledDeltaTime;
+            if (_t < 2f || View == null) return;
+            var over = new GameOverData();
+            (ushort pid, GameResultCode res, uint k, uint r, uint pt)[] rows =
+            {
+                (1, GameResultCode.Win, 4, 1, 120), (2, GameResultCode.Win, 2, 2, 95),
+                (3, GameResultCode.Loss, 1, 1, 40), (4, GameResultCode.Loss, 0, 1, 30),
+            };
+            foreach (var row in rows)
+            {
+                var e = new GameResultEntry { PlayerId = row.pid, Result = row.res, Point = row.pt };
+                e.Fields.Add((row.k, 0u));
+                e.Fields.Add((row.r, 0u));
+                over.Results.Add(e);
+            }
+            View.ShowSettlement(over, isOfflineSolo: true);
+            Destroy(gameObject);
         }
     }
 

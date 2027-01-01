@@ -365,6 +365,7 @@ namespace Qqtang.UnityClient.UI
                     Close();
                     OfflinePracticeMode mode = _paceIdx == 2 ? OfflinePracticeMode.BunCapture
                         : (_paceIdx == 3 ? OfflinePracticeMode.BoxPush : OfflinePracticeMode.Classic);
+                    SoloReplayMemory.Remember(1, 3, mode, mapSpec.mapId);
                     _ctx.App.StartOfflineSoloMatch(1, 3, mode, mapSpec.mapId);
                 }
             });
