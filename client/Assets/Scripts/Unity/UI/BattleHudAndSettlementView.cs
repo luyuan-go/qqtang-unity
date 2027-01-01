@@ -42,7 +42,7 @@ namespace Qqtang.UnityClient.UI
         private readonly RectTransform _safe;
 
         // the upper bar and what hangs under it
-        private RectTransform _mapPlate, _goal, _banner;
+        private RectTransform _rightRow, _mapPlate, _goal, _banner;
         private Text _timerText, _mapText, _pingText, _goalText, _bannerText, _readyText;
         private Button _nextStage;
         private readonly Badge[] _badges = new Badge[MaxPlayers]; // four on the left, four on the right
@@ -131,9 +131,9 @@ namespace Qqtang.UnityClient.UI
             var bar = AddBar(_safe, "top_bar", 1f, 50f);
             var left = UiFactory.CreateRow(bar, "Left", 46f, 8f);
             UiFactory.Place(left, 0f, 0.5f, 54f, 0f, 300f, 46f);
-            var right = UiFactory.CreateRow(bar, "Right", 46f, 8f, TextAnchor.MiddleRight);
-            UiFactory.Place(right, 1f, 0.5f, -104f - UiFactory.CornerRoom, 0f, 300f, 46f);
-            for (int i = 0; i < MaxPlayers; i++) _badges[i] = BuildBadge(i < 4 ? left : right);
+            _rightRow = UiFactory.CreateRow(bar, "Right", 46f, 8f, TextAnchor.MiddleRight);
+            UiFactory.Place(_rightRow, 1f, 0.5f, -104f - UiFactory.CornerRoom, 0f, 364f, 46f); // three with pearls: a row that is too full runs over to the right, under the menu
+            for (int i = 0; i < MaxPlayers; i++) _badges[i] = BuildBadge(i < 4 ? left : _rightRow);
             UiFactory.Place(UiFactory.CreateDisc(bar, "disc_menu", TogglePause), 1f, 0.5f, -50f - UiFactory.CornerRoom, 0f, 46f, 46f);
 
             _mapPlate = UiFactory.CreateSkinned(bar, "Map", "scroll", UiFactory.BgSlateCard);
@@ -469,7 +469,13 @@ namespace Qqtang.UnityClient.UI
             bool twoSides = left > 0 && left <= 4 && count - left is > 0 and <= 4 && _order[left].TeamId == _order[count - 1].TeamId;
             if (!twoSides) left = (count + 1) / 2;
 
-            bool pearls = count <= 4;
+            // Nobody may end up behind the clock. From it to the menu; on the left there is always more room than that.
+            int onRight = count - left;
+            float beside = _safe.rect.width / 2f - 208f - UiFactory.CornerRoom;
+            bool pearls = count <= 4 && Mathf.Max(left, onRight) * 124f - 8f <= beside; // not three to a side on a tablet
+            float row = onRight * (pearls ? 124f : 53f) - 8f;
+            _rightRow.localScale = Vector3.one * Mathf.Min(1f, beside / Mathf.Max(1f, row)); // the mini games on a tablet: too narrow for three
+
             for (int i = 0; i < MaxPlayers; i++)
             {
                 var badge = _badges[i];
@@ -490,8 +496,7 @@ namespace Qqtang.UnityClient.UI
                 for (int p = 0; p < 3; p++) badge.Pearl[p].color = p < (free ? 3 : trapped ? 1 : 0) ? team : new Color(0.25f, 0.35f, 0.30f, 0.60f);
             }
 
-            int onRight = count - left;
-            float room = _width / 2f - 112f - 104f - UiFactory.CornerRoom - 14f - onRight * ((pearls ? 116f : 45f) + 8f);
+            float room = beside - row - 30f;
             _mapPlate.gameObject.SetActive(room >= 130f);
             UiFactory.Place(_mapPlate, 0.5f, 0.5f, 0f, 0f, Mathf.Min(room, 270f), 40f);
             _mapPlate.anchoredPosition = new Vector2(112f + Mathf.Min(room, 270f) / 2f, 0f);
